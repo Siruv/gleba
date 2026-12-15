@@ -198,11 +198,19 @@ describe("set_stock_variete", () => {
     expect(res.stock).toEqual({ nbGraines: 9, grammes: null, plants: null })
   })
 
-  it("compte administrateur : refusé", async () => {
+  it("compte administrateur : autorisé (le stock est par utilisateur, hors catalogue)", async () => {
     mocks.getSession.mockResolvedValue({ user: { id: tenant, role: "ADMIN" } })
-    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 3 })
+    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 15 })
+    expect(res.erreur).toBeUndefined()
+    expect(res.succes).toBe(true)
+    expect(res.stock.nbGraines).toBe(15)
+    expect(mocks.stockCreate).toHaveBeenCalled()
+  })
+
+  it("compte administrateur : create_variete_perso reste refusé", async () => {
+    mocks.getSession.mockResolvedValue({ user: { id: tenant, role: "ADMIN" } })
+    const res = await lancer("create_variete_perso", { nom: "Test", especeNom: "Tomate" })
     expect(res.erreur).toMatch(/administrateur/i)
-    expect(mocks.stockCreate).not.toHaveBeenCalled()
   })
 
   it("compte de démonstration : refusé", async () => {

@@ -1186,8 +1186,7 @@ export const outilsChat: OutilChat[] = [
       },
     },
     handler: async (args: Record<string, unknown>, userId: string) => {
-      const refusAdmin = await refuserSiAdminReferentiel()
-      if (refusAdmin) return refusAdmin
+      // Pas de garde admin : le stock est par utilisateur (UserStockVariete), il ne touche jamais le catalogue.
       const refusDemo = await refuserSiCompteDemo(userId)
       if (refusDemo) return refusDemo
 
