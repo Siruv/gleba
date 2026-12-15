@@ -19,6 +19,7 @@ import {
   Sprout,
   Leaf,
   Apple,
+  Plus,
   RefreshCw,
   Search,
   TrendingDown,
@@ -41,6 +42,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/hooks/use-toast"
 import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import { ConsommationsTab } from "@/components/stocks/ConsommationsTab"
+import { AjouterVarieteDialog } from "@/components/stocks/AjouterVarieteDialog"
 import { AlertTriangle } from "lucide-react"
 import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projection"
 import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
@@ -252,6 +254,7 @@ function StocksPageContent() {
 
   const [isLoading, setIsLoading] = React.useState(true)
   const [, setIsSaving] = React.useState(false)
+  const [ajoutVarieteOuvert, setAjoutVarieteOuvert] = React.useState(false)
   const [data, setData] = React.useState<StockData>({
     graines: [],
     plants: [],
@@ -603,10 +606,18 @@ function StocksPageContent() {
           <TabsContent value="graines">
             <Card>
               <CardHeader>
-                <CardTitle>Stock de semences</CardTitle>
-                <CardDescription>
-                  Cliquez sur une valeur pour la modifier. Les modifications sont sauvegardées automatiquement.
-                </CardDescription>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="space-y-1.5">
+                    <CardTitle>Stock de semences</CardTitle>
+                    <CardDescription>
+                      Cliquez sur une valeur pour la modifier. Les modifications sont sauvegardées automatiquement.
+                    </CardDescription>
+                  </div>
+                  <Button size="sm" onClick={() => setAjoutVarieteOuvert(true)}>
+                    <Plus className="h-4 w-4 mr-2" />
+                    Ajouter une variété
+                  </Button>
+                </div>
               </CardHeader>
               <CardContent>
                 <StockSearchInput
@@ -868,6 +879,12 @@ function StocksPageContent() {
           </TabsContent>
         </Tabs>
       </main>
+      <AjouterVarieteDialog
+        open={ajoutVarieteOuvert}
+        onOpenChange={setAjoutVarieteOuvert}
+        existantes={data.graines}
+        onCreee={() => void fetchData(true)}
+      />
     </div>
   )
 }
