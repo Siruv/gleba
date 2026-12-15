@@ -10,10 +10,14 @@ const mocks = vi.hoisted(() => ({
   resoudreContexte: vi.fn(),
   executerOutil: vi.fn(),
   checkRateLimit: vi.fn(),
+  lireEtatCompte: vi.fn(),
+  refusAbonnementApi: vi.fn(),
 }))
 
 vi.mock("@/lib/prisma", () => ({ default: { user: { findUnique: mocks.userFindUnique } } }))
 vi.mock("@/lib/exploitation/membres", () => ({ resoudreContexteExploitation: mocks.resoudreContexte }))
+vi.mock("@/lib/compte-actif", () => ({ lireEtatCompte: mocks.lireEtatCompte }))
+vi.mock("@/lib/abonnement/serveur", () => ({ refusAbonnementApi: mocks.refusAbonnementApi }))
 vi.mock("@/lib/rate-limit", () => ({ checkRateLimit: mocks.checkRateLimit, getClientIP: () => "127.0.0.1" }))
 vi.mock("@/lib/chat-tools", async () => {
   const reel = await vi.importActual<typeof import("@/lib/chat-tools")>("@/lib/chat-tools")
@@ -50,6 +54,8 @@ beforeEach(() => {
   mocks.resoudreContexte.mockResolvedValue(contexteMembre)
   mocks.executerOutil.mockResolvedValue(JSON.stringify([{ id: 1 }]))
   mocks.checkRateLimit.mockReturnValue(null)
+  mocks.lireEtatCompte.mockResolvedValue({ actif: true, role: "USER" })
+  mocks.refusAbonnementApi.mockResolvedValue(null)
 })
 
 describe("authentification", () => {
@@ -75,6 +81,25 @@ describe("authentification", () => {
     expect(mocks.resoudreContexte).toHaveBeenCalledWith("membre1")
     expect(mocks.executerOutil).toHaveBeenCalledWith("get_planches", JSON.stringify({ search: "a" }), "proprio1")
     expect(await res.json()).toEqual({ result: [{ id: 1 }] })
+  })
+})
+
+describe("gardes d'exploitation d'upstream", () => {
+  it("un compte désactivé ou à session révoquée est refusé en 401, sans exécution", async () => {
+    mocks.lireEtatCompte.mockResolvedValue({ actif: false })
+    const res = await POST(requete("POST", { body: { tool: "get_planches" } }))
+    expect(res.status).toBe(401)
+    expect(mocks.executerOutil).not.toHaveBeenCalled()
+  })
+
+  it("le service de l'exploitation (capacité « ia ») est contrôlé avec la requête et le tenant", async () => {
+    mocks.refusAbonnementApi.mockResolvedValue(
+      new Response(JSON.stringify({ error: "Service indisponible" }), { status: 402 })
+    )
+    const res = await POST(requete("POST", { body: { tool: "get_planches" } }))
+    expect(res.status).toBe(402)
+    expect(mocks.refusAbonnementApi).toHaveBeenCalledWith("proprio1", expect.anything())
+    expect(mocks.executerOutil).not.toHaveBeenCalled()
   })
 })
 

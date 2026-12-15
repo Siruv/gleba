@@ -17,8 +17,11 @@ import { createHash, timingSafeEqual } from "crypto"
 import { NextRequest, NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { resoudreContexteExploitation } from "@/lib/exploitation/membres"
+import { lireEtatCompte } from "@/lib/compte-actif"
+import { refusAbonnementApi } from "@/lib/abonnement/serveur"
+import type { ModuleId } from "@/lib/modules"
 import { checkRateLimit, getClientIP } from "@/lib/rate-limit"
-import { executerOutil, outilsChat } from "@/lib/chat-tools"
+import { executerAvecDroitsChat, executerOutil, outilsChat } from "@/lib/chat-tools"
 
 export const dynamic = "force-dynamic"
 
@@ -43,7 +46,7 @@ const reponse401 = () => NextResponse.json({ error: "Jeton invalide ou manquant.
  */
 async function authentifier(
   request: NextRequest
-): Promise<{ erreur: NextResponse } | { tenantId: string }> {
+): Promise<{ erreur: NextResponse } | { tenantId: string; modules: ModuleId[] | null }> {
   const entete = request.headers.get("Authorization")
   const jeton = entete?.startsWith("Bearer ") ? entete.slice("Bearer ".length).trim() : ""
 
@@ -65,8 +68,19 @@ async function authentifier(
   const limite = checkRateLimit(`mcp:${empreinte(jeton)}`, { windowMs: FENETRE_MS, max: MAX_PAR_JETON })
   if (limite) return { erreur: limite }
 
+  // Un compte désactivé ou supprimé ne doit plus rien lire par son jeton
+  // (même règle que les sessions : `compte-actif.ts`).
+  const etat = await lireEtatCompte(utilisateur.id)
+  if (!etat.actif) return refuser()
+
   const contexte = await resoudreContexteExploitation(utilisateur.id)
-  return { tenantId: contexte.tenantId }
+
+  // Service de l'exploitation (abonnement) : `/api/mcp` relève de la capacité
+  // « ia », comme `/api/chat`. Passe par la requête : pas de session ici.
+  const refusService = await refusAbonnementApi(contexte.tenantId, request)
+  if (refusService) return { erreur: refusService }
+
+  return { tenantId: contexte.tenantId, modules: contexte.modules }
 }
 
 function outilsLecture() {
@@ -122,7 +136,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Outil inconnu." }, { status: 400 })
     }
 
-    const resultatString = await executerOutil(tool, JSON.stringify(corps.args ?? {}), auth.tenantId)
+    // Lecture seule ; `modules` ferme les outils d'un module non ouvert au membre.
+    const resultatString = await executerAvecDroitsChat({ peutEcrire: false, modules: auth.modules }, () =>
+      executerOutil(tool, JSON.stringify(corps.args ?? {}), auth.tenantId)
+    )
     try {
       return NextResponse.json({ result: JSON.parse(resultatString) })
     } catch {

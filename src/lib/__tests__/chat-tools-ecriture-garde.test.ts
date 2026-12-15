@@ -20,6 +20,8 @@ vi.mock("next/headers", () => ({ headers: mocks.headers }))
 vi.mock("next/navigation", () => ({ redirect: vi.fn() }))
 vi.mock("@/lib/auth", () => ({ auth: mocks.auth }))
 vi.mock("@/lib/activity", () => ({ touchActivity: vi.fn() }))
+// État du compte relu en base par `requireAuthApi` : compte actif, sans lecture réelle.
+vi.mock("@/lib/compte-actif", () => ({ lireEtatSession: vi.fn().mockResolvedValue({ actif: true, role: "USER" }) }))
 vi.mock("@/lib/exploitation/membres", () => ({ resoudreContexteExploitation: mocks.resoudreContexte }))
 vi.mock("@/lib/kpi", () => ({ invalidateKpi: vi.fn(), getKpiMaraichage: vi.fn() }))
 vi.mock("@/lib/irrigation-cache", () => ({ irrigationCache: { invalidateUser: vi.fn() } }))
@@ -29,7 +31,17 @@ vi.mock("@/lib/prisma", () => ({
     mouvementStockCommercial: { count: vi.fn().mockResolvedValue(0) },
     recolte: { findMany: vi.fn().mockResolvedValue([]) },
     venteManuelle: { findMany: vi.fn().mockResolvedValue([]) },
-    $transaction: (fn: (t: unknown) => unknown) => fn({ venteManuelle: { deleteMany: vi.fn() }, culture: { delete: mocks.cultureDelete } }),
+    $transaction: (fn: (t: unknown) => unknown) =>
+      fn({
+        $executeRaw: vi.fn(),
+        // Verrous de ligne d'upstream (`SELECT ... FOR UPDATE`) : sans effet en test.
+        $queryRaw: vi.fn().mockResolvedValue([]),
+        venteManuelle: { deleteMany: vi.fn(), findMany: vi.fn().mockResolvedValue([]) },
+        culture: { delete: mocks.cultureDelete, findFirst: mocks.cultureFindUnique },
+        mouvementStockCommercial: { count: vi.fn().mockResolvedValue(0) },
+        intervention: { count: vi.fn().mockResolvedValue(0) },
+        recolte: { findMany: vi.fn().mockResolvedValue([]), count: vi.fn().mockResolvedValue(0) },
+      }),
   },
 }))
 

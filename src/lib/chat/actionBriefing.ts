@@ -2,6 +2,7 @@
 
 import { requireAuth } from "@/lib/auth-utils"
 import { getActeurId } from "@/lib/exploitation/garde-session"
+import { cheminOuvert } from "@/lib/exploitation/modules-chemins"
 import { briefingEstVide, getDailyBriefingData } from "@/lib/chat/daily-briefing"
 import { hasAlreadyShownBriefingToday, markBriefingAsShown } from "@/lib/chat/daily-opening"
 
@@ -14,6 +15,8 @@ import { hasAlreadyShownBriefingToday, markBriefingAsShown } from "@/lib/chat/da
 export async function fetchDailyBriefing() {
   const session = await requireAuth()
   const acteurId = getActeurId(session)
+  // Tâches du jour = module maraîchage (`/api/taches`) : fermé à ce membre, pas de briefing.
+  if (!cheminOuvert(session.user.modulesExploitation, "/api/taches")) return null
   if (await hasAlreadyShownBriefingToday(acteurId)) return null
 
   const data = await getDailyBriefingData(session.user.id)

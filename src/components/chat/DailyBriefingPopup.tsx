@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useSession } from "next-auth/react"
-import { fetchDailyBriefing } from "@/app/actions/chat-briefing"
+import { fetchDailyBriefing } from "@/lib/chat/actionBriefing"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { briefingAutoActive } from "@/lib/briefing-prefs"
 import { CLASSES_BOUTON_PRINCIPAL } from "@/components/accueil/boutons"

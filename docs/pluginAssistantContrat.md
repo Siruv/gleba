@@ -187,7 +187,7 @@ Le type `SettingsRegistry` est un objet fermé : tout plugin qui ajoute des clé
 /mcp-server/
 ```
 
-Conséquence : tout fichier du plugin sous ces chemins est ignoré par git chez upstream. Chez nous ils sont suivis (le fork a forcé leur ajout). Un merge d'upstream ne les touche jamais, ce qui est voulu. Inversement, les fichiers du plugin hors de ces zones (`src/lib/chat*.ts`, `src/lib/chat-*.ts`, `src/app/actions/chat-briefing.ts`, `src/app/api/user/api-token/`, `src/app/api/admin/chat/`, `src/app/admin/chat/`, `src/components/admin/ReglagesChat.tsx`) ne sont protégés par aucune règle : si upstream crée un jour un fichier au même chemin, le conflit sera réel. Le script vérifie que les zones restent déclarées (C13).
+Conséquence : tout fichier du plugin sous ces chemins est ignoré par git chez upstream. Chez nous ils sont suivis (le fork a forcé leur ajout). Un merge d'upstream ne les touche jamais, ce qui est voulu. Inversement, les fichiers du plugin hors de ces zones (`src/lib/chat*.ts`, `src/lib/chat-*.ts`, `src/lib/chat/actionBriefing.ts`, `src/app/api/user/api-token/`, `src/app/api/admin/chat/`, `src/app/admin/chat/`, `src/components/admin/ReglagesChat.tsx`) ne sont protégés par aucune règle : si upstream crée un jour un fichier au même chemin, le conflit sera réel. Le script vérifie que les zones restent déclarées (C13).
 
 ### 2.8 Dépendances npm
 
@@ -237,6 +237,17 @@ Limites à connaître :
 
 Une garde par requête (`src/lib/chat/gardeEcritures.ts`, état créé dans `envoyerMessageChat`, jamais global) empêche un modèle qui boucle de dupliquer une écriture (mêmes arguments, ou même sens : même corps envoyé à la route d'upstream après valeurs par défaut et résolution des noms) et plafonne les écritures par demande ; elle ne remplace pas la confirmation avant écriture (phase 5), et `/api/mcp` n'en dépend pas.
 
+### 2.12 Reprise sur `origin/main` du 2026-12-15 (branche `feat/chat-ia-v2`)
+
+Le plugin a été reposé sur un `origin/main` très en avance (voir l'historique de la branche). Ce que la dérive d'upstream a imposé, corrigé dans le plugin et jamais dans le noyau :
+
+- **Restriction de modules d'un membre** (`modules-chemins.ts`, 2026-11-15) : `requireAuthApi` la lit sur le chemin de la requête courante, ici `/api/chat` (transversal). `src/lib/chat/modules-outils.ts` rattache chaque outil à son chemin d'API et `executerOutil` refuse les outils d'un module fermé (`/api/chat`, `/api/mcp`, briefing). Tout nouvel outil doit être ajouté à la table (test `chat-modules-outils.test.ts`).
+- **Compte actif et version de session** (`compte-actif.ts`) : `/api/mcp` refuse un jeton dont le compte est désactivé ou dont la session est révoquée.
+- **Service de l'exploitation** (`abonnement/`, capacité « ia » pour `/api/chat` et `/api/mcp`) : `/api/mcp` appelle `refusAbonnementApi(tenant, requête)`, `/api/chat` passe par `requireAuthApi(request)`.
+- **Écritures via les routes** : `DELETE` et `PATCH /api/cultures/[id]` posent des verrous (`$queryRaw FOR UPDATE`, `verrouillerOccupationExploitation`) et comptent les récoltes saisies par lignée ; les tests de routes mockent ces appels.
+- **Server action du briefing** déplacée de `src/app/actions/` vers `src/lib/chat/actionBriefing.ts` : `segments-racine.test.ts` exige que chaque dossier de `src/app` soit un segment connu du middleware.
+- `scripts/verif-briefing-20260814.ts` (appelait `loadDailyBriefing`, disparu) et l'exclusion `"scripts"` de `tsconfig.json` ne sont pas repris.
+
 ## 3. b) Côté plugin : inventaire des fichiers (hors tests)
 
 Source : `git diff --name-status $(git merge-base HEAD origin/main) HEAD`, 15 commits d'avance.
@@ -250,7 +261,7 @@ Source : `git diff --name-status $(git merge-base HEAD origin/main) HEAD`, 15 co
 | `src/components/chat/DailyBriefingPopup.tsx` | popup du briefing quotidien |
 | `src/components/admin/ReglagesChat.tsx` | écran de réglages (provider, modèle, clés) |
 | `src/app/admin/chat/page.tsx` | page d'administration du chat |
-| `src/app/actions/chat-briefing.ts` | server action du briefing |
+| `src/lib/chat/actionBriefing.ts` | server action du briefing |
 | `src/app/api/chat/route.ts`, `status/route.ts`, `test/route.ts` | API du chat |
 | `src/app/api/mcp/route.ts` | point d'entrée MCP par jeton |
 | `src/app/api/user/api-token/route.ts` | gestion du jeton personnel |

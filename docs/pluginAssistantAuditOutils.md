@@ -1,7 +1,7 @@
 # Audit des outils de l'assistant (phase 2, lecture seule)
 
 Date : 2026-11-08
-Périmètre : `src/lib/chat-tools.ts` (1142 lignes), `src/app/api/chat/route.ts`, `src/app/api/mcp/route.ts`, `src/app/api/user/api-token/route.ts`, `src/app/actions/chat-briefing.ts`
+Périmètre : `src/lib/chat-tools.ts` (1142 lignes), `src/app/api/chat/route.ts`, `src/app/api/mcp/route.ts`, `src/app/api/user/api-token/route.ts`, `src/lib/chat/actionBriefing.ts`
 Référence d'upstream : `origin/main` au commit `687652df`
 Méthode : lecture du code, aucune exécution contre la base, aucune modification d'outil. Toute affirmation porte un `fichier:ligne`. Ce qui n'a pas été prouvé est marqué « non vérifié ».
 
@@ -31,7 +31,7 @@ Constats classés par gravité.
 | 5 | Suppressions sans comptage | **Corrigé** (phase 2c) : `delete_variete_perso` (409 si des cultures l'utilisent), `delete_planche` (409 si cultures ou interventions), via les routes d'upstream |
 | 6 | Cache KPI et irrigation | **Corrigé** (phase 2c) : les routes invalident KPI (et irrigation pour `create_intervention`). Exception : `create_objet_jardin` / `delete_objet_jardin` (la route d'upstream n'invalide rien, aucun KPI ne dépend des objets) |
 | 7 | Lectures fausses | **Corrigé** (phase 2b) : `get_cultures` (`whereEtatCulture`/`etatCulture`, état inconnu refusé), `get_recoltes` (`quantite` + `unite`, bornes `lireAnnee`), `get_planification` (`whereItpUtilisable` + `whereItpApplicable`, calage de zone, `masquerReferentielsEmbarques`, plafond 200), `get_dashboard_stats` (`getKpiMaraichage`). Tests : `chat-tools-lectures.test.ts` (deux comptes) |
-| 8 | `fetchDailyBriefing(userId)` | **Corrigé** : sans paramètre, identité par `requireAuth`. Test : `actions/chat-briefing.test.ts`. La clé de préférence du briefing est aussi alignée sur upstream (C09 sans avertissement) |
+| 8 | `fetchDailyBriefing(userId)` | **Corrigé** : sans paramètre, identité par `requireAuth`. Test : `lib/chat/actionBriefing.test.ts`. La clé de préférence du briefing est aussi alignée sur upstream (C09 sans avertissement) |
 
 ### Statut après la phase 2c (écritures par les routes d'upstream, approche A)
 
@@ -54,7 +54,7 @@ Constats de la section 1 : 1.1 (validation, date réalisée, KPI et irrigation) 
 
 Restant : (a) rotation « Continuer ? » : le 409 est renvoyé tel quel, la confirmation explicite viendra en phase 5, aucun `confirmRotation` n'est jamais envoyé ; (b) `create_culture` ne pouvait viser ni planche, variété, ITP ni notes : **corrigé** (voir « Constat du test réel » ci-dessous) ; (c) confirmation serveur des suppressions (3.5) : toujours à décider ; (d) `/api/mcp` reste en lecture seule (403 sur toute écriture), l'approche A exige une session ; (e) un administrateur est refusé sur `create_variete_perso` et `delete_variete_perso` (sa session écrirait dans le catalogue officiel). Aucune route d'upstream appelée n'est inappelable en processus (JSON seulement, pas de flux ni de formData).
 
-Briefing quotidien (phase 2b) : `fetchDailyBriefing` ne marque plus « vu » un briefing vide (`briefingEstVide`, `lib/chat/daily-briefing.ts`, partagée avec le popup). Tests : `actions/chat-briefing.test.ts`. Limite : `hasAlreadyShownBriefingToday` puis `markBriefingAsShown` ne sont pas atomiques (lecture puis upsert) ; deux onglets simultanés peuvent chacun afficher un popup. Piste hors périmètre : un `updateMany` conditionnel ou un `create` sur clé unique dans `daily-opening.ts`.
+Briefing quotidien (phase 2b) : `fetchDailyBriefing` ne marque plus « vu » un briefing vide (`briefingEstVide`, `lib/chat/daily-briefing.ts`, partagée avec le popup). Tests : `lib/chat/actionBriefing.test.ts`. Limite : `hasAlreadyShownBriefingToday` puis `markBriefingAsShown` ne sont pas atomiques (lecture puis upsert) ; deux onglets simultanés peuvent chacun afficher un popup. Piste hors périmètre : un `updateMany` conditionnel ou un `create` sur clé unique dans `daily-opening.ts`.
 
 Conformité des autres lectures (phase 2b) : `get_meteo_parcelles` (tenant, `take: 5`), `get_planches` (tenant, `take: 50`), `get_stocks` (tenant, `take: 50`) et `get_especes` (`visibiliteReferentiel`, `take: 30`) sont conformes ; aucun ne renvoie d'identifiant d'un autre compte.
 
@@ -276,7 +276,7 @@ Autres points mineurs sur le jeton : stockage en clair (le jeton de capteur d'up
 | `/api/mcp` avec cookie de session impersonné | Non, 403 par le même contrôle | idem |
 | `/api/mcp` avec jeton porteur | Hors du périmètre de l'impersonation : aucune session. Voir 3.2. | `api/mcp/route.ts:19-35` |
 
-### 3.4 Bonus : `fetchDailyBriefing(userId)` (`app/actions/chat-briefing.ts:6-12`)
+### 3.4 Bonus : `fetchDailyBriefing(userId)` (`lib/chat/actionBriefing.ts`)
 
 Server action déclarée `"use server"` qui prend `userId` en paramètre et ne vérifie aucune identité : elle lit les tâches et alertes (`getDailyBriefingData`, `chat/daily-briefing.ts:17-21`) et écrit un marqueur (`markBriefingAsShown`) pour l'identifiant reçu. Les identifiants sont des cuid non devinables, ce qui limite l'exploitation, mais le principe est défaillant : une action serveur est un point d'entrée HTTP. Correctif de principe : lire la session côté serveur et ignorer le paramètre. Classe : sécurité, moyen.
 

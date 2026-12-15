@@ -22,7 +22,7 @@ vi.mock("@/lib/chat/daily-briefing", async () => ({
   getDailyBriefingData: mocks.donnees,
 }))
 
-import { fetchDailyBriefing } from "./chat-briefing"
+import { fetchDailyBriefing } from "./actionBriefing"
 
 const briefingVide = { taches: [], alertesMeteo: [], alertesUrgentes: [] }
 const briefingNonVide = { taches: [{ id: 1 }], alertesMeteo: [], alertesUrgentes: [] }
@@ -51,6 +51,13 @@ describe("fetchDailyBriefing", () => {
     expect(await fetchDailyBriefing()).toBeNull()
     expect(mocks.dejaAffiche).toHaveBeenCalledWith("membre1")
     expect(mocks.donnees).not.toHaveBeenCalled()
+  })
+
+  it("rend null sans rien lire quand le maraîchage est fermé au membre (restriction de modules)", async () => {
+    mocks.requireAuth.mockResolvedValue({ user: { id: "tenant1", acteurId: "membre1", modulesExploitation: ["elevage"] } })
+    expect(await fetchDailyBriefing()).toBeNull()
+    expect(mocks.donnees).not.toHaveBeenCalled()
+    expect(mocks.marquer).not.toHaveBeenCalled()
   })
 
   it("ne marque pas et rend null quand le briefing est vide (aucun popup affiché)", async () => {

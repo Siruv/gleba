@@ -21,6 +21,8 @@ import type { Prisma } from "@prisma/client"
 import { jourLocalISO } from "@/lib/jour-civil"
 import { appelerRouteUpstream, type ResultatRoute } from "@/lib/chat/appelRouteUpstream"
 import { estOutilEcriture, type GardeEcritures } from "@/lib/chat/gardeEcritures"
+import { refusModuleOutil } from "@/lib/chat/modules-outils"
+import type { ModuleId } from "@/lib/modules"
 
 // ============================================================
 // INTERFACES
@@ -1361,9 +1363,19 @@ export function outilsPourBackend(): Array<{
  * outils ni des boucles de providers. Sans contexte (appel direct, tests),
  * aucun refus : le chemin MCP, lui, n'exécute que des lectures.
  */
-const droitsChat = new AsyncLocalStorage<{ peutEcrire: boolean }>()
+const droitsChat = new AsyncLocalStorage<DroitsChat>()
 
-export function executerAvecDroitsChat<T>(droits: { peutEcrire: boolean }, fn: () => Promise<T>): Promise<T> {
+/**
+ * Droits de la session pour la requête de chat. `modules` : modules ouverts au
+ * membre (`null` = aucune restriction), appliqués à chaque outil car l'assistant
+ * s'exécute sous `/api/chat`, hors de la restriction par chemin d'upstream.
+ */
+export interface DroitsChat {
+  peutEcrire: boolean
+  modules?: readonly ModuleId[] | null
+}
+
+export function executerAvecDroitsChat<T>(droits: DroitsChat, fn: () => Promise<T>): Promise<T> {
   return droitsChat.run(droits, fn)
 }
 
@@ -1394,7 +1406,10 @@ export async function executerOutil(
     if (!outil) {
       return JSON.stringify({ erreur: `Outil inconnu : ${name}` })
     }
-    
+
+    const refusModule = refusModuleOutil(name, droitsChat.getStore()?.modules)
+    if (refusModule) return JSON.stringify(refusModule)
+
     const resultat = await outil.handler(args, userId)
     return JSON.stringify(resultat)
   } catch (caughtError) {

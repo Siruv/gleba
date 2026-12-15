@@ -70,9 +70,19 @@ vi.mock("@/lib/terroir", async (importOriginal) => ({
 vi.mock("@/lib/prisma", () => {
   const tx = {
     $executeRaw: vi.fn(),
-    culture: { create: mocks.cultureCreate, delete: mocks.cultureDelete },
-    intervention: { create: mocks.interventionCreate },
-    venteManuelle: { deleteMany: mocks.venteDeleteMany },
+    // Verrous de ligne d'upstream (`SELECT ... FOR UPDATE`) : sans effet en test.
+    $queryRaw: vi.fn().mockResolvedValue([]),
+    culture: {
+      create: mocks.cultureCreate,
+      delete: mocks.cultureDelete,
+      findUnique: mocks.cultureFindUnique,
+      findFirst: mocks.cultureFindUnique,
+      update: mocks.cultureUpdate,
+    },
+    intervention: { create: mocks.interventionCreate, count: vi.fn().mockResolvedValue(0) },
+    venteManuelle: { deleteMany: mocks.venteDeleteMany, findMany: mocks.venteFindMany },
+    recolte: { findMany: mocks.recolteFindMany, count: vi.fn().mockResolvedValue(0) },
+    mouvementStockCommercial: { count: mocks.stockCommercialCount },
     variete: { create: mocks.varieteCreate },
     userStockVariete: { findUnique: vi.fn().mockResolvedValue(null) },
   }

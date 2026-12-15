@@ -72,9 +72,19 @@ vi.mock("@/lib/terroir", async (importOriginal) => ({
 vi.mock("@/lib/prisma", () => {
   const tx = {
     $executeRaw: vi.fn(),
-    culture: { create: mocks.cultureCreate, delete: mocks.cultureDelete },
-    intervention: { create: mocks.interventionCreate },
-    venteManuelle: { deleteMany: mocks.venteDeleteMany },
+    // Verrous de ligne d'upstream (`SELECT ... FOR UPDATE`) : sans effet en test.
+    $queryRaw: vi.fn().mockResolvedValue([]),
+    culture: {
+      create: mocks.cultureCreate,
+      delete: mocks.cultureDelete,
+      findUnique: mocks.cultureFindUnique,
+      findFirst: mocks.cultureFindUnique,
+      update: mocks.cultureUpdate,
+    },
+    intervention: { create: mocks.interventionCreate, count: vi.fn().mockResolvedValue(0) },
+    venteManuelle: { deleteMany: mocks.venteDeleteMany, findMany: mocks.venteFindMany },
+    recolte: { findMany: mocks.recolteFindMany, count: vi.fn().mockResolvedValue(0) },
+    mouvementStockCommercial: { count: mocks.stockCommercialCount },
     variete: { create: mocks.varieteCreate },
     userStockVariete: { findUnique: vi.fn().mockResolvedValue(null) },
   }
@@ -383,6 +393,8 @@ describe("update_culture (PATCH / PUT /api/cultures/[id])", () => {
 
   it("refus d'upstream : annuler une étape avec des récoltes enregistrées (409), rien n'est écrit", async () => {
     mocks.cultureFindUnique.mockResolvedValue({ ...existante, _count: { recoltes: 3 } })
+    // Upstream compte les récoltes SAISIES (lignées), pas les lignes de `_count`.
+    mocks.recolteFindMany.mockResolvedValue([1, 2, 3].map((id) => ({ id, recolteOrigineId: null })))
     const res = await lancer("update_culture", { cultureId: 1, semisFait: false })
     expect(res.erreur).toMatch(/porte 3 récoltes enregistrées/)
     expect(mocks.cultureUpdate).not.toHaveBeenCalled()

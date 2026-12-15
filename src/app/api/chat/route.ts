@@ -65,7 +65,10 @@ export async function POST(request: NextRequest) {
     // Upstream exclut /api/chat du refus par méthode : le refus des outils
     // d'écriture pour un rôle en lecture seule est posé ici, à l'exécution.
     const peutEcrire = session!.user.peutEcrireExploitation !== false
-    const reply = await executerAvecDroitsChat({ peutEcrire }, () =>
+    // Même chose pour les modules fermés au membre : la restriction d'upstream
+    // suit le chemin de la requête (ici /api/chat, transversal), pas l'outil.
+    const modules = session!.user.modulesExploitation
+    const reply = await executerAvecDroitsChat({ peutEcrire, modules }, () =>
       envoyerMessageChat(messages, section as string | undefined, contexte ?? undefined, userId)
     )
     return NextResponse.json({ reply })
