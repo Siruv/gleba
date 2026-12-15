@@ -60,7 +60,7 @@ async function authentifier(
 
   const utilisateur = await prisma.user.findUnique({
     where: { apiToken: jeton },
-    select: { id: true, apiToken: true },
+    select: { id: true, apiToken: true, sessionVersion: true },
   })
   if (!utilisateur?.apiToken || !jetonsEgaux(jeton, utilisateur.apiToken)) return refuser()
 
@@ -69,8 +69,10 @@ async function authentifier(
   if (limite) return { erreur: limite }
 
   // Un compte désactivé ou supprimé ne doit plus rien lire par son jeton
-  // (même règle que les sessions : `compte-actif.ts`).
-  const etat = await lireEtatCompte(utilisateur.id)
+  // (même règle que les sessions : `compte-actif.ts`). Un jeton d'API n'a pas
+  // de version de session : on passe celle du compte pour ne tester que son
+  // activité, sinon un changement de mot de passe le révoquerait à jamais.
+  const etat = await lireEtatCompte(utilisateur.id, null, utilisateur.sessionVersion)
   if (!etat.actif) return refuser()
 
   const contexte = await resoudreContexteExploitation(utilisateur.id)

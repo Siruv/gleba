@@ -92,6 +92,13 @@ describe("gardes d'exploitation d'upstream", () => {
     expect(mocks.executerOutil).not.toHaveBeenCalled()
   })
 
+  it("n'applique pas la révocation de session à un jeton : la version du compte est transmise", async () => {
+    mocks.userFindUnique.mockResolvedValue({ id: "membre1", apiToken: jeton, sessionVersion: 3 })
+    const res = await POST(requete("POST", { body: { tool: "get_planches" } }))
+    expect(res.status).toBe(200)
+    expect(mocks.lireEtatCompte).toHaveBeenCalledWith("membre1", null, 3)
+  })
+
   it("le service de l'exploitation (capacité « ia ») est contrôlé avec la requête et le tenant", async () => {
     mocks.refusAbonnementApi.mockResolvedValue(
       new Response(JSON.stringify({ error: "Service indisponible" }), { status: 402 })
