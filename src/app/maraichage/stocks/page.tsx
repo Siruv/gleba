@@ -45,6 +45,7 @@ import { ConsommationsTab } from "@/components/stocks/ConsommationsTab"
 import { AjouterVarieteDialog } from "@/components/stocks/AjouterVarieteDialog"
 import { AlertTriangle } from "lucide-react"
 import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projection"
+import { lienFicheEspece, lienVarieteFicheEspece } from "@/lib/especes/fiche-url"
 import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
 
 interface VarieteStock {
@@ -640,8 +641,16 @@ function StocksPageContent() {
                   <TableBody>
                     {filteredGraines.map((v) => (
                       <TableRow key={v.id}>
-                        <TableCell className="font-medium">{v.varieteNom ?? v.id}</TableCell>
-                        <TableCell>{v.especeNom ?? v.especeId}</TableCell>
+                        <TableCell className="font-medium">
+                          <Link href={lienVarieteFicheEspece(v.especeId, v.id)} className="hover:underline" title="Ouvrir la fiche de la variété">
+                            {v.varieteNom ?? v.id}
+                          </Link>
+                        </TableCell>
+                        <TableCell>
+                          <Link href={lienFicheEspece(v.especeId)} className="hover:underline">
+                            {v.especeNom ?? v.especeId}
+                          </Link>
+                        </TableCell>
                         <TableCell>{v.nbGrainesG || "-"}</TableCell>
                         <TableCell>
                           <StockInput
