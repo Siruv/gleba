@@ -606,11 +606,11 @@ describe("erreurs techniques : jamais de détail technique au modèle", () => {
 describe("garde lecture seule du plugin", () => {
   const ecritures = outilsChat.map((o) => o.name).filter((n) => !n.startsWith("get_"))
 
-  it("couvre exactement les 10 outils d'écriture", () => {
+  it("couvre exactement les 11 outils d'écriture", () => {
     expect(ecritures.sort()).toEqual(
       [
         "create_culture", "create_intervention", "create_objet_jardin", "create_planche", "create_variete_perso",
-        "delete_culture", "delete_objet_jardin", "delete_planche", "delete_variete_perso", "update_culture",
+        "delete_culture", "delete_objet_jardin", "delete_planche", "delete_variete_perso", "set_stock_variete", "update_culture",
       ].sort(),
     )
   })

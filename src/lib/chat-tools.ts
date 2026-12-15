@@ -138,40 +138,48 @@ async function resoudrePlancheParNom(
  */
 async function resoudreVarieteParNom(
   nom: string,
-  especeId: string,
-  userId: string
-): Promise<{ varieteId?: string; erreur?: string }> {
+  especeId: string | undefined,
+  userId: string,
+  consequence = "la culture n'a pas été créée."
+): Promise<{ varieteId?: string; nom?: string; erreur?: string }> {
   const nomRecherche = nom.trim()
   if (nomRecherche === "") return { erreur: "Le nom de la variété est vide." }
 
+  const portee = especeId ? { especeId } : {}
+  const etiquette = (v: { nom: string | null; id: string; espece?: { nom: string | null } | null }) =>
+    especeId ? (v.nom ?? v.id) : `${v.nom ?? v.id} (${v.espece?.nom ?? "espèce inconnue"})`
+
   const exactes = await prisma.variete.findMany({
     where: {
-      AND: [{ especeId, nom: { equals: nomRecherche, mode: "insensitive" } }, visibiliteReferentiel(userId)],
+      AND: [{ ...portee, nom: { equals: nomRecherche, mode: "insensitive" } }, visibiliteReferentiel(userId)],
     },
-    select: { id: true, nom: true, userId: true },
+    select: { id: true, nom: true, userId: true, espece: { select: { nom: true } } },
     take: 5,
   })
-  if (exactes.length === 1) return { varieteId: exactes[0].id }
+  if (exactes.length === 1) return { varieteId: exactes[0].id, nom: exactes[0].nom ?? undefined }
   if (exactes.length > 1) {
     const perso = exactes.find((v) => v.userId === userId)
-    if (perso) return { varieteId: perso.id }
-    return { erreur: `Plusieurs variétés correspondent à "${nomRecherche}" pour l'espèce « ${especeId} ». Précisez le nom exact.` }
+    if (perso) return { varieteId: perso.id, nom: perso.nom ?? undefined }
+    return especeId
+      ? { erreur: `Plusieurs variétés correspondent à "${nomRecherche}" pour l'espèce « ${especeId} ». Précisez le nom exact.` }
+      : { erreur: `Plusieurs variétés correspondent à "${nomRecherche}" : ${exactes.map(etiquette).join(", ")}. Précisez l'espèce (especeNom).` }
   }
 
   const partielles = await prisma.variete.findMany({
     where: {
-      AND: [{ especeId, nom: { contains: nomRecherche, mode: "insensitive" } }, visibiliteReferentiel(userId)],
+      AND: [{ ...portee, nom: { contains: nomRecherche, mode: "insensitive" } }, visibiliteReferentiel(userId)],
     },
-    select: { id: true, nom: true, userId: true },
+    select: { id: true, nom: true, userId: true, espece: { select: { nom: true } } },
     take: 6,
   })
-  if (partielles.length === 1) return { varieteId: partielles[0].id }
+  if (partielles.length === 1) return { varieteId: partielles[0].id, nom: partielles[0].nom ?? undefined }
   if (partielles.length > 1) {
     return {
-      erreur: `Plusieurs variétés correspondent à "${nomRecherche}" : ${partielles.map((v) => v.nom ?? v.id).join(", ")}. Précisez le nom.`,
+      erreur: `Plusieurs variétés correspondent à "${nomRecherche}" : ${partielles.map(etiquette).join(", ")}. Précisez le nom.`,
     }
   }
-  return { erreur: `Aucune variété trouvée pour "${nomRecherche}" dans l'espèce « ${especeId} » : la culture n'a pas été créée.` }
+  const lieu = especeId ? `dans l'espèce « ${especeId} »` : "dans le référentiel"
+  return { erreur: `Aucune variété trouvée pour "${nomRecherche}" ${lieu} : ${consequence}` }
 }
 
 
@@ -234,6 +242,24 @@ async function refuserSiAdminReferentiel(): Promise<{ erreur: string } | null> {
     }
   }
   return null
+}
+
+/** Le compte de démonstration est partagé : l'assistant n'y modifie aucun stock. */
+async function refuserSiCompteDemo(userId: string): Promise<{ erreur: string } | null> {
+  const { estCompteDemo } = await import("@/lib/demo-garde")
+  if (await estCompteDemo(userId)) {
+    return { erreur: "Le compte de démonstration est partagé : l'assistant n'y modifie pas les stocks." }
+  }
+  return null
+}
+
+/** Entier ou nombre positif lu d'un argument d'outil, ou message d'erreur lisible. */
+function lireQuantiteStock(valeur: unknown, champ: string, entier: boolean): number | string {
+  const lue = lireNombre(valeur, champ)
+  if (typeof lue === "string") return lue
+  if (lue < 0) return `${champ} invalide : un nombre supérieur ou égal à 0 est attendu.`
+  if (entier && !Number.isInteger(lue)) return `${champ} invalide : un nombre entier est attendu.`
+  return lue
 }
 
 // ============================================================
@@ -501,7 +527,8 @@ export const outilsChat: OutilChat[] = [
   },
   {
     name: "get_stocks",
-    description: "Récupère les stocks de semences et fertilisants de l'utilisateur",
+    description:
+      "Récupère les stocks de semences et fertilisants de l'utilisateur. Pour les semences, `quantite` est le poids en grammes et `nbGraines` le nombre de graines comptées : deux valeurs distinctes, jamais converties l'une en l'autre.",
     parameters: {
       type: "object",
       properties: {
@@ -531,6 +558,8 @@ export const outilsChat: OutilChat[] = [
               variete: stock.variete?.nom,
               quantite: stock.stockGraines,
               unite: stock.uniteStock || "graines",
+              // Nombre de graines comptées : indépendant de `quantite` (grammes).
+              nbGraines: stock.stockNbGraines,
             })),
           }
         } else {
@@ -1122,6 +1151,110 @@ export const outilsChat: OutilChat[] = [
       if (!res.ok) return refusOutil(res)
       const d = res.donnees
       return { succes: true, variete: { id: d.id, nom: d.nom, especeId: d.especeId } }
+    },
+  },
+  {
+    name: "set_stock_variete",
+    description:
+      "Enregistre le stock de semences ou de plants d'UNE variété : nombre de graines (nbGraines, entier comptées une à une), poids en grammes (grammes) et/ou nombre de plants (plants). Le nombre de graines et les grammes sont deux quantités INDÉPENDANTES : ne convertis JAMAIS l'une en l'autre (pas de « 1 g = 300 graines »), ne renseigne que ce que l'utilisateur a dit. Au moins une des trois quantités est obligatoire. mode « remplacer » (défaut) fixe la valeur ; mode « ajouter » l'ajoute au stock existant (ex : « j'ai récupéré 12 graines de plus » = nbGraines 12, mode ajouter). La variété se désigne par varieteNom (avec especeNom si le nom existe dans plusieurs espèces) ou varieteId ; une variété introuvable ou ambiguë est refusée, aucune variété n'est inventée. Le résultat donne le stock RÉELLEMENT enregistré : annonce ces valeurs, pas celles demandées.",
+    parameters: {
+      type: "object",
+      properties: {
+        varieteNom: { type: "string", description: "Nom de la variété (ex: 'Marmande'). Utilisé si varieteId n'est pas fourni." },
+        varieteId: { type: "string", description: "ID de la variété (si déjà connu). Prioritaire sur varieteNom." },
+        especeNom: { type: "string", description: "Nom de l'espèce, pour lever l'ambiguïté d'un nom de variété (ex: 'Tomate')." },
+        nbGraines: { type: "integer", minimum: 0, description: "Nombre de graines (entier >= 0). Indépendant du poids en grammes." },
+        grammes: { type: "number", minimum: 0, description: "Poids de graines en grammes (>= 0). Indépendant du nombre de graines." },
+        plants: { type: "integer", minimum: 0, description: "Nombre de plants (entier >= 0)." },
+        mode: {
+          type: "string",
+          enum: ["remplacer", "ajouter"],
+          description: "remplacer (défaut) : fixe la valeur. ajouter : ajoute au stock existant.",
+        },
+      },
+    },
+    handler: async (args: Record<string, unknown>, userId: string) => {
+      const refusAdmin = await refuserSiAdminReferentiel()
+      if (refusAdmin) return refusAdmin
+      const refusDemo = await refuserSiCompteDemo(userId)
+      if (refusDemo) return refusDemo
+
+      const mode = args.mode === undefined || args.mode === "" ? "remplacer" : String(args.mode)
+      if (mode !== "remplacer" && mode !== "ajouter") {
+        return { erreur: `mode invalide « ${mode} » : « remplacer » ou « ajouter » attendu.` }
+      }
+
+      // Quantités demandées, validées AVANT toute résolution ou écriture.
+      const demande: { stockNbGraines?: number; stockGraines?: number; stockPlants?: number } = {}
+      const champs = [
+        ["nbGraines", "stockNbGraines", true],
+        ["grammes", "stockGraines", false],
+        ["plants", "stockPlants", true],
+      ] as const
+      for (const [argument, colonne, entier] of champs) {
+        if (args[argument] === undefined || args[argument] === null) continue
+        const lue = lireQuantiteStock(args[argument], argument, entier)
+        if (typeof lue === "string") return { erreur: lue }
+        demande[colonne] = lue
+      }
+      if (Object.keys(demande).length === 0) {
+        return { erreur: "Indiquez au moins une quantité : nbGraines (nombre de graines), grammes ou plants." }
+      }
+
+      // Variété : l'id est vérifié (visible du compte), un nom est résolu comme create_culture.
+      let varieteId = args.varieteId ? String(args.varieteId) : ""
+      let varieteNom: string | null = null
+      if (varieteId !== "") {
+        const trouvee = await prisma.variete.findFirst({
+          where: { AND: [{ id: varieteId }, visibiliteReferentiel(userId)] },
+          select: { id: true, nom: true },
+        })
+        if (!trouvee) return { erreur: `Variété introuvable (id ${varieteId}) : le stock n'a pas été modifié.` }
+        varieteNom = trouvee.nom
+      } else {
+        const nom = args.varieteNom ? String(args.varieteNom) : ""
+        if (nom.trim() === "") return { erreur: "Indiquez la variété (varieteNom ou varieteId)." }
+        let especeId: string | undefined
+        if (args.especeNom) {
+          const espece = await resoudreEspeceParNom(String(args.especeNom), userId)
+          if (espece.erreur) return { erreur: espece.erreur }
+          especeId = espece.especeId
+        }
+        const resolution = await resoudreVarieteParNom(nom, especeId, userId, "le stock n'a pas été modifié.")
+        if (resolution.erreur) return { erreur: resolution.erreur }
+        varieteId = resolution.varieteId!
+        varieteNom = resolution.nom ?? null
+      }
+
+      // Mode ajouter : on calcule la valeur absolue à partir du stock existant (lecture seule).
+      const corps: Record<string, unknown> = { type: "variete", id: varieteId }
+      let existant: { stockNbGraines: number | null; stockGraines: number | null; stockPlants: number | null } | null = null
+      if (mode === "ajouter") {
+        existant = await prisma.userStockVariete.findUnique({
+          where: { userId_varieteId: { userId, varieteId } },
+          select: { stockNbGraines: true, stockGraines: true, stockPlants: true },
+        })
+      }
+      for (const [, colonne] of champs) {
+        const valeur = demande[colonne]
+        if (valeur === undefined) continue
+        corps[colonne] = mode === "ajouter" ? (existant?.[colonne] ?? 0) + valeur : valeur
+      }
+
+      const { PATCH } = await import("@/app/api/stocks/route")
+      const res = await appelerRouteUpstream(PATCH, { methode: "PATCH", chemin: "/api/stocks", corps })
+      if (!res.ok) return refusOutil(res)
+      // Ce qui est RÉELLEMENT enregistré, relu de la réponse de la route.
+      const ligne = (res.donnees.data ?? null) as Record<string, unknown> | null
+      const lu = (colonne: string) => (typeof ligne?.[colonne] === "number" ? (ligne[colonne] as number) : null)
+      const stock = { nbGraines: lu("stockNbGraines"), grammes: lu("stockGraines"), plants: lu("stockPlants") }
+      return {
+        succes: true,
+        mode,
+        variete: { id: varieteId, nom: varieteNom },
+        stock,
+        message: `Stock de « ${varieteNom ?? varieteId} » enregistré : ${stock.nbGraines ?? "non renseigné"} graines, ${stock.grammes ?? "non renseigné"} g, ${stock.plants ?? "non renseigné"} plants.`,
+      }
     },
   },
   {
