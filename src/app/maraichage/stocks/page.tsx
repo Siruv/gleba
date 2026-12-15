@@ -43,6 +43,7 @@ import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import { ConsommationsTab } from "@/components/stocks/ConsommationsTab"
 import { AlertTriangle } from "lucide-react"
 import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projection"
+import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
 
 interface VarieteStock {
   id: string
@@ -523,7 +524,7 @@ function StocksPageContent() {
               <CardContent>
                 {/* QA 2026-09-28 — « 375 variétés en stock » comptait les lignes du
                     référentiel, dont 374 « Cliquer pour ajouter ». */}
-                <p className="text-2xl font-bold">{data.graines.filter((g) => (g.stockGraines ?? 0) > 0).length}</p>
+                <p className="text-2xl font-bold">{data.graines.filter(estEnStockSemences).length}</p>
                 <p className="text-sm text-muted-foreground">variétés en stock sur {data.graines.length} au référentiel</p>
               </CardContent>
             </Card>
