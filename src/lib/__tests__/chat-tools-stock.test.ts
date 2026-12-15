@@ -120,6 +120,29 @@ describe("set_stock_variete", () => {
     expect(res.stock.plants).toBe(4)
   })
 
+  it("mode ajouter sans stock existant : valeur de départ = quantité, sans erreur, modeAppliqué « créé »", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 15, mode: "ajouter" })
+    expect(res.erreur).toBeUndefined()
+    expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ stockNbGraines: 15 })
+    expect(res).toMatchObject({ succes: true, modeAppliqué: "créé", stock: { nbGraines: 15 } })
+  })
+
+  it("remplacer sans stock existant : modeAppliqué « créé » ; avec stock : « remplacer » ou « ajouter »", async () => {
+    const cree = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 15 })
+    expect(cree.modeAppliqué).toBe("créé")
+    ecrireStock({ userId: tenant, varieteId: "v-marmande", stockGraines: null, stockNbGraines: 40, stockPlants: null })
+    const remplace = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 7 })
+    expect(remplace.modeAppliqué).toBe("remplacer")
+    const ajoute = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 2, mode: "ajouter" })
+    expect(ajoute.modeAppliqué).toBe("ajouter")
+  })
+
+  it("la description interdit de demander à l'utilisateur de choisir entre remplacer et ajouter", () => {
+    const outil = outilsChat.find((o) => o.name === "set_stock_variete")!
+    expect(outil.description).toMatch(/ne demandes JAMAIS à l'utilisateur de choisir entre remplacer et ajouter/)
+    expect(outil.description).toMatch(/appelle l'outil directement/i)
+  })
+
   it("mode inconnu : refus sans appel de route", async () => {
     const res = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 1, mode: "multiplier" })
     expect(res.erreur).toMatch(/mode/i)
