@@ -42,7 +42,6 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/hooks/use-toast"
 import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import { ConsommationsTab } from "@/components/stocks/ConsommationsTab"
-import { AjouterVarieteDialog } from "@/components/stocks/AjouterVarieteDialog"
 import { AlertTriangle } from "lucide-react"
 import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projection"
 import { lienFicheEspece, lienVarieteFicheEspece } from "@/lib/especes/fiche-url"
@@ -255,7 +254,6 @@ function StocksPageContent() {
 
   const [isLoading, setIsLoading] = React.useState(true)
   const [, setIsSaving] = React.useState(false)
-  const [ajoutVarieteOuvert, setAjoutVarieteOuvert] = React.useState(false)
   const [data, setData] = React.useState<StockData>({
     graines: [],
     plants: [],
@@ -614,10 +612,17 @@ function StocksPageContent() {
                       Cliquez sur une valeur pour la modifier. Les modifications sont sauvegardées automatiquement.
                     </CardDescription>
                   </div>
-                  <Button size="sm" onClick={() => setAjoutVarieteOuvert(true)}>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Ajouter une variété
-                  </Button>
+                  <div className="flex flex-col items-end gap-1">
+                    <Button size="sm" asChild>
+                      <Link href="/maraichage/especes">
+                        <Plus className="h-4 w-4 mr-2" />
+                        Ajouter une variété
+                      </Link>
+                    </Button>
+                    <p className="text-xs text-muted-foreground">
+                      Les variétés se créent depuis la fiche de leur espèce
+                    </p>
+                  </div>
                 </div>
               </CardHeader>
               <CardContent>
@@ -888,12 +893,6 @@ function StocksPageContent() {
           </TabsContent>
         </Tabs>
       </main>
-      <AjouterVarieteDialog
-        open={ajoutVarieteOuvert}
-        onOpenChange={setAjoutVarieteOuvert}
-        existantes={data.graines}
-        onCreee={() => void fetchData()}
-      />
     </div>
   )
 }
