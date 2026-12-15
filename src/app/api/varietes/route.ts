@@ -107,6 +107,7 @@ export async function GET(request: NextRequest) {
             where: { userId },
             select: {
               stockGraines: true,
+              stockNbGraines: true,
               stockPlants: true,
               dateStock: true,
             },
