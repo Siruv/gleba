@@ -35,6 +35,7 @@ import {
   besoinGrainesSansMarge,
   totalGrainesACommander,
 } from "@/lib/semences/calcul"
+import { libelleStockEstime, type SourceStockSemences } from "@/lib/semences/stock-effectif"
 
 interface BesoinSemence {
   especeId: string
@@ -49,6 +50,9 @@ interface BesoinSemence {
   besoinCaieux: number
   margeSecuritePct: number
   stockActuel: number
+  stockSource?: SourceStockSemences
+  stockNbGraines?: number | null
+  stockMessage?: string | null
   stockUnites: number
   nbGrainesG: number | null
   nbGrainesGEstime?: boolean
@@ -206,6 +210,29 @@ function formatGrammes(v: number): string {
   return `${v.toFixed(1)} g`
 }
 
+// Stock en g : la valeur estimée à partir du nombre de graines et l'avertissement
+// « graines/g manquant » restent visibles sous la quantité.
+function CelluleStockGraines({ b, texte }: { b: BesoinSemence; texte: string }) {
+  if (b.stockSource === "estime" && b.stockNbGraines) {
+    return (
+      <div>
+        <div className="text-xs text-muted-foreground">
+          {libelleStockEstime(b.stockActuel, b.stockNbGraines)}
+        </div>
+      </div>
+    )
+  }
+  if (b.stockSource === "non_convertible" && b.stockMessage) {
+    return (
+      <div>
+        <div>{texte}</div>
+        <div className="text-xs text-amber-600">{b.stockMessage}</div>
+      </div>
+    )
+  }
+  return <>{texte}</>
+}
+
 // Audit Marc BUG-01 — Tooltip explicite : dose × surface, puis marge,
 // puis total. Le toggle « appliquer la marge » dans le header bascule entre
 // affichage brut et total.
@@ -272,7 +299,7 @@ function makeGrainesColumns(appliquerMarge: boolean): ColumnDef<BesoinSemence>[]
     {
       accessorKey: "stockActuel",
       header: "Stock (g)",
-      cell: ({ getValue }) => `${(getValue() as number).toFixed(1)} g`,
+      cell: ({ row }) => <CelluleStockGraines b={row.original} texte={`${row.original.stockActuel.toFixed(1)} g`} />,
     },
     {
       accessorKey: "aCommander",
@@ -317,7 +344,7 @@ function makePlantsColumns(appliquerMarge: boolean): ColumnDef<BesoinSemence>[] 
     {
       accessorKey: "stockActuel",
       header: "Stock (g)",
-      cell: ({ getValue }) => formatGrammes(getValue() as number),
+      cell: ({ row }) => <CelluleStockGraines b={row.original} texte={formatGrammes(row.original.stockActuel)} />,
     },
     {
       accessorKey: "aCommander",
