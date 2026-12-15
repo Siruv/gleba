@@ -16,6 +16,7 @@ import { GlobalDialogHost } from "@/components/ui/global-dialog-host";
 import { ImpersonationBanner } from "@/components/admin/ImpersonationBanner";
 import { BandeauExploitation } from "@/components/exploitation/BandeauExploitation";
 import { ChatBubble } from "@/components/chat/ChatBubble";
+import { DailyBriefingPopup } from "@/components/chat/DailyBriefingPopup";
 import { PushRegister } from "@/components/notifications/push-register";
 import { CoquilleV2 } from "@/components/accueil/CoquilleV2";
 import { GuidageNavigationProvider } from "@/components/shell/GuidageNavigation";
@@ -186,7 +187,10 @@ export default function RootLayout({
           <CoquilleV2 />
           <BandeauService />
           <GardePageService>{children}</GardePageService>
-          <FonctionService fonction="ia"><ChatBubble /></FonctionService>
+          <FonctionService fonction="ia">
+            <DailyBriefingPopup />
+            <ChatBubble />
+          </FonctionService>
           <GlobalSearch />
           <Toaster />
           <GlobalDialogHost />
