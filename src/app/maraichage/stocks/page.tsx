@@ -892,7 +892,7 @@ function StocksPageContent() {
         open={ajoutVarieteOuvert}
         onOpenChange={setAjoutVarieteOuvert}
         existantes={data.graines}
-        onCreee={() => void fetchData(true)}
+        onCreee={() => void fetchData()}
       />
     </div>
   )

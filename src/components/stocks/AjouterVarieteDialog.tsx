@@ -8,13 +8,11 @@
 import * as React from "react"
 
 import { Button } from "@/components/ui/button"
-import { ChampNombre } from "@/components/ui/champ-decimal"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SelectNatif } from "@/components/ui/select-natif"
 import { useToast } from "@/hooks/use-toast"
-import { lireNombreSaisi } from "@/lib/saisie/nombre"
 import { creerVarieteAvecStock, type VarieteExistante } from "@/lib/stocks/creation-variete-stock"
 
 interface OptionEspece {
@@ -31,9 +29,10 @@ const FORMULAIRE_VIDE = {
   stockGraines: "",
 }
 
+// Virgule ou point acceptés ; vide ou illisible = non renseigné.
 const versNombreOuNull = (saisie: string): number | null => {
-  const n = lireNombreSaisi(saisie)
-  return n === null || Number.isNaN(n) ? null : n
+  const n = Number(saisie.trim().replace(",", "."))
+  return saisie.trim() === "" || Number.isNaN(n) ? null : n
 }
 
 export function AjouterVarieteDialog({
@@ -157,9 +156,10 @@ export function AjouterVarieteDialog({
           <div className="grid grid-cols-3 gap-4">
             <div>
               <Label htmlFor="ajout-variete-nbgg">Graines/gramme</Label>
-              <ChampNombre
+              <Input
+                type="number"
                 id="ajout-variete-nbgg"
-                step="0.1"
+                step="any"
                 min="0"
                 value={form.nbGrainesG}
                 onChange={(e) => setForm({ ...form, nbGrainesG: e.target.value })}
@@ -167,9 +167,10 @@ export function AjouterVarieteDialog({
             </div>
             <div>
               <Label htmlFor="ajout-variete-nb">Nb de graines</Label>
-              <ChampNombre
+              <Input
+                type="number"
                 id="ajout-variete-nb"
-                entier
+                step="1"
                 min="0"
                 value={form.stockNbGraines}
                 onChange={(e) => setForm({ ...form, stockNbGraines: e.target.value })}
@@ -177,9 +178,10 @@ export function AjouterVarieteDialog({
             </div>
             <div>
               <Label htmlFor="ajout-variete-poids">Stock (g)</Label>
-              <ChampNombre
+              <Input
+                type="number"
                 id="ajout-variete-poids"
-                step="0.1"
+                step="any"
                 min="0"
                 value={form.stockGraines}
                 onChange={(e) => setForm({ ...form, stockGraines: e.target.value })}
