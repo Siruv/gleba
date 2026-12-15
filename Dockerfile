@@ -98,7 +98,8 @@ COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
 # Règle de la reprise BL-01 (scripts/reprise-recoltes-vendues-boutique.ts) : ces
 # modules (règle, verrous partagés) n'importent que les types de @prisma/client
 # et se référencent par chemins relatifs.
-COPY --from=builder --chown=nextjs:nodejs /app/src/lib/comptabilite/recoltes-vendues.ts /app/src/lib/comptabilite/reprise-recoltes-boutique.ts /app/src/lib/comptabilite/verrou-reglements.ts ./src/lib/comptabilite/
+# Fork sans la boutique privée : reprise-recoltes-boutique.ts absent du dépôt public.
+COPY --from=builder --chown=nextjs:nodejs /app/src/lib/comptabilite/recoltes-vendues.ts /app/src/lib/comptabilite/verrou-reglements.ts ./src/lib/comptabilite/
 COPY --from=builder --chown=nextjs:nodejs /app/src/lib/stocks/verrou-commercial.ts ./src/lib/stocks/
 COPY --from=builder --chown=nextjs:nodejs /app/especes_enriched.csv /app/itps_enriched.csv /app/varietes_enriched.csv ./
 
