@@ -210,3 +210,99 @@ describe("get_stocks : nbGraines", () => {
     expect(res.semences[1]).toMatchObject({ quantite: 12, unite: "g", nbGraines: null })
   })
 })
+
+/**
+ * Variétés officielles du seed : `nom` NULL, libellé dans `id` (Laurent, « j'ai
+ * 15 graines de Marmande » → « variété introuvable »). La base est simulée par
+ * un évaluateur du `where` de `resoudreVarieteParNom` (nom, id, nomNormalise).
+ */
+describe("set_stock_variete : résolution des variétés du seed (nom NULL)", () => {
+  type Ligne = { id: string; nom: string | null; nomNormalise: string; userId: string | null; especeId: string; espece: { nom: string } }
+  const ligne = (id: string, nom: string | null, nomNormalise: string, especeId = "Tomate", userId: string | null = null): Ligne =>
+    ({ id, nom, nomNormalise, userId, especeId, espece: { nom: especeId } })
+  const base: Ligne[] = [
+    ligne("Tomate-Marmande", null, "tomate marmande"),
+    ligne("Tomate-Coeur de Boeuf", null, "tomate coeur de boeuf"),
+    ligne("Tomate-Noire de Crimée", null, "tomate noire de crimee"),
+    ligne("Tomate Saint Pierre", "Tomate Saint Pierre", "tomate saint pierre"),
+    ligne("Poivron-Marmande", null, "poivron marmande", "Poivron"),
+  ]
+
+  const correspond = (valeur: string | null, filtre: { equals?: string; contains?: string }) => {
+    if (valeur == null) return false
+    const v = valeur.toLowerCase()
+    if (filtre.equals !== undefined) return v === filtre.equals.toLowerCase()
+    if (filtre.contains !== undefined) return v.includes(filtre.contains.toLowerCase())
+    return true
+  }
+  const evaluer = (l: Ligne, w: Record<string, unknown>): boolean =>
+    Object.entries(w).every(([cle, cond]) => {
+      if (cle === "AND") return (cond as Record<string, unknown>[]).every((c) => evaluer(l, c))
+      if (cle === "OR") return (cond as Record<string, unknown>[]).some((c) => evaluer(l, c))
+      if (cle === "especeId") return l.especeId === cond
+      if (cle === "nom" || cle === "id" || cle === "nomNormalise") return correspond(l[cle], cond as { equals?: string; contains?: string })
+      return true // visibilité du référentiel : tout est visible dans ce jeu d'essai
+    })
+
+  beforeEach(() => {
+    mocks.varieteFindMany.mockImplementation(async ({ where, take }) => base.filter((l) => evaluer(l, where)).slice(0, take))
+  })
+
+  it("« Marmande » seul est ambigu entre espèces, avec libellés id et espèce", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 15 })
+    expect(res.erreur).toMatch(/Plusieurs variétés/)
+    expect(res.erreur).toContain("Tomate-Marmande (Tomate)")
+    expect(res.erreur).toContain("Poivron-Marmande (Poivron)")
+    expect(mocks.stockCreate).not.toHaveBeenCalled()
+  })
+
+  it("« Marmande » avec l'espèce « Tomate » trouve Tomate-Marmande", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", especeNom: "Tomate", nbGraines: 15 })
+    expect(res.succes).toBe(true)
+    expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ varieteId: "Tomate-Marmande", stockNbGraines: 15 })
+  })
+
+  it("« Cœur de bœuf » trouve Tomate-Coeur de Boeuf (casse, ligature et accents ignorés)", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Cœur de bœuf", nbGraines: 4 })
+    expect(res.succes).toBe(true)
+    expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ varieteId: "Tomate-Coeur de Boeuf" })
+  })
+
+  it("« Saint Pierre » trouve Tomate Saint Pierre (nom = id)", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "saint pierre", nbGraines: 2 })
+    expect(res.succes).toBe(true)
+    expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ varieteId: "Tomate Saint Pierre" })
+  })
+
+  it("« Noire de Crimee » (sans accent) trouve Tomate-Noire de Crimée", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Noire de Crimee", nbGraines: 2 })
+    expect(res.succes).toBe(true)
+    expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ varieteId: "Tomate-Noire de Crimée" })
+  })
+
+  it("correspondance exacte sur l'id prioritaire sur le partiel", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Tomate-Marmande", nbGraines: 1 })
+    expect(res.succes).toBe(true)
+    expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ varieteId: "Tomate-Marmande" })
+  })
+
+  it("une variété perso prioritaire quand plusieurs correspondent exactement", async () => {
+    base.push(ligne("perso-1", "Marmande", "marmande", "Tomate", tenant))
+    base.push(ligne("Tomate-Marmande-bis", "Marmande", "marmande", "Tomate"))
+    try {
+      const res = await lancer("set_stock_variete", { varieteNom: "Marmande", especeNom: "Tomate", nbGraines: 1 })
+      expect(res.succes).toBe(true)
+      expect(mocks.stockCreate.mock.calls[0][0].data).toMatchObject({ varieteId: "perso-1" })
+    } finally {
+      base.splice(-2, 2)
+    }
+  })
+
+  it("variété inexistante : n'invente rien et propose create_variete_perso après confirmation", async () => {
+    const res = await lancer("set_stock_variete", { varieteNom: "Fantôme", especeNom: "Tomate", nbGraines: 3 })
+    expect(res.erreur).toMatch(/Aucune variété/)
+    expect(res.erreur).toMatch(/create_variete_perso/)
+    expect(res.erreur).toMatch(/confirm/i)
+    expect(mocks.stockCreate).not.toHaveBeenCalled()
+  })
+})

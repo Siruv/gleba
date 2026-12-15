@@ -11,6 +11,7 @@ import { visibiliteReferentiel } from "@/lib/referentiel-communaute"
 import { whereItpApplicable, whereItpUtilisable } from "@/lib/itp-acces"
 import { masquerReferentielsEmbarques } from "@/lib/referentiel-embarque"
 import { appliquerDecalageItp, decalageItpPourLecteur } from "@/lib/calendrier-climat"
+import { normalizeVarieteName } from "@/lib/normalize"
 import { zoneEffectiveUser } from "@/lib/terroir"
 import { ETATS_CULTURE, estEtatCulture, etatCulture, whereEtatCulture } from "@/lib/cultures/etat"
 import { lireAnnee } from "@/lib/api/annee"
@@ -134,7 +135,10 @@ async function resoudrePlancheParNom(
 /**
  * Résout une variété par son nom DANS l'espèce donnée, avec la visibilité du
  * référentiel (officielle, communautaire, ou perso du tenant). Exacte d'abord,
- * puis partielle ; ambiguïté = erreur listant les candidats.
+ * puis partielle ; ambiguïté = erreur listant les candidats. La recherche porte
+ * sur `nom`, sur `id` (les variétés officielles du seed ont `nom` NULL et leur
+ * libellé dans l'id, ex : « Tomate-Marmande ») et sur `nomNormalise` (casse,
+ * accents et ponctuation ignorés).
  */
 async function resoudreVarieteParNom(
   nom: string,
@@ -146,20 +150,28 @@ async function resoudreVarieteParNom(
   if (nomRecherche === "") return { erreur: "Le nom de la variété est vide." }
 
   const portee = especeId ? { especeId } : {}
+  const cle = normalizeVarieteName(nomRecherche)
+  const correspondance = (mode: "equals" | "contains") => ({
+    OR: [
+      { nom: { [mode]: nomRecherche, mode: "insensitive" as const } },
+      { id: { [mode]: nomRecherche, mode: "insensitive" as const } },
+      ...(cle !== "" ? [{ nomNormalise: { [mode]: cle } }] : []),
+    ],
+  })
   const etiquette = (v: { nom: string | null; id: string; espece?: { nom: string | null } | null }) =>
     especeId ? (v.nom ?? v.id) : `${v.nom ?? v.id} (${v.espece?.nom ?? "espèce inconnue"})`
 
   const exactes = await prisma.variete.findMany({
     where: {
-      AND: [{ ...portee, nom: { equals: nomRecherche, mode: "insensitive" } }, visibiliteReferentiel(userId)],
+      AND: [{ ...portee, ...correspondance("equals") }, visibiliteReferentiel(userId)],
     },
     select: { id: true, nom: true, userId: true, espece: { select: { nom: true } } },
     take: 5,
   })
-  if (exactes.length === 1) return { varieteId: exactes[0].id, nom: exactes[0].nom ?? undefined }
+  if (exactes.length === 1) return { varieteId: exactes[0].id, nom: exactes[0].nom ?? exactes[0].id }
   if (exactes.length > 1) {
     const perso = exactes.find((v) => v.userId === userId)
-    if (perso) return { varieteId: perso.id, nom: perso.nom ?? undefined }
+    if (perso) return { varieteId: perso.id, nom: perso.nom ?? perso.id }
     return especeId
       ? { erreur: `Plusieurs variétés correspondent à "${nomRecherche}" pour l'espèce « ${especeId} ». Précisez le nom exact.` }
       : { erreur: `Plusieurs variétés correspondent à "${nomRecherche}" : ${exactes.map(etiquette).join(", ")}. Précisez l'espèce (especeNom).` }
@@ -167,12 +179,12 @@ async function resoudreVarieteParNom(
 
   const partielles = await prisma.variete.findMany({
     where: {
-      AND: [{ ...portee, nom: { contains: nomRecherche, mode: "insensitive" } }, visibiliteReferentiel(userId)],
+      AND: [{ ...portee, ...correspondance("contains") }, visibiliteReferentiel(userId)],
     },
     select: { id: true, nom: true, userId: true, espece: { select: { nom: true } } },
     take: 6,
   })
-  if (partielles.length === 1) return { varieteId: partielles[0].id, nom: partielles[0].nom ?? undefined }
+  if (partielles.length === 1) return { varieteId: partielles[0].id, nom: partielles[0].nom ?? partielles[0].id }
   if (partielles.length > 1) {
     return {
       erreur: `Plusieurs variétés correspondent à "${nomRecherche}" : ${partielles.map(etiquette).join(", ")}. Précisez le nom.`,
@@ -1220,7 +1232,12 @@ export const outilsChat: OutilChat[] = [
           if (espece.erreur) return { erreur: espece.erreur }
           especeId = espece.especeId
         }
-        const resolution = await resoudreVarieteParNom(nom, especeId, userId, "le stock n'a pas été modifié.")
+        const resolution = await resoudreVarieteParNom(
+          nom,
+          especeId,
+          userId,
+          "le stock n'a pas été modifié. Si la variété n'existe pas encore, proposez à l'utilisateur de la créer avec create_variete_perso et attendez sa confirmation avant de l'appeler (ne la créez pas de vous-même)."
+        )
         if (resolution.erreur) return { erreur: resolution.erreur }
         varieteId = resolution.varieteId!
         varieteNom = resolution.nom ?? null
