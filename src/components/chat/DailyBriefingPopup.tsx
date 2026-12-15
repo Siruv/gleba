@@ -12,7 +12,7 @@ import {
   formaterDateFr,
   libelleTache,
   type BriefingPayload,
-} from "@/lib/chat/daily-briefing"
+} from "@/lib/chat/briefing-affichage"
 
 export function DailyBriefingPopup() {
   const { data: session } = useSession()

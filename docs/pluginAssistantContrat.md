@@ -270,7 +270,7 @@ Source : `git diff --name-status $(git merge-base HEAD origin/main) HEAD`, 15 co
 | `src/lib/chat-tools.ts` | outils (8 lecture, 10 écriture) |
 | `src/lib/chat-contexte.ts` | contexte météo injecté |
 | `src/lib/chat-openai-tools.ts`, `chat-anthropic-tools.ts`, `chat-ollama-tools.ts`, `chat-codex.ts` | boucles d'appel d'outils par provider |
-| `src/lib/chat/daily-opening.ts`, `daily-briefing.ts` | briefing quotidien |
+| `src/lib/chat/daily-opening.ts`, `daily-briefing.ts`, `briefing-affichage.ts` | briefing quotidien (`briefing-affichage.ts` : partie pure, sans import serveur, lue par le popup client) |
 | `src/lib/chat/appelRouteUpstream.ts` | appel en processus des routes d'upstream (2.11) |
 
 Attention : `src/app/api/user/api-token/` est classé « plugin » mais sert aussi la page Paramètres d'upstream (`parametres/page.tsx:248-283`). C'est un point d'ancrage inverse : upstream consomme une route du plugin. Le contrat doit le dire (2.5) et le plugin ne peut pas la retirer sans casser Paramètres.
