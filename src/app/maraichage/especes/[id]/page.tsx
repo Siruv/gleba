@@ -84,6 +84,7 @@ import {
   type UniteQuantite,
 } from "@/lib/recolte/projection"
 import { formatQuantite, formatQuantiteParUnite } from "@/lib/recolte/quantites"
+import { formaterStockGrainesVariete } from "@/lib/stocks/affichage-stock-variete"
 import { StarRating } from "@/components/avis/StarRating"
 import { AvisDialog } from "@/components/avis/AvisDialog"
 import type { AvisStatsListe } from "@/lib/avis/types"
@@ -121,6 +122,7 @@ interface Variete {
   // Stock de l'utilisateur connecté (`UserStockVariete`), le même que
   // Planification > Stocks ; la variété n'a pas de stock propre (cmv29j6q7).
   userStockGraines: number | null
+  userStockNbGraines: number | null
   userStockPlants: number | null
   bio: boolean
   description: string | null
@@ -141,6 +143,7 @@ const EMPTY_VARIETE_FORM = {
   nbGrainesG: "",
   prixGraine: "",
   stockGraines: "",
+  stockNbGraines: "",
   stockPlants: "",
   description: "",
 }
@@ -554,6 +557,7 @@ export default function EditEspecePage() {
       nbGrainesG: v.nbGrainesG?.toString() || "",
       prixGraine: v.prixGraine?.toString() || "",
       stockGraines: v.userStockGraines?.toString() || "",
+      stockNbGraines: v.userStockNbGraines?.toString() || "",
       stockPlants: v.userStockPlants?.toString() || "",
       description: valeurRenseignee(v.description) ?? "",
     })
@@ -575,6 +579,7 @@ export default function EditEspecePage() {
         type: "variete",
         id: varieteId,
         stockGraines: varieteForm.stockGraines ? parseFloat(varieteForm.stockGraines) : null,
+        stockNbGraines: varieteForm.stockNbGraines ? parseInt(varieteForm.stockNbGraines) : null,
         stockPlants: varieteForm.stockPlants ? parseInt(varieteForm.stockPlants) : null,
       }),
     })
@@ -612,6 +617,7 @@ export default function EditEspecePage() {
             nbGrainesG: varieteForm.nbGrainesG ? parseFloat(varieteForm.nbGrainesG) : null,
             prixGraine: varieteForm.prixGraine ? parseFloat(varieteForm.prixGraine) : null,
             stockGraines: varieteForm.stockGraines ? parseFloat(varieteForm.stockGraines) : null,
+            stockNbGraines: varieteForm.stockNbGraines ? parseInt(varieteForm.stockNbGraines) : null,
             stockPlants: varieteForm.stockPlants ? parseInt(varieteForm.stockPlants) : null,
             description: varieteForm.description || null,
           }),
@@ -640,6 +646,7 @@ export default function EditEspecePage() {
             nbGrainesG: varieteForm.nbGrainesG ? parseFloat(varieteForm.nbGrainesG) : null,
             prixGraine: varieteForm.prixGraine ? parseFloat(varieteForm.prixGraine) : null,
             stockGraines: varieteForm.stockGraines ? parseFloat(varieteForm.stockGraines) : null,
+            stockNbGraines: varieteForm.stockNbGraines ? parseInt(varieteForm.stockNbGraines) : null,
             stockPlants: varieteForm.stockPlants ? parseInt(varieteForm.stockPlants) : null,
             description: varieteForm.description || null,
           }),
@@ -1669,7 +1676,7 @@ export default function EditEspecePage() {
                             <TableHead>Périodes</TableHead>
                             <TableHead>Avis</TableHead>
                             <TableHead>Origine</TableHead>
-                            <TableHead className="text-right" title="Votre stock, le même que Planification > Stocks">Mon stock graines (g)</TableHead>
+                            <TableHead className="text-right" title="Votre stock, le même que Planification > Stocks">Mon stock graines</TableHead>
                             <TableHead className="text-right" title="Votre stock, le même que Planification > Stocks">Mes plants</TableHead>
                             <TableHead className="text-right">Actions</TableHead>
                           </TableRow>
@@ -1731,7 +1738,7 @@ export default function EditEspecePage() {
                                   signalerRefType="VARIETE"
                                 />
                               </TableCell>
-                              <TableCell className="text-right">{v.userStockGraines ?? "-"}</TableCell>
+                              <TableCell className="text-right">{formaterStockGrainesVariete(v.userStockGraines, v.userStockNbGraines)}</TableCell>
                               <TableCell className="text-right">{v.userStockPlants ?? "-"}</TableCell>
                               <TableCell className="text-right">
                                 <div className="flex justify-end gap-1">
@@ -1910,7 +1917,7 @@ export default function EditEspecePage() {
                   Variété du catalogue : ses caractéristiques ne sont modifiables que par son auteur. Seuls vos stocks sont enregistrés ici.
                 </p>
               )}
-              <div className="grid grid-cols-2 gap-4">
+              <div className="grid grid-cols-3 gap-4">
                 <div>
                   <Label>Mon stock de graines (g)</Label>
                   <Input
@@ -1919,6 +1926,16 @@ export default function EditEspecePage() {
                     min="0"
                     value={varieteForm.stockGraines}
                     onChange={(e) => setVarieteForm({ ...varieteForm, stockGraines: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <Label>Nb de graines</Label>
+                  <Input
+                    type="number"
+                    step="1"
+                    min="0"
+                    value={varieteForm.stockNbGraines}
+                    onChange={(e) => setVarieteForm({ ...varieteForm, stockNbGraines: e.target.value })}
                   />
                 </div>
                 <div>
