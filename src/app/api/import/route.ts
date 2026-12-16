@@ -17,7 +17,7 @@ import { normalizeVarieteName } from '@/lib/normalize'
 import { invalidateKpi } from '@/lib/kpi'
 import { rendementEffectif } from '@/lib/recolte/rendement-effectif'
 import { uniteQuantiteRecolte, type UniteQuantite } from '@/lib/recolte/projection'
-import { enregistrerStockVariete } from '@/lib/stocks/stock-variete'
+import { enregistrerStockVariete, StockNbGrainesDesLots } from '@/lib/stocks/stock-variete'
 import { MESSAGES_REFUS_DEMO, refusSiCompteDemo } from '@/lib/demo-garde'
 import { refusSiPasProprietaire } from '@/lib/exploitation/garde-session'
 import { whereReferentielCible } from '@/lib/referentiel-communaute'
@@ -1274,6 +1274,11 @@ export async function POST(request: NextRequest) {
       },
     })
   } catch (error) {
+    // Le nombre de graines d'une variété qui a des lots vient de ses lots : un
+    // fichier qui en propose un autre est refusé en entier (transaction annulée).
+    if (error instanceof StockNbGrainesDesLots) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('Erreur import:', error)
     return NextResponse.json(
       { error: "Erreur lors de l'import" },

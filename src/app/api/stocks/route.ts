@@ -9,7 +9,7 @@ import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { calculerStocksNet } from '@/lib/stocks-helpers'
 import { visibiliteReferentiel } from '@/lib/referentiel-communaute'
-import { enregistrerStockVariete, stockVarieteSchema } from '@/lib/stocks/stock-variete'
+import { enregistrerStockVariete, StockNbGrainesDesLots, stockVarieteSchema } from '@/lib/stocks/stock-variete'
 import { enregistrerInventaireEspece, inventaireEspeceSchema, messageAjustementLots } from '@/lib/stocks/inventaire-espece'
 import { ESPECE_TYPES_MARAICHAGE, ESPECE_TYPES_VERGER } from '@/lib/validations/espece'
 
@@ -133,6 +133,10 @@ export async function PATCH(request: NextRequest) {
         )
     }
   } catch (error) {
+    // Le nombre de graines d'une variété qui a des lots vient de ses lots.
+    if (error instanceof StockNbGrainesDesLots) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('PATCH /api/stocks error:', error)
     return NextResponse.json(
       { error: 'Erreur lors de la mise à jour du stock', details: "Erreur interne du serveur" },

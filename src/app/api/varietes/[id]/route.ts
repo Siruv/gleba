@@ -16,7 +16,12 @@ import {
   visibiliteReferentiel,
   whereReferentielCible,
 } from '@/lib/referentiel-communaute'
-import { enregistrerStockVariete, separerStockVariete, serialiserVariete } from '@/lib/stocks/stock-variete'
+import {
+  enregistrerStockVariete,
+  separerStockVariete,
+  serialiserVariete,
+  StockNbGrainesDesLots,
+} from '@/lib/stocks/stock-variete'
 import { SELECT_FOURNISSEUR_SANS_BANQUE } from '@/lib/comptabilite/fournisseur-public'
 
 type RouteParams = { params: Promise<{ id: string }> }
@@ -178,6 +183,10 @@ export async function PUT(
     return NextResponse.json(variete)
   } catch (error) {
     if (error instanceof FicheModifieeAilleurs) return error.reponse()
+    // Le nombre de graines d'une variété qui a des lots vient de ses lots.
+    if (error instanceof StockNbGrainesDesLots) {
+      return NextResponse.json({ error: error.message }, { status: error.status })
+    }
     console.error('PUT /api/varietes/[id] error:', error)
     return NextResponse.json(
       { error: 'Erreur lors de la mise à jour de la variété' },

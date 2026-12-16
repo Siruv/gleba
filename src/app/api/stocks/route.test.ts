@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   userStockVarieteFindUnique: vi.fn(),
   userStockVarieteCreate: vi.fn(),
   userStockVarieteUpdate: vi.fn(),
+  lotSemencesCount: vi.fn(),
   varieteFindMany: vi.fn(),
   fertilisantFindMany: vi.fn(),
   especeFindMany: vi.fn(),
@@ -30,6 +31,7 @@ vi.mock("@/lib/prisma", () => ({
       create: mocks.userStockVarieteCreate,
       update: mocks.userStockVarieteUpdate,
     },
+    lotSemences: { count: mocks.lotSemencesCount },
     variete: {
       findMany: mocks.varieteFindMany,
     },
@@ -302,6 +304,7 @@ describe("PATCH /api/stocks — nombre de graines (type nbGraines)", () => {
     mocks.userStockVarieteFindUnique.mockResolvedValue({ stockGraines: 80, stockNbGraines: null, stockPlants: null, dateStock: new Date() })
     mocks.userStockVarieteUpdate.mockImplementation(async ({ data }: { data: object }) => data)
     mocks.userStockVarieteCreate.mockImplementation(async ({ data }: { data: object }) => data)
+    mocks.lotSemencesCount.mockResolvedValue(0)
   })
 
   it("écrit le nombre de graines sans toucher le poids", async () => {
@@ -316,6 +319,27 @@ describe("PATCH /api/stocks — nombre de graines (type nbGraines)", () => {
     const response = await patch({ type: "variete", id: "v1", stockGraines: 5, stockPlants: 2, stockNbGraines: 35 })
     expect(response.status).toBe(200)
     expect(mocks.userStockVarieteUpdate.mock.calls[0][0].data).toMatchObject({ stockGraines: 5, stockPlants: 2, stockNbGraines: 35 })
+  })
+
+  it("variété avec lots : écrire le nombre de graines est refusé (409), rien d'écrit", async () => {
+    mocks.lotSemencesCount.mockResolvedValue(2)
+    mocks.userStockVarieteFindUnique.mockResolvedValue({ stockGraines: 80, stockNbGraines: 300, stockPlants: null, dateStock: new Date() })
+    const response = await patch({ type: "nbGraines", id: "v1", stock: 15 })
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toBe(
+      "Le nombre de graines de cette variété vient de ses lots. Ajoutez un lot ou ajustez-en un."
+    )
+    expect(mocks.lotSemencesCount).toHaveBeenCalledWith({ where: { userId: "user-1", varieteId: "v1" } })
+    expect(mocks.userStockVarieteUpdate).not.toHaveBeenCalled()
+  })
+
+  it("variété avec lots : le poids et les plants restent modifiables", async () => {
+    mocks.lotSemencesCount.mockResolvedValue(2)
+    const response = await patch({ type: "variete", id: "v1", stockGraines: 5, stockPlants: 2 })
+    expect(response.status).toBe(200)
+    const { data } = mocks.userStockVarieteUpdate.mock.calls[0][0]
+    expect(data).toMatchObject({ stockGraines: 5, stockPlants: 2 })
+    expect(data).not.toHaveProperty("stockNbGraines")
   })
 
   it("refuse un nombre de graines décimal ou négatif, rien d'écrit", async () => {
