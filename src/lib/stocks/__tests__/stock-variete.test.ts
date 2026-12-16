@@ -5,17 +5,27 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   enregistrerStockVariete,
+  ecrireStockVariete,
+  MESSAGE_NB_GRAINES_DES_LOTS,
+  StockNbGrainesDesLots,
   porteUnStockVariete,
   separerStockVariete,
   serialiserVariete,
   stockVarieteSchema,
 } from '../stock-variete'
 
-function fauxDb(existant: Record<string, unknown> | null = null) {
+function fauxDb(existant: Record<string, unknown> | null = null, nbLots = 0) {
   const findUnique = vi.fn().mockResolvedValue(existant)
+  const countLots = vi.fn().mockResolvedValue(nbLots)
   const create = vi.fn().mockImplementation(async ({ data }) => ({ id: 1, ...data }))
   const update = vi.fn().mockImplementation(async ({ data }) => ({ ...(existant ?? {}), ...data }))
-  return { db: { userStockVariete: { findUnique, create, update } } as never, findUnique, create, update }
+  return {
+    db: { userStockVariete: { findUnique, create, update }, lotSemences: { count: countLots } } as never,
+    findUnique,
+    create,
+    update,
+    countLots,
+  }
 }
 
 describe('separerStockVariete / porteUnStockVariete', () => {
@@ -147,5 +157,74 @@ describe('serialiserVariete', () => {
     )
     expect(sortie).toEqual({ id: 'Tomate Cerise', nbGrainesG: 300, userStockGraines: 20, userStockNbGraines: null, userStockPlants: null, userStockDate: null })
     expect(serialiserVariete({ id: 'v' }, null).userStockGraines).toBeNull()
+  })
+})
+
+describe('règle serveur : le nombre de graines vient des lots', () => {
+  const existant = { stockGraines: 12, stockNbGraines: 300, stockPlants: null, dateStock: new Date('2026-09-01') }
+
+  it('refuse d\'écrire stockNbGraines quand la variété a un lot, avec un message explicite', async () => {
+    const { db, update, countLots } = fauxDb(existant, 2)
+    await expect(enregistrerStockVariete(db, 'u1', 'Tomate', { stockNbGraines: 500 })).rejects.toThrow(
+      MESSAGE_NB_GRAINES_DES_LOTS,
+    )
+    expect(MESSAGE_NB_GRAINES_DES_LOTS).toBe(
+      'Le nombre de graines de cette variété vient de ses lots. Ajoutez un lot ou ajustez-en un.',
+    )
+    expect(countLots).toHaveBeenCalledWith({ where: { userId: 'u1', varieteId: 'Tomate' } })
+    expect(update).not.toHaveBeenCalled()
+  })
+
+  it('l\'erreur porte le statut 409', async () => {
+    const { db } = fauxDb(existant, 1)
+    const erreur = await enregistrerStockVariete(db, 'u1', 'Tomate', { stockNbGraines: null }).catch((e) => e)
+    expect(erreur).toBeInstanceOf(StockNbGrainesDesLots)
+    expect(erreur.status).toBe(409)
+  })
+
+  it('refuse aussi de créer la ligne avec un nombre de graines quand un lot existe', async () => {
+    const { db, create } = fauxDb(null, 1)
+    await expect(enregistrerStockVariete(db, 'u1', 'Tomate', { stockNbGraines: 40 })).rejects.toBeInstanceOf(
+      StockNbGrainesDesLots,
+    )
+    expect(create).not.toHaveBeenCalled()
+  })
+
+  it('le poids et les plants restent modifiables malgré les lots', async () => {
+    const { db, update, countLots } = fauxDb(existant, 3)
+    await enregistrerStockVariete(db, 'u1', 'Tomate', { stockGraines: 20, stockPlants: 8 })
+    expect(countLots).not.toHaveBeenCalled()
+    expect(update).toHaveBeenCalledTimes(1)
+    const data = update.mock.calls[0][0].data
+    expect(data).toMatchObject({ stockGraines: 20, stockPlants: 8 })
+    expect(data).not.toHaveProperty('stockNbGraines')
+  })
+
+  it('renvoyer le même total (formulaire qui renvoie tout) n\'est pas une écriture : poids modifié, total intact', async () => {
+    const { db, update } = fauxDb(existant, 2)
+    await enregistrerStockVariete(db, 'u1', 'Tomate', { stockGraines: 25, stockNbGraines: 300 })
+    const data = update.mock.calls[0][0].data
+    expect(data.stockGraines).toBe(25)
+    expect(data).not.toHaveProperty('stockNbGraines')
+  })
+
+  it('sans lot, comportement inchangé : le nombre de graines s\'écrit', async () => {
+    const { db, update, countLots } = fauxDb(existant, 0)
+    await enregistrerStockVariete(db, 'u1', 'Tomate', { stockNbGraines: 500 })
+    expect(countLots).toHaveBeenCalled()
+    expect(update.mock.calls[0][0].data).toMatchObject({ stockNbGraines: 500 })
+  })
+
+  it('sans lot, la création avec un nombre de graines fonctionne', async () => {
+    const { db, create } = fauxDb(null, 0)
+    await enregistrerStockVariete(db, 'u1', 'Tomate', { stockNbGraines: 40 })
+    expect(create.mock.calls[0][0].data).toMatchObject({ stockNbGraines: 40 })
+  })
+
+  it('ecrireStockVariete (réservé au journal) n\'applique pas la règle', async () => {
+    const { db, update, countLots } = fauxDb(existant, 5)
+    await ecrireStockVariete(db, 'u1', 'Tomate', { stockNbGraines: 120 })
+    expect(countLots).not.toHaveBeenCalled()
+    expect(update.mock.calls[0][0].data).toMatchObject({ stockNbGraines: 120 })
   })
 })

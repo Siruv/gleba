@@ -50,9 +50,55 @@ export function separerStockVariete<T extends StockVarieteSaisi>(
   return { catalogue, stock: { stockGraines, stockNbGraines, stockPlants, dateStock } }
 }
 
+/** Message de la règle « le nombre de graines vient des lots » (journal de semences). */
+export const MESSAGE_NB_GRAINES_DES_LOTS =
+  'Le nombre de graines de cette variété vient de ses lots. Ajoutez un lot ou ajustez-en un.'
+
+/** Écriture directe de `stockNbGraines` refusée : la variété a au moins un lot. */
+export class StockNbGrainesDesLots extends Error {
+  readonly status = 409
+  constructor() {
+    super(MESSAGE_NB_GRAINES_DES_LOTS)
+    this.name = 'StockNbGrainesDesLots'
+  }
+}
+
 /**
  * Écrit le stock de l'utilisateur pour la variété et rend la ligne, ou la ligne
- * existante quand rien n'était à écrire.
+ * existante quand rien n'était à écrire. Chemin d'écriture de l'application :
+ *
+ * - le poids (`stockGraines`) et les plants restent libres ;
+ * - le nombre de graines (`stockNbGraines`) est la somme des restes des lots dès
+ *   que la variété a au moins un lot de l'utilisateur : toute valeur DIFFÉRENTE
+ *   de celle déjà enregistrée est refusée (`StockNbGrainesDesLots`, 409). Une
+ *   valeur identique n'est pas une écriture : un formulaire qui renvoie tous ses
+ *   champs peut donc corriger le poids sans toucher au total.
+ *
+ * Seul le journal de semences (`synchroniserStockVariete`) écrit le total d'une
+ * variété qui a des lots, par `ecrireStockVariete`.
+ */
+export async function enregistrerStockVariete(
+  db: Db,
+  userId: string,
+  varieteId: string,
+  saisie: StockVarieteSaisi,
+) {
+  if (saisie.stockNbGraines === undefined) return ecrireStockVariete(db, userId, varieteId, saisie)
+  const nbLots = await db.lotSemences.count({ where: { userId, varieteId } })
+  if (nbLots === 0) return ecrireStockVariete(db, userId, varieteId, saisie)
+  const existant = await db.userStockVariete.findUnique({
+    where: { userId_varieteId: { userId, varieteId } },
+  })
+  if ((saisie.stockNbGraines ?? null) !== (existant?.stockNbGraines ?? null)) throw new StockNbGrainesDesLots()
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars -- total inchangé : on ne l'écrit pas
+  const { stockNbGraines, ...sansTotal } = saisie
+  return ecrireStockVariete(db, userId, varieteId, sansTotal)
+}
+
+/**
+ * Écriture brute du stock de l'utilisateur pour la variété, SANS la règle des
+ * lots : réservée à `enregistrerStockVariete` et au journal de semences. Rend la
+ * ligne, ou la ligne existante quand rien n'était à écrire.
  *
  * - une quantité absente de la saisie est laissée telle quelle ; `null` la vide ;
  * - deux quantités vides sans ligne existante n'en créent pas (le formulaire de
@@ -60,7 +106,7 @@ export function separerStockVariete<T extends StockVarieteSaisi>(
  *   garde, chaque variété éditée recevait une ligne vide datée du jour) ;
  * - une date seule met à jour la date d'une ligne existante.
  */
-export async function enregistrerStockVariete(
+export async function ecrireStockVariete(
   db: Db,
   userId: string,
   varieteId: string,
