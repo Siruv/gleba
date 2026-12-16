@@ -7,6 +7,8 @@
  * aucun test ne tolère une conversion de l'une vers l'autre.
  */
 
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
@@ -21,6 +23,7 @@ const mocks = vi.hoisted(() => ({
   stockCreate: vi.fn(),
   stockUpdate: vi.fn(),
   userFindUnique: vi.fn(),
+  lotCount: vi.fn(),
 }))
 
 vi.mock("next/headers", () => ({ headers: mocks.headers }))
@@ -36,6 +39,7 @@ vi.mock("@/lib/prisma", () => ({
       update: mocks.stockUpdate,
     },
     user: { findUnique: mocks.userFindUnique },
+    lotSemences: { count: mocks.lotCount },
   },
 }))
 
@@ -64,6 +68,7 @@ beforeEach(() => {
   mocks.especeFindMany.mockResolvedValue([{ id: "Tomate", nom: "Tomate", userId: null }])
   mocks.varieteFindMany.mockResolvedValue([marmande])
   mocks.varieteFindFirst.mockResolvedValue(marmande)
+  mocks.lotCount.mockResolvedValue(0)
   ecrireStock(null)
 })
 
@@ -185,6 +190,29 @@ describe("set_stock_variete", () => {
     expect(res.erreur).toBeTruthy()
     expect(mocks.stockCreate).not.toHaveBeenCalled()
     expect(mocks.stockUpdate).not.toHaveBeenCalled()
+  })
+
+  it("variété qui a des lots : l'assistant reçoit le message du serveur (409), rien n'est écrit", async () => {
+    mocks.lotCount.mockResolvedValue(2)
+    ecrireStock({ stockNbGraines: 30, stockGraines: null, stockPlants: null })
+    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", nbGraines: 12 })
+    expect(res.erreur).toBe("Le nombre de graines de cette variété vient de ses lots. Ajoutez un lot ou ajustez-en un.")
+    expect(res.succes).toBeUndefined()
+    expect(mocks.stockUpdate).not.toHaveBeenCalled()
+  })
+
+  it("variété qui a des lots : le poids et les plants restent modifiables", async () => {
+    mocks.lotCount.mockResolvedValue(2)
+    ecrireStock({ stockNbGraines: 30, stockGraines: null, stockPlants: null })
+    const res = await lancer("set_stock_variete", { varieteNom: "Marmande", plants: 4 })
+    expect(res.succes).toBe(true)
+  })
+
+  it("la description et le prompt renvoient vers les lots pour le nombre de graines", async () => {
+    const outil = outilsChat.find((o) => o.name === "set_stock_variete")
+    expect(outil!.description).toMatch(/lots/i)
+    const source = readFileSync(resolve(__dirname, "../chat.ts"), "utf8")
+    expect(source).toMatch(/se gère dans les lots \(écran Stocks, vue Lots\)/)
   })
 
   it("accepte zéro (stock épuisé)", async () => {

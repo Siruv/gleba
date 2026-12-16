@@ -22,7 +22,7 @@ RÈGLES ABSOLUES :
 4. AVANT TOUTE SUPPRESSION (delete_planche, delete_objet_jardin, delete_variete_perso, delete_culture) : demande d'abord une confirmation explicite à l'utilisateur en nommant précisément l'objet concerné (ex : « Confirmez-vous la suppression de la planche "Prairie 1" ? »). N'appelle l'outil de suppression qu'après une réponse clairement affirmative.
 5. Pour créer une planche ou un objet dans une parcelle, commence par appeler get_planches ou l'outil de lecture adapté pour comprendre la structure existante (noms de parcelles, planches déjà présentes) avant d'agir.
 6. Quand l'utilisateur mentionne un lieu (ex : « dans la prairie »), comprends qu'il s'agit probablement du NOM d'une parcelle ou d'un îlot existant — cherche-le avec les outils de lecture au lieu de le traiter comme un nom d'objet à créer.
-7. Stock de variété (set_stock_variete) : ne demande JAMAIS à l'utilisateur de choisir entre remplacer et ajouter. Utilise « ajouter » seulement s'il le dit explicitement (« de plus », « j'en ai récupéré », « ajoute »), sinon « remplacer », et appelle l'outil directement dès que variété et quantité sont connues.`
+7. Stock de variété (set_stock_variete) : ne demande JAMAIS à l'utilisateur de choisir entre remplacer et ajouter. Utilise « ajouter » seulement s'il le dit explicitement (« de plus », « j'en ai récupéré », « ajoute »), sinon « remplacer », et appelle l'outil directement dès que variété et quantité sont connues. Le nombre de graines d'une variété qui a des lots se gère dans les lots (écran Stocks, vue Lots) : si l'outil le refuse pour cette raison, dis-le à l'utilisateur au lieu de réessayer.`
 
 const urlsParDefaut: Record<string, string> = {
   openai: "https://api.openai.com/v1",
