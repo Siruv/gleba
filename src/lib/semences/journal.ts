@@ -1,0 +1,311 @@
+/**
+ * Journal de semences, brique A : lots d'entrée.
+ *
+ * Un lot se compte en graines, à l'unité (`lots.ts`). Le nombre de graines
+ * affiché d'une variété (`UserStockVariete.stockNbGraines`) est la SOMME des
+ * restes de ses lots dès qu'elle en a un : `synchroniserStockVariete` est la
+ * seule fonction qui l'écrit dans ce cas, dans la même transaction que le lot.
+ * Le poids mesuré (`stockGraines`) n'est jamais touché par les lots.
+ *
+ * La quantité d'un lot ne se modifie pas ici : la brique B la corrigera par des
+ * mouvements. Aucune écriture comptable : le lot garde fournisseur, date,
+ * référence et prix total, rien de plus.
+ */
+import type { Prisma, PrismaClient } from '@prisma/client'
+import prisma from '@/lib/prisma'
+import { visibiliteReferentiel } from '@/lib/referentiel-communaute'
+import { ecrireStockVariete } from '@/lib/stocks/stock-variete'
+import {
+  calculerDateLimite,
+  normaliserLigneLot,
+  ORIGINES_LOT,
+  sommeRestes,
+  type OrigineLot,
+  type UniteSaisieLot,
+} from './lots'
+
+type Db = PrismaClient | Prisma.TransactionClient
+
+export interface EnteteLots {
+  origine: OrigineLot
+  fournisseurId?: string | null
+  dateEntree: Date
+  reference?: string | null
+}
+
+export interface LigneLotEntree {
+  varieteId: string
+  quantite: number
+  unite: UniteSaisieLot
+  numeroLot?: string | null
+  viabiliteMois?: number | null
+  bio?: boolean
+  nonTraite?: boolean
+  enrobe?: boolean
+  traitement?: string | null
+  notes?: string | null
+  prixTotal?: number | null
+}
+
+export interface FiltresLots {
+  varieteId?: string
+  fournisseurId?: string
+  especeId?: string
+  recherche?: string
+}
+
+export interface ModificationLot {
+  fournisseurId?: string | null
+  numeroLot?: string | null
+  reference?: string | null
+  dateEntree?: Date
+  viabiliteMois?: number | null
+  bio?: boolean
+  nonTraite?: boolean
+  enrobe?: boolean
+  traitement?: string | null
+  notes?: string | null
+  prixTotal?: number | null
+}
+
+export interface SynchroStock {
+  varieteId: string
+  stockNbGraines: number | null
+  nbLots: number
+  /** Vrai quand la variété n'a plus aucun lot : le nombre n'a alors pas été réécrit. */
+  sansLot: boolean
+  message: string | null
+}
+
+export type ResultatJournal<T> = ({ ok: true } & T) | { ok: false; status: number; error: string }
+
+export const MESSAGE_PLUS_AUCUN_LOT =
+  "Plus aucun lot pour cette variété : le nombre de graines affiché est conservé tel quel et peut de nouveau être saisi à la main."
+
+const LIMITE_LISTE = 500
+
+const SELECT_VARIETE_LOT = { id: true, nom: true, especeId: true, nbGrainesG: true } as const
+const INCLUDE_LOT = {
+  variete: { select: SELECT_VARIETE_LOT },
+  fournisseur: { select: { id: true } },
+} as const
+
+/** Échec métier levé dans une transaction pour l'annuler, rendu tel quel à l'appelant. */
+class ErreurJournal extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+const echec = (e: ErreurJournal) => ({ ok: false as const, status: e.status, error: e.message })
+
+/** Texte vide ou absent → null. */
+function versNull(valeur: string | null | undefined): string | null {
+  const texte = valeur?.trim()
+  return texte ? texte : null
+}
+
+/** Minuit UTC du jour : les dates d'un lot sont des jours sans heure. */
+function jourUtc(date: Date): Date {
+  return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
+}
+
+async function verifierFournisseur(db: Db, fournisseurId: string | null) {
+  if (!fournisseurId) return
+  const trouve = await db.fournisseur.findUnique({ where: { id: fournisseurId }, select: { id: true } })
+  if (!trouve) throw new ErreurJournal(404, 'Fournisseur introuvable.')
+}
+
+/**
+ * Recalcule `stockNbGraines` de la variété (somme des restes de ses lots) et
+ * l'écrit dans `UserStockVariete` avec les mêmes écritures et le même scoping
+ * que `enregistrerStockVariete`, sans la règle des lots (c'est elle qui l'écrit).
+ *
+ * Quand le dernier lot a disparu, le nombre n'est PAS remis à zéro de force : la
+ * valeur déjà enregistrée est conservée, le retour porte `sansLot` et un message.
+ */
+export async function synchroniserStockVariete(
+  tx: Db,
+  userId: string,
+  varieteId: string,
+): Promise<SynchroStock> {
+  const lots = await tx.lotSemences.findMany({
+    where: { userId, varieteId },
+    select: { quantiteRestante: true },
+  })
+  if (lots.length === 0) {
+    const ligne = await tx.userStockVariete.findUnique({ where: { userId_varieteId: { userId, varieteId } } })
+    return {
+      varieteId,
+      stockNbGraines: ligne?.stockNbGraines ?? null,
+      nbLots: 0,
+      sansLot: true,
+      message: MESSAGE_PLUS_AUCUN_LOT,
+    }
+  }
+  const total = sommeRestes(lots)
+  const ligne = await ecrireStockVariete(tx, userId, varieteId, { stockNbGraines: total })
+  return { varieteId, stockNbGraines: ligne?.stockNbGraines ?? total, nbLots: lots.length, sansLot: false, message: null }
+}
+
+/**
+ * Crée les lots d'une saisie groupée en UNE transaction : toutes les lignes sont
+ * contrôlées avant la première écriture, et une panne d'écriture annule tout.
+ * Le stock de chaque variété touchée est synchronisé dans la même transaction.
+ */
+export async function creerLots(userId: string, entete: EnteteLots, lignes: LigneLotEntree[]) {
+  type Cree = Awaited<ReturnType<typeof prisma.lotSemences.create>>
+  if (!ORIGINES_LOT.includes(entete.origine) || entete.origine === 'reprise') {
+    return echec(new ErreurJournal(400, "Choisissez l'origine des semences : achat, production, échange ou don reçu."))
+  }
+  if (lignes.length === 0) return echec(new ErreurJournal(400, 'Ajoutez au moins une ligne.'))
+  try {
+    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ lots: Cree[]; stocks: SynchroStock[] }>> => {
+      const fournisseurId = versNull(entete.fournisseurId)
+      await verifierFournisseur(tx, fournisseurId)
+
+      const ids = [...new Set(lignes.map((l) => l.varieteId))]
+      const varietes = await tx.variete.findMany({
+        where: { id: { in: ids }, AND: [visibiliteReferentiel(userId)] },
+        select: { id: true, nbGrainesG: true },
+      })
+      const parId = new Map(varietes.map((v) => [v.id, v]))
+
+      const dateEntree = jourUtc(entete.dateEntree)
+      const prefixe = (i: number) => (lignes.length > 1 ? `Ligne ${i + 1} : ` : '')
+      const preparees = lignes.map((ligne, i) => {
+        const variete = parId.get(ligne.varieteId)
+        if (!variete) throw new ErreurJournal(404, `${prefixe(i)}Variété introuvable.`)
+        const quantite = normaliserLigneLot({ quantite: ligne.quantite, unite: ligne.unite }, variete)
+        if (!quantite.ok) throw new ErreurJournal(400, `${prefixe(i)}${quantite.error}`)
+        return { ligne, quantite: quantite.quantite }
+      })
+
+      const lots: Cree[] = []
+      for (const { ligne, quantite } of preparees) {
+        lots.push(
+          await tx.lotSemences.create({
+            data: {
+              userId,
+              varieteId: ligne.varieteId,
+              fournisseurId,
+              origine: entete.origine,
+              numeroLot: versNull(ligne.numeroLot),
+              reference: versNull(entete.reference),
+              dateEntree,
+              quantiteInitiale: quantite,
+              quantiteRestante: quantite,
+              prixTotal: ligne.prixTotal ?? null,
+              viabiliteMois: ligne.viabiliteMois ?? null,
+              dateLimite: calculerDateLimite(dateEntree, ligne.viabiliteMois),
+              bio: ligne.bio ?? false,
+              nonTraite: ligne.nonTraite ?? false,
+              enrobe: ligne.enrobe ?? false,
+              traitement: versNull(ligne.traitement),
+              notes: versNull(ligne.notes),
+            },
+            include: INCLUDE_LOT,
+          }),
+        )
+      }
+      const stocks: SynchroStock[] = []
+      for (const varieteId of ids) stocks.push(await synchroniserStockVariete(tx, userId, varieteId))
+      return { ok: true, lots, stocks }
+    })
+  } catch (e) {
+    if (e instanceof ErreurJournal) return echec(e)
+    throw e
+  }
+}
+
+/** Lots de l'utilisateur, les plus récents d'abord, filtrés. */
+export async function listerLots(userId: string, filtres: FiltresLots) {
+  const recherche = filtres.recherche?.trim()
+  const where: Prisma.LotSemencesWhereInput = {
+    userId,
+    ...(filtres.varieteId ? { varieteId: filtres.varieteId } : {}),
+    ...(filtres.fournisseurId ? { fournisseurId: filtres.fournisseurId } : {}),
+    ...(filtres.especeId ? { variete: { especeId: filtres.especeId } } : {}),
+    ...(recherche
+      ? {
+          OR: [
+            { numeroLot: { contains: recherche, mode: 'insensitive' } },
+            { reference: { contains: recherche, mode: 'insensitive' } },
+            { notes: { contains: recherche, mode: 'insensitive' } },
+            { fournisseurId: { contains: recherche, mode: 'insensitive' } },
+            { variete: { nom: { contains: recherche, mode: 'insensitive' } } },
+            { variete: { especeId: { contains: recherche, mode: 'insensitive' } } },
+          ],
+        }
+      : {}),
+  }
+  return prisma.lotSemences.findMany({
+    where,
+    include: INCLUDE_LOT,
+    orderBy: [{ dateEntree: 'desc' }, { createdAt: 'desc' }],
+    take: LIMITE_LISTE,
+  })
+}
+
+/** Un lot de l'utilisateur, ou `null` (un lot d'un autre compte est inexistant). */
+export async function lireLot(userId: string, id: string) {
+  return prisma.lotSemences.findFirst({ where: { id, userId }, include: INCLUDE_LOT })
+}
+
+/**
+ * Modifie les métadonnées d'un lot. La quantité n'est jamais modifiée ici. La
+ * date limite est recalculée quand la date d'entrée ou la viabilité change.
+ */
+export async function modifierLot(userId: string, id: string, modif: ModificationLot) {
+  try {
+    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ lot: Awaited<ReturnType<typeof lireLot>> }>> => {
+      const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
+      if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
+      const data: Prisma.LotSemencesUncheckedUpdateInput = {}
+      if (modif.fournisseurId !== undefined) {
+        const fournisseurId = versNull(modif.fournisseurId)
+        await verifierFournisseur(tx, fournisseurId)
+        data.fournisseurId = fournisseurId
+      }
+      if (modif.numeroLot !== undefined) data.numeroLot = versNull(modif.numeroLot)
+      if (modif.reference !== undefined) data.reference = versNull(modif.reference)
+      if (modif.traitement !== undefined) data.traitement = versNull(modif.traitement)
+      if (modif.notes !== undefined) data.notes = versNull(modif.notes)
+      if (modif.prixTotal !== undefined) data.prixTotal = modif.prixTotal
+      if (modif.bio !== undefined) data.bio = modif.bio
+      if (modif.nonTraite !== undefined) data.nonTraite = modif.nonTraite
+      if (modif.enrobe !== undefined) data.enrobe = modif.enrobe
+      if (modif.dateEntree !== undefined || modif.viabiliteMois !== undefined) {
+        const dateEntree = modif.dateEntree ? jourUtc(modif.dateEntree) : existant.dateEntree
+        const viabiliteMois = modif.viabiliteMois !== undefined ? modif.viabiliteMois : existant.viabiliteMois
+        if (modif.dateEntree !== undefined) data.dateEntree = dateEntree
+        if (modif.viabiliteMois !== undefined) data.viabiliteMois = viabiliteMois
+        data.dateLimite = calculerDateLimite(dateEntree, viabiliteMois)
+      }
+      const lot = await tx.lotSemences.update({ where: { id }, data, include: INCLUDE_LOT })
+      return { ok: true, lot }
+    })
+  } catch (e) {
+    if (e instanceof ErreurJournal) return echec(e)
+    throw e
+  }
+}
+
+/**
+ * Supprime physiquement un lot (pour l'instant : la brique B gardera
+ * l'historique) et resynchronise le stock de sa variété dans la même transaction.
+ */
+export async function supprimerLot(userId: string, id: string) {
+  try {
+    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock }>> => {
+      const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
+      if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
+      await tx.lotSemences.delete({ where: { id } })
+      const stock = await synchroniserStockVariete(tx, userId, existant.varieteId)
+      return { ok: true, stock }
+    })
+  } catch (e) {
+    if (e instanceof ErreurJournal) return echec(e)
+    throw e
+  }
+}
