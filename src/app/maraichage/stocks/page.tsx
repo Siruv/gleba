@@ -662,12 +662,20 @@ function StocksPageContent() {
                     </CardDescription>
                   </div>
                   <div className="flex flex-col items-end gap-1">
-                    <Button size="sm" asChild>
-                      <Link href="/maraichage/especes">
-                        <Plus className="h-4 w-4 mr-2" />
-                        Ajouter une variété
-                      </Link>
-                    </Button>
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <Button size="sm" variant="outline" asChild>
+                        <Link href="/maraichage/stocks/lots/nouveau">
+                          <Plus className="h-4 w-4 mr-2" />
+                          Ajouter des lots
+                        </Link>
+                      </Button>
+                      <Button size="sm" asChild>
+                        <Link href="/maraichage/especes">
+                          <Plus className="h-4 w-4 mr-2" />
+                          Ajouter une variété
+                        </Link>
+                      </Button>
+                    </div>
                     <p className="text-xs text-muted-foreground">
                       Les variétés se créent depuis la fiche de leur espèce
                     </p>
