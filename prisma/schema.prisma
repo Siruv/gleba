@@ -188,6 +188,7 @@ model User {
 
   // Relations stocks per-user (multi-tenancy)
   userStockVarietes     UserStockVariete[]
+  lotsSemences          LotSemences[]
   userStockFertilisants UserStockFertilisant[]
   userStockAliments     UserStockAliment[]
   userStockEspeces      UserStockEspece[]
@@ -632,6 +633,7 @@ model Fournisseur {
   // Relations
   varietes Variete[]
   aliments Aliment[]
+  lotsSemences LotSemences[]
 
   /// Version de fiche (`src/lib/api/version-fiche.ts`).
   version Int @default(0)
@@ -994,6 +996,7 @@ model Variete {
   // Relations
   cultures   Culture[]
   userStocks UserStockVariete[]
+  lotsSemences LotSemences[]
 
   // Unicité gérée par index partiels SQL (migration 20260713150000_catalogue_cle_technique),
   // car Prisma ne sait pas exprimer un index unique partiel (WHERE) :
@@ -4059,6 +4062,45 @@ model UserStockVariete {
   @@index([userId])
   @@index([varieteId])
   @@map("user_stock_varietes")
+}
+
+/// Lot de semences entré en stock (journal de semences, brique A). Se compte en
+/// graines, à l'unité : une saisie en grammes est convertie UNE fois à la
+/// création. `quantiteRestante` est maintenue par le service
+/// (`src/lib/semences/journal.ts`), qui écrit aussi `UserStockVariete.stockNbGraines`
+/// (somme des restes) dans la même transaction.
+model LotSemences {
+  id        String  @id @default(cuid())
+  userId    String  @map("user_id")
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  varieteId String  @map("variete_id")
+  variete   Variete @relation(fields: [varieteId], references: [id], onDelete: Cascade)
+  // L'id d'un fournisseur est son nom.
+  fournisseurId String?      @map("fournisseur_id")
+  fournisseur   Fournisseur? @relation(fields: [fournisseurId], references: [id], onDelete: SetNull)
+  origine       String // achat | production | echange | don_recu | reprise
+  numeroLot     String?  @map("numero_lot")
+  reference     String? // n° de facture ou de bon
+  dateEntree    DateTime @map("date_entree") @db.Date
+  quantiteInitiale Int    @map("quantite_initiale")
+  quantiteRestante Int    @map("quantite_restante")
+  // Prix payé pour le lot entier, en euros, tel que sur la facture
+  prixTotal     Float?   @map("prix_total")
+  viabiliteMois Int?     @map("viabilite_mois")
+  // Calculée par le service : dateEntree + viabiliteMois mois
+  dateLimite    DateTime? @map("date_limite") @db.Date
+  bio           Boolean  @default(false)
+  nonTraite     Boolean  @default(false) @map("non_traite")
+  enrobe        Boolean  @default(false)
+  // Produit de traitement ou d'inoculation
+  traitement    String?
+  notes         String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@index([userId, varieteId])
+  @@index([userId, dateLimite])
+  @@map("lots_semences")
 }
 
 /// Stock de fertilisants par utilisateur
