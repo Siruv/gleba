@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 import prisma from '@/lib/prisma'
 import { enregistrerStockVariete, StockNbGrainesDesLots } from '@/lib/stocks/stock-variete'
@@ -56,6 +56,15 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     await variete(percoA, { userId: A })
     await variete(reprise)
     await variete(saisie)
+  })
+
+  // Chaque cas part d'un état vide : sans cela, la ligne de stock laissée par un
+  // cas (conservée à 0 après la suppression du dernier lot) fait échouer le
+  // `create` du suivant sur l'unicité (user_id, variete_id).
+  beforeEach(async () => {
+    const utilisateurs = { userId: { in: [A, B] } }
+    await prisma.lotSemences.deleteMany({ where: utilisateurs })
+    await prisma.userStockVariete.deleteMany({ where: utilisateurs })
   })
 
   afterAll(async () => {
@@ -106,6 +115,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
   })
 
   it('règle serveur : avec des lots, écrire le nombre de graines est refusé ; le poids reste modifiable', async () => {
+    expect((await creerLots(A, entete, [ligne(avecPoids, 40)])).ok).toBe(true)
     await expect(enregistrerStockVariete(prisma, A, avecPoids, { stockNbGraines: 999 })).rejects.toBeInstanceOf(StockNbGrainesDesLots)
     await enregistrerStockVariete(prisma, A, avecPoids, { stockGraines: 20 })
     const stock = await prisma.userStockVariete.findUnique({ where: { userId_varieteId: { userId: A, varieteId: avecPoids } } })
@@ -114,7 +124,9 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
   })
 
   it('dernier lot supprimé : le nombre est remis à zéro et l\'écriture directe redevient permise', async () => {
+    expect((await creerLots(A, entete, [ligne(avecPoids, 100), ligne(avecPoids, 40)])).ok).toBe(true)
     const lots = await listerLots(A, { varieteId: avecPoids })
+    expect(lots).toHaveLength(2)
     let dernier
     for (const lot of lots) dernier = await supprimerLot(A, lot.id)
     expect(dernier?.ok && dernier.stock.sansLot).toBe(true)
