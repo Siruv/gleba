@@ -138,6 +138,8 @@ interface Variete {
   userStockGraines: number | null
   userStockNbGraines: number | null
   userStockPlants: number | null
+  /** Lots de semences du compte pour cette variété : avec lots, le nombre de graines est leur somme. */
+  nbLots?: number
   bio: boolean
   description: string | null
   userId: string | null
@@ -1933,6 +1935,8 @@ export default function EditEspecePage() {
                 valeurs={varieteForm}
                 onChange={(champ, valeur) => setVarieteForm({ ...varieteForm, [champ]: valeur })}
                 catalogueVerrouille={catalogueVerrouille}
+                nbLots={editingVariete?.nbLots ?? 0}
+                varieteId={editingVariete?.id ?? null}
               />
 
               <div>
