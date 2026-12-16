@@ -62,6 +62,7 @@ beforeEach(() => {
   variete = delegueMemoire([...Object.values(jeu), surEspecePrivee] as Ligne[])
   mocks.db.variete = variete
   mocks.db.userStockVariete = { findUnique: vi.fn(async () => null) }
+  mocks.db.lotSemences = { groupBy: vi.fn(async () => []) }
   mocks.db.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(mocks.db))
 })
 
@@ -79,6 +80,21 @@ describe('GET /api/varietes', () => {
     expect(corps.data[0].espece.userId).toBe('communaute')
     expect(JSON.stringify(corps)).not.toContain(AUTRE)
     expect(JSON.stringify(corps)).not.toContain('secrète')
+  })
+
+  it('nbLots : les lots du compte par variété, en UNE requête groupée limitée aux variétés de la page', async () => {
+    const groupBy = vi.fn(async (_arg: unknown) => [{ varieteId: 'v-gleba-1', _count: { _all: 2 } }])
+    mocks.db.lotSemences = { groupBy }
+    const res = await GET(requete('GET', '/api/varietes?pageSize=100'))
+    const corps = await res.json()
+    const nbLots = (id: string) => corps.data.find((v: Ligne) => v.id === id).nbLots
+    expect(nbLots('v-gleba-1')).toBe(2)
+    expect(nbLots('v-cm-moi')).toBe(0)
+    expect(groupBy).toHaveBeenCalledTimes(1)
+    const demande = groupBy.mock.calls[0][0] as { by: string[]; where: { userId: string; varieteId: { in: string[] } } }
+    expect(demande.by).toEqual(['varieteId'])
+    expect(demande.where.userId).toBe(MOI)
+    expect(demande.where.varieteId.in).toEqual(corps.data.map((v: Ligne) => v.id))
   })
 })
 
