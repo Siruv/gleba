@@ -44,6 +44,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
   const sansPoids = `Var-sans-poids-${suffixe}`
   const percoA = `Var-perso-a-${suffixe}`
   const reprise = `Var-reprise-${suffixe}`
+  const saisie = `Var-saisie-${suffixe}`
 
   beforeAll(async () => {
     await prisma.user.createMany({ data: [A, B].map((id) => ({ id, email: `${id}@example.invalid` })) })
@@ -54,6 +55,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     await variete(sansPoids)
     await variete(percoA, { userId: A })
     await variete(reprise)
+    await variete(saisie)
   })
 
   afterAll(async () => {
@@ -111,13 +113,13 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     expect(stock?.stockNbGraines).toBe(40)
   })
 
-  it('dernier lot supprimé : le nombre n\'est pas forcé à zéro et l\'écriture directe redevient permise', async () => {
+  it('dernier lot supprimé : le nombre est remis à zéro et l\'écriture directe redevient permise', async () => {
     const lots = await listerLots(A, { varieteId: avecPoids })
     let dernier
     for (const lot of lots) dernier = await supprimerLot(A, lot.id)
     expect(dernier?.ok && dernier.stock.sansLot).toBe(true)
     const stock = await prisma.userStockVariete.findUnique({ where: { userId_varieteId: { userId: A, varieteId: avecPoids } } })
-    expect(stock?.stockNbGraines).toBe(40)
+    expect(stock?.stockNbGraines).toBe(0)
     await enregistrerStockVariete(prisma, A, avecPoids, { stockNbGraines: 55 })
     expect((await prisma.userStockVariete.findUnique({ where: { userId_varieteId: { userId: A, varieteId: avecPoids } } }))?.stockNbGraines).toBe(55)
   })
@@ -170,5 +172,24 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     expect(await prisma.lotSemences.count({ where: { userId: B, varieteId: reprise } })).toBe(1)
     // Le stock affiché n'a pas bougé.
     expect((await prisma.userStockVariete.findUnique({ where: { userId_varieteId: { userId: B, varieteId: reprise } } }))?.stockNbGraines).toBe(250)
+  })
+
+  it('45 graines saisies à la main sans lot : le premier lot de 35 les reprend, total 80, puis 0 après suppression de tout', async () => {
+    await prisma.userStockVariete.create({ data: { userId: A, varieteId: saisie, stockNbGraines: 45, dateStock: jour('2026-02-10') } })
+    const r = await creerLots(A, entete, [ligne(saisie, 35)])
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.reprises).toHaveLength(1)
+    expect(r.reprises[0]).toMatchObject({ origine: 'reprise', quantiteInitiale: 45, quantiteRestante: 45, notes: 'Reprise du stock saisi avant les lots.' })
+    expect(r.reprises[0].dateEntree).toEqual(jour('2026-02-10'))
+    expect(r.reprises[0].fournisseurId).toBeNull()
+    const cle = { userId_varieteId: { userId: A, varieteId: saisie } }
+    expect((await prisma.userStockVariete.findUnique({ where: cle }))?.stockNbGraines).toBe(80)
+    // Un second lot ne crée pas de nouvelle reprise.
+    const r2 = await creerLots(A, entete, [ligne(saisie, 5)])
+    expect(r2.ok && r2.reprises).toEqual([])
+    expect(await prisma.lotSemences.count({ where: { userId: A, varieteId: saisie } })).toBe(3)
+    for (const lot of await listerLots(A, { varieteId: saisie })) await supprimerLot(A, lot.id)
+    expect((await prisma.userStockVariete.findUnique({ where: cle }))?.stockNbGraines).toBe(0)
   })
 })

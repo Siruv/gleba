@@ -5,6 +5,8 @@
  * affiché d'une variété (`UserStockVariete.stockNbGraines`) est la SOMME des
  * restes de ses lots dès qu'elle en a un : `synchroniserStockVariete` est la
  * seule fonction qui l'écrit dans ce cas, dans la même transaction que le lot.
+ * Un nombre saisi à la main AVANT le premier lot n'est jamais perdu : `creerLots`
+ * le reprend d'abord dans un lot d'origine `reprise`, comme la migration.
  * Le poids mesuré (`stockGraines`) n'est jamais touché par les lots.
  *
  * La quantité d'un lot ne se modifie pas ici : la brique B la corrigera par des
@@ -72,7 +74,7 @@ export interface SynchroStock {
   varieteId: string
   stockNbGraines: number | null
   nbLots: number
-  /** Vrai quand la variété n'a plus aucun lot : le nombre n'a alors pas été réécrit. */
+  /** Vrai quand la variété n'a plus aucun lot : le nombre a alors été remis à zéro. */
   sansLot: boolean
   message: string | null
 }
@@ -80,7 +82,7 @@ export interface SynchroStock {
 export type ResultatJournal<T> = ({ ok: true } & T) | { ok: false; status: number; error: string }
 
 export const MESSAGE_PLUS_AUCUN_LOT =
-  "Plus aucun lot pour cette variété : le nombre de graines affiché est conservé tel quel et peut de nouveau être saisi à la main."
+  "Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main."
 
 const LIMITE_LISTE = 500
 
@@ -121,8 +123,9 @@ async function verifierFournisseur(db: Db, fournisseurId: string | null) {
  * l'écrit dans `UserStockVariete` avec les mêmes écritures et le même scoping
  * que `enregistrerStockVariete`, sans la règle des lots (c'est elle qui l'écrit).
  *
- * Quand le dernier lot a disparu, le nombre n'est PAS remis à zéro de force : la
- * valeur déjà enregistrée est conservée, le retour porte `sansLot` et un message.
+ * Quand le dernier lot a disparu, le nombre est remis à zéro (ligne de stock
+ * créée si elle n'existe pas) : afficher l'ancien total serait faux. Le retour
+ * porte `sansLot` et un message, et le nombre redevient saisissable à la main.
  */
 export async function synchroniserStockVariete(
   tx: Db,
@@ -134,10 +137,10 @@ export async function synchroniserStockVariete(
     select: { quantiteRestante: true },
   })
   if (lots.length === 0) {
-    const ligne = await tx.userStockVariete.findUnique({ where: { userId_varieteId: { userId, varieteId } } })
+    const ligne = await ecrireStockVariete(tx, userId, varieteId, { stockNbGraines: 0 })
     return {
       varieteId,
-      stockNbGraines: ligne?.stockNbGraines ?? null,
+      stockNbGraines: ligne?.stockNbGraines ?? 0,
       nbLots: 0,
       sansLot: true,
       message: MESSAGE_PLUS_AUCUN_LOT,
@@ -152,6 +155,11 @@ export async function synchroniserStockVariete(
  * Crée les lots d'une saisie groupée en UNE transaction : toutes les lignes sont
  * contrôlées avant la première écriture, et une panne d'écriture annule tout.
  * Le stock de chaque variété touchée est synchronisé dans la même transaction.
+ *
+ * Une variété sans lot dont le nombre de graines saisi à la main est positif
+ * reçoit d'abord un lot `reprise` (ce nombre, daté de `dateStock` ou du jour),
+ * pour que le total devienne ancien stock + nouveaux lots. Ces lots sont rendus
+ * dans `reprises`.
  */
 export async function creerLots(userId: string, entete: EnteteLots, lignes: LigneLotEntree[]) {
   type Cree = Awaited<ReturnType<typeof prisma.lotSemences.create>>
@@ -160,7 +168,7 @@ export async function creerLots(userId: string, entete: EnteteLots, lignes: Lign
   }
   if (lignes.length === 0) return echec(new ErreurJournal(400, 'Ajoutez au moins une ligne.'))
   try {
-    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ lots: Cree[]; stocks: SynchroStock[] }>> => {
+    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ lots: Cree[]; reprises: Cree[]; stocks: SynchroStock[] }>> => {
       const fournisseurId = versNull(entete.fournisseurId)
       await verifierFournisseur(tx, fournisseurId)
 
@@ -180,6 +188,28 @@ export async function creerLots(userId: string, entete: EnteteLots, lignes: Lign
         if (!quantite.ok) throw new ErreurJournal(400, `${prefixe(i)}${quantite.error}`)
         return { ligne, quantite: quantite.quantite }
       })
+
+      const reprises: Cree[] = []
+      for (const varieteId of ids) {
+        if ((await tx.lotSemences.count({ where: { userId, varieteId } })) > 0) continue
+        const ligneStock = await tx.userStockVariete.findUnique({ where: { userId_varieteId: { userId, varieteId } } })
+        const saisi = ligneStock?.stockNbGraines ?? 0
+        if (saisi <= 0) continue
+        reprises.push(
+          await tx.lotSemences.create({
+            data: {
+              userId,
+              varieteId,
+              origine: 'reprise',
+              dateEntree: jourUtc(ligneStock?.dateStock ?? new Date()),
+              quantiteInitiale: saisi,
+              quantiteRestante: saisi,
+              notes: 'Reprise du stock saisi avant les lots.',
+            },
+            include: INCLUDE_LOT,
+          }),
+        )
+      }
 
       const lots: Cree[] = []
       for (const { ligne, quantite } of preparees) {
@@ -210,7 +240,7 @@ export async function creerLots(userId: string, entete: EnteteLots, lignes: Lign
       }
       const stocks: SynchroStock[] = []
       for (const varieteId of ids) stocks.push(await synchroniserStockVariete(tx, userId, varieteId))
-      return { ok: true, lots, stocks }
+      return { ok: true, lots, reprises, stocks }
     })
   } catch (e) {
     if (e instanceof ErreurJournal) return echec(e)
