@@ -36,7 +36,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.requireAuthApi.mockResolvedValue({ error: null, session: { user: { id: 'user-1' } } })
   mocks.listerLots.mockResolvedValue([])
-  mocks.creerLots.mockResolvedValue({ ok: true, lots: [{ id: 'lot-1' }], stocks: [] })
+  mocks.creerLots.mockResolvedValue({ ok: true, lots: [{ id: 'lot-1' }], reprises: [], stocks: [] })
 })
 
 describe('gardes d\'accès', () => {
@@ -100,6 +100,15 @@ describe('POST /api/semences/lots', () => {
     expect(lignes).toHaveLength(1)
     expect(lignes[0]).toMatchObject({ varieteId: 'tomate-a', quantite: 2, unite: 'g', viabiliteMois: 24, bio: false })
     expect((await r.json()).success).toBe(true)
+  })
+
+  it('rend les lots, les lots de reprise et les stocks synchronisés', async () => {
+    const reprise = { id: 'lot-0', origine: 'reprise' }
+    const stocks = [{ varieteId: 'tomate-a', stockNbGraines: 80, nbLots: 2, sansLot: false, message: null }]
+    mocks.creerLots.mockResolvedValue({ ok: true, lots: [{ id: 'lot-1' }], reprises: [reprise], stocks })
+    const r = await post(corpsValide)
+    expect(r.status).toBe(201)
+    expect((await r.json()).data).toEqual({ lots: [{ id: 'lot-1' }], reprises: [reprise], stocks })
   })
 
   it('JSON illisible : 400', async () => {

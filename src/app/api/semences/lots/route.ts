@@ -1,7 +1,8 @@
 /**
  * API des lots de semences (journal, brique A).
  * GET  /api/semences/lots - Lots de l'utilisateur (filtres : variété, fournisseur, espèce, recherche)
- * POST /api/semences/lots - Création groupée (en-tête commun + une ligne par paquet), tout ou rien
+ * POST /api/semences/lots - Création groupée (en-tête commun + une ligne par paquet), tout ou rien ;
+ *   la réponse porte `lots`, `reprises` (lots de reprise du nombre déjà saisi) et `stocks`
  *
  * Même mécanique d'accès que /api/stocks : `requireAuthApi` (session, écriture
  * interdite en lecture seule, module, abonnement) ; la table
@@ -65,7 +66,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: resultat.error }, { status: resultat.status })
     }
     return NextResponse.json(
-      { success: true, data: { lots: resultat.lots, stocks: resultat.stocks } },
+      { success: true, data: { lots: resultat.lots, reprises: resultat.reprises, stocks: resultat.stocks } },
       { status: 201 },
     )
   } catch (err) {
