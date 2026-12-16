@@ -11,6 +11,9 @@ export const ERREUR_CHARGEMENT_LOTS = "Impossible de charger les lots. Rechargez
 export const ERREUR_MODIFICATION = "Impossible d'enregistrer le lot. Vos saisies sont conservées : réessayez."
 export const ERREUR_SUPPRESSION = "Impossible de supprimer le lot. Réessayez."
 
+export const MESSAGE_CONFIRMATION_SUPPRESSION =
+  "Supprimer ce lot ? Le nombre de graines de la variété sera recalculé. Cette action est définitive."
+
 type Fetch = typeof fetch
 
 export type ResultatModification = { ok: true } | { ok: false; error: string }

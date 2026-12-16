@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
+import type { CorpsModificationLot } from "@/lib/semences/edition-lot"
 import {
   chargerLots,
   ERREUR_CHARGEMENT_LOTS,
   ERREUR_MODIFICATION,
   ERREUR_SUPPRESSION,
+  MESSAGE_CONFIRMATION_SUPPRESSION,
   modifierLotApi,
   supprimerLotApi,
 } from "./chargementLots"
@@ -25,7 +27,10 @@ describe("chargement de la liste", () => {
 })
 
 describe("modification", () => {
-  const corps = { numeroLot: "A1", dateEntree: "2026-03-10" }
+  const corps: CorpsModificationLot = {
+    fournisseurId: null, numeroLot: "A1", reference: null, dateEntree: "2026-03-10", viabiliteMois: 24, prixTotal: null,
+    bio: false, nonTraite: false, enrobe: false, traitement: null, notes: null,
+  }
   it("un PATCH sur /api/semences/lots/[id] avec le corps en JSON", async () => {
     const appel = vi.fn().mockResolvedValue(json({ success: true, data: { id: "l/1" } }))
     const r = await modifierLotApi("l/1", corps, appel)
@@ -43,6 +48,9 @@ describe("modification", () => {
 })
 
 describe("suppression", () => {
+  it("texte de confirmation", () => {
+    expect(MESSAGE_CONFIRMATION_SUPPRESSION).toBe("Supprimer ce lot ? Le nombre de graines de la variété sera recalculé. Cette action est définitive.")
+  })
   it("un DELETE ; rend le message du service quand il n'y a plus aucun lot", async () => {
     const message = "Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main."
     const appel = vi.fn().mockResolvedValue(json({ success: true, data: { stock: { varieteId: "v1", stockNbGraines: 0, nbLots: 0, sansLot: true, message } } }))

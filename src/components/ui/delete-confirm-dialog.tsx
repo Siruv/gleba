@@ -61,6 +61,8 @@ interface Props {
   dependencies?: DeleteDependency[]
   /** Texte additionnel (ex: avertissement spécifique) */
   warning?: string
+  /** Remplace la phrase « Vous êtes sur le point de supprimer … » par un texte propre à l'écran */
+  message?: string
   /** Callback appelé quand l'utilisateur confirme */
   onConfirm: () => Promise<void | boolean> | void | boolean
   /**
@@ -79,6 +81,7 @@ export function DeleteConfirmDialog({
   entityLabel,
   dependencies = [],
   warning,
+  message,
   onConfirm,
   onArchive,
   archiveLabel,
@@ -127,7 +130,11 @@ export function DeleteConfirmDialog({
 
         <div className="space-y-3">
           <p className="text-sm">
-            Vous êtes sur le point de supprimer <strong>{entityLabel}</strong>.
+            {message ?? (
+              <>
+                Vous êtes sur le point de supprimer <strong>{entityLabel}</strong>.
+              </>
+            )}
           </p>
 
           {totalDeps > 0 && (
