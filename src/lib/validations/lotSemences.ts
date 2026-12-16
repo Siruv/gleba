@@ -79,7 +79,7 @@ export const creerLotsSchema = z.object({
 const MESSAGE_QUANTITE_FIGEE =
   "La quantité d'un lot ne se modifie pas ici : elle se corrige par un ajustement du stock."
 
-const refuserSiPresent = z.unknown().refine((valeur) => valeur === undefined, { message: MESSAGE_QUANTITE_FIGEE })
+const refuserSiPresent = z.never(MESSAGE_QUANTITE_FIGEE).optional()
 
 /** Modification d'un lot : métadonnées seulement, jamais la quantité. */
 export const modifierLotSchema = z.object({
@@ -111,3 +111,12 @@ export type LigneLotSaisieApi = z.infer<typeof ligneLotSchema>
 export type CreerLotsSaisie = z.infer<typeof creerLotsSchema>
 export type ModifierLotSaisie = z.infer<typeof modifierLotSchema>
 export type FiltresLotsSaisie = z.infer<typeof filtresLotsSchema>
+
+/** Première erreur d'une saisie, lisible par l'utilisateur (« Ligne 2 : … » pour une ligne). */
+export function premiereErreurLot(erreur: z.ZodError): string {
+  const premiere = erreur.issues[0]
+  if (!premiere) return "La saisie n'est pas valide."
+  const [racine, indice] = premiere.path
+  if (racine === "lignes" && typeof indice === "number") return `Ligne ${indice + 1} : ${premiere.message}`
+  return premiere.message
+}
