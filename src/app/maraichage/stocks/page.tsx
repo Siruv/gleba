@@ -6,6 +6,8 @@
  *
  * Query params:
  *   - especeType: 'arbres' | 'legumes' (filtre les varietes par type d'espece)
+ *   - vue: 'lots' (onglet Semences : liste des lots, sinon la vue Variétés)
+ *   - variete: id d'une variété (vue Lots : n'affiche que ses lots)
  */
 
 import { useAffichageProgressif } from "@/hooks/use-affichage-progressif"
@@ -51,6 +53,9 @@ import { lireNombreSaisi, versChampNombre } from "@/lib/saisie/nombre"
 import { lienFicheEspece, lienVarieteFicheEspece } from "@/lib/especes/fiche-url"
 import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
+import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
+import { ChoixSegmente } from "./lots/nouveau/choixSegmente"
+import { VueLots } from "./lots/vueLots"
 
 interface VarieteStock {
   id: string
@@ -63,6 +68,8 @@ interface VarieteStock {
   dateStock: string | null
   nbGrainesG: number | null
   fournisseurId: string | null
+  /** Lots de semences du compte : avec lots, le nombre de graines est leur somme (lecture seule). */
+  nbLots?: number
 }
 
 interface FertilisantStock {
@@ -279,6 +286,29 @@ function StocksPageContent() {
     [searchParams, defaultStockTab]
   )
 
+  // Onglet Semences : sous-vue Variétés (par défaut) ou Lots, dans l'URL (?vue=lots),
+  // avec un éventuel filtre sur une variété (?variete=). `replace` comme pour les onglets.
+  const vueGraines = searchParams.get("vue") === "lots" ? "lots" : "varietes"
+  const varieteFiltree = searchParams.get("variete")
+  const changerVueGraines = React.useCallback(
+    (vue: "varietes" | "lots") => {
+      const params = new URLSearchParams(searchParams.toString())
+      if (vue === "lots") {
+        params.set("vue", "lots")
+      } else {
+        params.delete("vue")
+        params.delete("variete")
+      }
+      updateDashboardSearchParams(params, "replace")
+    },
+    [searchParams]
+  )
+  const retirerFiltreVariete = React.useCallback(() => {
+    const params = new URLSearchParams(searchParams.toString())
+    params.delete("variete")
+    updateDashboardSearchParams(params, "replace")
+  }, [searchParams])
+
   const [isLoading, setIsLoading] = React.useState(true)
   const [, setIsSaving] = React.useState(false)
   const [data, setData] = React.useState<StockData>({
@@ -418,6 +448,18 @@ function StocksPageContent() {
     }
     return count
   }, [data])
+
+  // Noms lisibles pour la vue Lots : l'id d'une espèce ou d'une variété perso est un cuid.
+  const nomEspeceParId = React.useMemo(
+    () => new Map(data.graines.map(v => [v.especeId, v.especeNom ?? v.especeId])),
+    [data.graines]
+  )
+  const nomVarieteParId = React.useMemo(
+    () => new Map(data.graines.map(v => [v.id, v.varieteNom ?? v.id])),
+    [data.graines]
+  )
+  const nomEspece = React.useCallback((especeId: string) => nomEspeceParId.get(especeId) ?? especeId, [nomEspeceParId])
+  const nomVariete = React.useCallback((varieteId: string) => nomVarieteParId.get(varieteId) ?? null, [nomVarieteParId])
 
   const updateSearch = React.useCallback((tab: SearchableStockTab, value: string) => {
     setSearches(current => ({ ...current, [tab]: value }))
@@ -658,7 +700,9 @@ function StocksPageContent() {
                   <div className="space-y-1.5">
                     <CardTitle>Stock de semences</CardTitle>
                     <CardDescription>
-                      Cliquez sur une valeur pour la modifier. Les modifications sont sauvegardées automatiquement.
+                      {vueGraines === "lots"
+                        ? "Un lot est un sachet reçu, avec son numéro de lot et sa date limite. Le menu de chaque ligne permet de le modifier ou de le supprimer."
+                        : "Cliquez sur une valeur pour la modifier. Les modifications sont sauvegardées automatiquement."}
                     </CardDescription>
                   </div>
                   <div className="flex flex-col items-end gap-1">
@@ -683,6 +727,29 @@ function StocksPageContent() {
                 </div>
               </CardHeader>
               <CardContent>
+                <div className="mb-4">
+                  <ChoixSegmente
+                    id="vue-semences"
+                    legende="Vue des semences"
+                    legendeMasquee
+                    options={[
+                      { valeur: "varietes", libelle: "Variétés" },
+                      { valeur: "lots", libelle: "Lots" },
+                    ]}
+                    valeur={vueGraines}
+                    onChange={changerVueGraines}
+                  />
+                </div>
+                {vueGraines === "lots" ? (
+                  <VueLots
+                    varieteId={varieteFiltree}
+                    nomVariete={nomVariete}
+                    nomEspece={nomEspece}
+                    onRetirerVariete={retirerFiltreVariete}
+                    onLotsChange={() => void fetchData(true)}
+                  />
+                ) : (
+                  <>
                 <StockSearchInput
                   label="Semences"
                   value={searches.graines}
@@ -723,13 +790,30 @@ function StocksPageContent() {
                           />
                         </TableCell>
                         <TableCell>
-                          <StockInput
-                            value={v.stockNbGraines}
-                            onChange={(val) => updateLocalStock("graines", v.id, "stockNbGraines", val)}
-                            onSave={(val) => saveStock("nbGraines", v.id, val)}
-                            isInteger
-                            unit="graines"
-                          />
+                          {(v.nbLots ?? 0) > 0 ? (
+                            // Avec lots, le nombre de graines est la somme des lots : lecture seule.
+                            <div className="min-w-[60px] px-2 py-1">
+                              <p>{v.stockNbGraines ?? 0} graines</p>
+                              <MentionTotalLots varieteId={v.id} nbLots={v.nbLots ?? 0} />
+                            </div>
+                          ) : (
+                            <>
+                              <StockInput
+                                value={v.stockNbGraines}
+                                onChange={(val) => updateLocalStock("graines", v.id, "stockNbGraines", val)}
+                                onSave={(val) => saveStock("nbGraines", v.id, val)}
+                                isInteger
+                                unit="graines"
+                              />
+                              {/* L'aide ne s'affiche que là où un nombre est déjà saisi : sur des centaines
+                                  de variétés vides, elle serait répétée à chaque ligne. */}
+                              {(v.stockNbGraines ?? 0) > 0 && (
+                                <div className="px-2">
+                                  <AideAjoutLot varieteId={v.id} />
+                                </div>
+                              )}
+                            </>
+                          )}
                         </TableCell>
                         <TableCell>{v.fournisseurId || "-"}</TableCell>
                         <TableCell>
@@ -750,6 +834,8 @@ function StocksPageContent() {
                   </TableBody>
                 </Table>
                 <AfficherPlus {...grainesAffichees} nom="variétés" />
+                  </>
+                )}
               </CardContent>
             </Card>
           </TabsContent>

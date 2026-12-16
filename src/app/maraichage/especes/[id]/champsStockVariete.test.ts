@@ -5,9 +5,9 @@ import { ChampsStockVariete, type ValeursStockVariete } from "./champsStockVarie
 
 const vide: ValeursStockVariete = { nbGrainesG: "", prixGraine: "", stockGraines: "", stockNbGraines: "", stockPlants: "" }
 
-function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false) {
+function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; varieteId?: string | null } = {}) {
   return renderToStaticMarkup(
-    createElement(ChampsStockVariete, { valeurs: { ...vide, ...valeurs }, onChange: () => {}, catalogueVerrouille }),
+    createElement(ChampsStockVariete, { valeurs: { ...vide, ...valeurs }, onChange: () => {}, catalogueVerrouille, ...lots }),
   )
 }
 
@@ -76,5 +76,43 @@ describe("section « Graines et plants » du dialogue de variété", () => {
     expect(html).not.toContain("Variété du catalogue")
     expect(html).not.toContain('disabled=""')
     expect(h.match(/disabled=""/g)).toHaveLength(1)
+  })
+  describe("lots de semences", () => {
+    const aideSansLot = "Vous suivez des sachets ? Ajoutez un lot : fournisseur, numéro de lot et date limite sont gardés."
+    const texte = (h: string) => h.replace(/<[^>]+>/g, "")
+
+    it("variété AVEC lots : nombre de graines en lecture seule, total des lots et lien « Voir les lots »", () => {
+      const h = rendre({ stockNbGraines: "1200" }, false, { nbLots: 3, varieteId: "v1" })
+      expect(h).toContain("Total de vos 3 lots")
+      expect(h).toContain('href="/maraichage/stocks?vue=lots&amp;variete=v1"')
+      expect(h).toMatch(/<input[^>]*readonly=""[^>]*value="1200"|<input[^>]*value="1200"[^>]*readonly=""/)
+      expect(h.match(/readonly=""/g)).toHaveLength(1)
+      expect(texte(h)).not.toContain("Vous suivez des sachets")
+    })
+    it("variété AVEC lots : poids et plants restent saisissables, l'alignement de la grille est inchangé", () => {
+      const h = rendre({ stockNbGraines: "1200" }, false, { nbLots: 2, varieteId: "v1" })
+      expect(h).toContain('class="grid grid-cols-3 items-end gap-4"')
+      expect(h.match(/<input/g)).toHaveLength(5)
+      expect(h.indexOf("Total de vos 2 lots")).toBeGreaterThan(h.indexOf(">Plants<"))
+      expect(h).not.toContain('disabled=""')
+    })
+    it("variété SANS lot : le champ reste tel quel, avec l'aide discrète et le lien vers la page d'ajout", () => {
+      const h = rendre({}, false, { nbLots: 0, varieteId: "v1" })
+      expect(h).not.toContain("readonly")
+      expect(texte(h)).toContain(aideSansLot)
+      expect(h).toContain('href="/maraichage/stocks/lots/nouveau?variete=v1"')
+      expect(h).toContain("Renseignez le nombre de graines, le poids, ou les deux.")
+      expect(h).not.toContain("Total de vos")
+    })
+    it("nouvelle variété (pas encore d'identifiant) ou usage sans lots : rien en plus", () => {
+      expect(texte(rendre({}, false, { nbLots: 0, varieteId: null }))).not.toContain("Vous suivez des sachets")
+      expect(texte(rendre())).not.toContain("Vous suivez des sachets")
+      expect(rendre()).not.toContain("Total de vos")
+    })
+    it("catalogue verrouillé : le total des lots et l'aide restent affichés, le stock reste hors du verrou", () => {
+      const h = rendre({}, true, { nbLots: 0, varieteId: "v1" })
+      expect(texte(h)).toContain(aideSansLot)
+      expect(h.match(/disabled=""/g)).toHaveLength(1)
+    })
   })
 })

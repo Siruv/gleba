@@ -7,10 +7,16 @@
  * repère en grammes est calculé à l'affichage et n'est jamais envoyé à l'API.
  * `items-end` aligne les zones de saisie même si un libellé passe sur deux
  * lignes sur écran étroit.
+ *
+ * Une variété avec lots a son nombre de graines en lecture seule (c'est la
+ * somme de ses lots) : le champ garde sa place et sa hauteur, la mention
+ * « Total de vos N lots » et le lien vers les lots passent sous la grille.
+ * Sans lot, une aide propose d'en ajouter un.
  */
 
 import { ChampNombre } from "@/components/ui/champ-decimal"
 import { Label } from "@/components/ui/label"
+import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
 import { stockSemencesEffectifG } from "@/lib/semences/stock-effectif"
 
 export interface ValeursStockVariete {
@@ -25,6 +31,10 @@ interface PropsChampsStockVariete {
   valeurs: ValeursStockVariete
   onChange: (champ: keyof ValeursStockVariete, valeur: string) => void
   catalogueVerrouille?: boolean
+  /** Nombre de lots de la variété pour le compte (`nbLots` de l'API) ; absent : aucun. */
+  nbLots?: number
+  /** Variété ouverte ; `null` pour une variété pas encore créée (pas de lien vers ses lots). */
+  varieteId?: string | null
 }
 
 /** « Repère : environ 0,11 g (35 graines à 325 graines/g), non enregistré. » ou null. */
@@ -39,7 +49,8 @@ function reperePoids(nbGrainesG: string, nbGraines: string): string | null {
   return `Repère : environ ${g} g (${n} graine${stockNbGraines > 1 ? "s" : ""} à ${gg} graines/g), non enregistré.`
 }
 
-export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false }: PropsChampsStockVariete) {
+export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, varieteId = null }: PropsChampsStockVariete) {
+  const avecLots = nbLots > 0
   const repere = reperePoids(valeurs.nbGrainesG, valeurs.stockNbGraines)
   return (
     <fieldset className="space-y-4">
@@ -86,6 +97,8 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
               min="0"
               value={valeurs.stockNbGraines}
               onChange={(e) => onChange("stockNbGraines", e.target.value)}
+              readOnly={avecLots}
+              className={avecLots ? "bg-muted/50" : undefined}
             />
           </div>
           <div>
@@ -106,9 +119,16 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
             />
           </div>
         </div>
-        <p className="text-xs text-muted-foreground">
-          Renseignez le nombre de graines, le poids, ou les deux. Ils sont indépendants : rien n&apos;est converti automatiquement.
-        </p>
+        {avecLots && varieteId ? (
+          <MentionTotalLots varieteId={varieteId} nbLots={nbLots} />
+        ) : (
+          <>
+            <p className="text-xs text-muted-foreground">
+              Renseignez le nombre de graines, le poids, ou les deux. Ils sont indépendants : rien n&apos;est converti automatiquement.
+            </p>
+            {varieteId && <AideAjoutLot varieteId={varieteId} />}
+          </>
+        )}
         {repere && <p className="text-xs text-muted-foreground">{repere}</p>}
       </div>
     </fieldset>
