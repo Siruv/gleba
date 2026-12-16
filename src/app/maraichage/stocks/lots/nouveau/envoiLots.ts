@@ -19,12 +19,19 @@ export interface DonneesAjoutLots {
 
 export type ResultatEnvoi = ({ ok: true } & ResultatCreation) | { ok: false; error: string }
 
+/** Fournisseurs actifs, triés ; liste vide si leur route échoue (le champ est optionnel). */
+export async function chargerFournisseurs(appel: Fetch = fetch): Promise<string[]> {
+  const reponse = await appel("/api/comptabilite/fournisseurs?actif=true").catch(() => null)
+  if (!reponse?.ok) return []
+  const liste = await reponse.json().catch(() => null)
+  const lignes: unknown = liste?.data ?? liste
+  const noms = Array.isArray(lignes) ? lignes.flatMap((f) => (typeof f?.id === "string" ? [f.id] : [])) : []
+  return noms.sort((a, b) => a.localeCompare(b, "fr"))
+}
+
 /** Variétés visibles du compte (route des stocks) et fournisseurs actifs (optionnels). */
 export async function chargerDonneesAjoutLots(appel: Fetch = fetch): Promise<DonneesAjoutLots> {
-  const [stocks, fournisseurs] = await Promise.all([
-    appel("/api/stocks"),
-    appel("/api/comptabilite/fournisseurs?actif=true").catch(() => null),
-  ])
+  const [stocks, fournisseurs] = await Promise.all([appel("/api/stocks"), chargerFournisseurs(appel)])
   if (!stocks.ok) throw new Error(ERREUR_CHARGEMENT)
   const corps = await stocks.json()
   const parId = new Map<string, VarieteChoix>()
@@ -38,13 +45,7 @@ export async function chargerDonneesAjoutLots(appel: Fetch = fetch): Promise<Don
       nbGrainesG: typeof v.nbGrainesG === "number" ? v.nbGrainesG : null,
     })
   }
-  let noms: string[] = []
-  if (fournisseurs?.ok) {
-    const liste = await fournisseurs.json().catch(() => null)
-    const lignes: unknown = liste?.data ?? liste
-    if (Array.isArray(lignes)) noms = lignes.flatMap((f) => (typeof f?.id === "string" ? [f.id] : []))
-  }
-  return { varietes: [...parId.values()], fournisseurs: noms.sort((a, b) => a.localeCompare(b, "fr")) }
+  return { varietes: [...parId.values()], fournisseurs }
 }
 
 /** Un seul POST. L'échec rend le message du serveur, ou un message général hors réponse. */

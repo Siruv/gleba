@@ -14,6 +14,7 @@ import {
   calculerDateLimite,
   convertirPoidsEnGraines,
   normaliserLigneLot,
+  type OrigineLot,
   type UniteSaisieLot,
 } from './lots'
 
@@ -129,7 +130,7 @@ export function libelleDateEntree(origine: OrigineSaisie): string {
 }
 
 /** Des graines de la ferme n'ont pas de fournisseur. */
-export function fournisseurVisible(origine: OrigineSaisie): boolean {
+export function fournisseurVisible(origine: OrigineSaisie | OrigineLot): boolean {
   return origine !== 'production'
 }
 
