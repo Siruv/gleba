@@ -28,6 +28,7 @@ vi.mock('@/lib/prisma', () => ({
 import {
   creerLots,
   listerLots,
+  MESSAGE_PLUS_AUCUN_LOT,
   lireLot,
   modifierLot,
   supprimerLot,
@@ -36,6 +37,10 @@ import {
 
 const jour = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
 const entete = { origine: 'achat' as const, fournisseurId: null, dateEntree: jour('2026-03-31'), reference: 'F-2026-12' }
+const jourUtcAujourdhui = () => {
+  const n = new Date()
+  return new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate()))
+}
 const ligneBase = {
   quantite: 100,
   unite: 'graines' as const,
@@ -58,6 +63,7 @@ beforeEach(() => {
   ])
   mocks.tx.lotSemences.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 'lot-1', ...data }))
   mocks.tx.lotSemences.findMany.mockResolvedValue([{ quantiteRestante: 100 }])
+  mocks.tx.lotSemences.count.mockResolvedValue(0)
   mocks.tx.userStockVariete.findUnique.mockResolvedValue(null)
   mocks.tx.userStockVariete.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 1, ...data }))
   mocks.tx.userStockVariete.update.mockImplementation(async ({ data }: { data: object }) => ({ id: 1, ...data }))
@@ -173,6 +179,71 @@ describe('creerLots', () => {
     expect(mocks.tx.userStockVariete.create.mock.calls[0][0].data.stockNbGraines).toBe(105)
   })
 
+  it('variété avec 45 graines saisies à la main et sans lot : un lot « reprise » est créé AVANT le nouveau, total 45 + 35 = 80', async () => {
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 45, dateStock: jour('2026-02-10') })
+    mocks.tx.lotSemences.findMany.mockResolvedValue([{ quantiteRestante: 45 }, { quantiteRestante: 35 }])
+    const r = await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a', quantite: 35 }])
+    expect(r.ok).toBe(true)
+    expect(mocks.tx.lotSemences.create).toHaveBeenCalledTimes(2)
+    const reprise = mocks.tx.lotSemences.create.mock.calls[0][0].data
+    expect(reprise).toMatchObject({
+      userId: 'u1',
+      varieteId: 'tomate-a',
+      origine: 'reprise',
+      quantiteInitiale: 45,
+      quantiteRestante: 45,
+      dateEntree: jour('2026-02-10'),
+      notes: 'Reprise du stock saisi avant les lots.',
+    })
+    expect(reprise.fournisseurId ?? null).toBeNull()
+    expect(mocks.tx.lotSemences.create.mock.calls[1][0].data).toMatchObject({ origine: 'achat', quantiteInitiale: 35 })
+    expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(80)
+    if (r.ok) {
+      expect(r.reprises).toHaveLength(1)
+      expect(r.reprises[0]).toMatchObject({ origine: 'reprise', quantiteRestante: 45 })
+      expect(r.lots).toHaveLength(1)
+    }
+  })
+
+  it('reprise : date du jour quand la ligne de stock n\'a pas de date', async () => {
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 45, dateStock: null })
+    await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a' }])
+    const { dateEntree } = mocks.tx.lotSemences.create.mock.calls[0][0].data
+    expect(dateEntree).toEqual(jourUtcAujourdhui())
+  })
+
+  it('variété sans stock saisi : pas de reprise', async () => {
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 0, dateStock: null })
+    const r = await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a' }])
+    expect(mocks.tx.lotSemences.create).toHaveBeenCalledTimes(1)
+    expect(r.ok && r.reprises).toEqual([])
+  })
+
+  it('variété sans ligne de stock : pas de reprise', async () => {
+    const r = await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a' }])
+    expect(mocks.tx.lotSemences.create).toHaveBeenCalledTimes(1)
+    expect(r.ok && r.reprises).toEqual([])
+  })
+
+  it('variété qui a déjà un lot : pas de reprise de plus', async () => {
+    mocks.tx.lotSemences.count.mockResolvedValue(1)
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 45, dateStock: null })
+    const r = await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a' }])
+    expect(mocks.tx.lotSemences.create).toHaveBeenCalledTimes(1)
+    expect(mocks.tx.lotSemences.create.mock.calls[0][0].data.origine).toBe('achat')
+    expect(r.ok && r.reprises).toEqual([])
+  })
+
+  it('une seule reprise par variété même avec plusieurs lignes', async () => {
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 45, dateStock: null })
+    await creerLots('u1', entete, [
+      { ...ligneBase, varieteId: 'tomate-a' },
+      { ...ligneBase, varieteId: 'tomate-a', quantite: 5 },
+    ])
+    expect(mocks.tx.lotSemences.create).toHaveBeenCalledTimes(3)
+    expect(mocks.tx.lotSemences.create.mock.calls.filter(([a]) => a.data.origine === 'reprise')).toHaveLength(1)
+  })
+
   it('refuse une saisie sans ligne', async () => {
     const r = await creerLots('u1', entete, [])
     expect(r.ok).toBe(false)
@@ -202,15 +273,29 @@ describe('synchroniserStockVariete', () => {
     expect(r).toMatchObject({ stockNbGraines: 42, nbLots: 2, sansLot: false, message: null })
   })
 
-  it('sans aucun lot : n\'écrit rien et le dit', async () => {
+  it('sans aucun lot : remet le nombre à zéro et le dit', async () => {
     mocks.tx.lotSemences.findMany.mockResolvedValue([])
-    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 0 })
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockGraines: 9, stockNbGraines: 100, stockPlants: null })
     const r = await synchroniserStockVariete(mocks.tx as never, 'u1', 'tomate-a')
-    expect(mocks.tx.userStockVariete.update).not.toHaveBeenCalled()
-    expect(mocks.tx.userStockVariete.create).not.toHaveBeenCalled()
-    expect(r.sansLot).toBe(true)
-    expect(r.stockNbGraines).toBe(0)
-    expect(r.message).toContain('Plus aucun lot')
+    expect(mocks.tx.userStockVariete.update).toHaveBeenCalledTimes(1)
+    const { data } = mocks.tx.userStockVariete.update.mock.calls[0][0]
+    expect(data.stockNbGraines).toBe(0)
+    expect(data).not.toHaveProperty('stockGraines')
+    expect(r).toMatchObject({ stockNbGraines: 0, nbLots: 0, sansLot: true, message: MESSAGE_PLUS_AUCUN_LOT })
+    expect(r.message).toBe(
+      'Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main.',
+    )
+  })
+
+  it('sans aucun lot ni ligne de stock : la ligne est créée à zéro', async () => {
+    mocks.tx.lotSemences.findMany.mockResolvedValue([])
+    const r = await synchroniserStockVariete(mocks.tx as never, 'u1', 'tomate-a')
+    expect(mocks.tx.userStockVariete.create.mock.calls[0][0].data).toMatchObject({
+      userId: 'u1',
+      varieteId: 'tomate-a',
+      stockNbGraines: 0,
+    })
+    expect(r).toMatchObject({ stockNbGraines: 0, sansLot: true })
   })
 })
 
@@ -285,13 +370,14 @@ describe('supprimerLot', () => {
     expect(r.ok).toBe(true)
   })
 
-  it('dernier lot supprimé : le nombre n\'est pas forcé à zéro, le retour le dit', async () => {
+  it('dernier lot supprimé : le nombre est remis à zéro, le retour le dit', async () => {
     mocks.tx.lotSemences.findFirst.mockResolvedValue({ id: 'lot-1', userId: 'u1', varieteId: 'tomate-a' })
     mocks.tx.lotSemences.findMany.mockResolvedValue([])
-    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 0 })
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 100 })
     const r = await supprimerLot('u1', 'lot-1')
-    expect(mocks.tx.userStockVariete.update).not.toHaveBeenCalled()
+    expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(0)
     expect(r.ok && r.stock.sansLot).toBe(true)
+    expect(r.ok && r.stock.stockNbGraines).toBe(0)
   })
 
   it('lot d\'un autre compte : 404, rien de supprimé', async () => {
