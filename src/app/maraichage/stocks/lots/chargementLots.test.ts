@@ -1,0 +1,63 @@
+import { describe, expect, it, vi } from "vitest"
+import {
+  chargerLots,
+  ERREUR_CHARGEMENT_LOTS,
+  ERREUR_MODIFICATION,
+  ERREUR_SUPPRESSION,
+  modifierLotApi,
+  supprimerLotApi,
+} from "./chargementLots"
+
+const json = (corps: unknown, status = 200) => new Response(JSON.stringify(corps), { status, headers: { "content-type": "application/json" } })
+
+describe("chargement de la liste", () => {
+  it("un GET sur /api/semences/lots, rend la liste `data`", async () => {
+    const appel = vi.fn().mockResolvedValue(json({ data: [{ id: "l1" }, { id: "l2" }] }))
+    const lots = await chargerLots(appel)
+    expect(appel).toHaveBeenCalledTimes(1)
+    expect(appel.mock.calls[0][0]).toBe("/api/semences/lots")
+    expect(lots.map((l) => l.id)).toEqual(["l1", "l2"])
+  })
+  it("réponse en erreur ou sans liste : lève le message général", async () => {
+    await expect(chargerLots(vi.fn().mockResolvedValue(json({ error: "x" }, 500)))).rejects.toThrow(ERREUR_CHARGEMENT_LOTS)
+    await expect(chargerLots(vi.fn().mockResolvedValue(json({ data: {} })))).rejects.toThrow(ERREUR_CHARGEMENT_LOTS)
+  })
+})
+
+describe("modification", () => {
+  const corps = { numeroLot: "A1", dateEntree: "2026-03-10" }
+  it("un PATCH sur /api/semences/lots/[id] avec le corps en JSON", async () => {
+    const appel = vi.fn().mockResolvedValue(json({ success: true, data: { id: "l/1" } }))
+    const r = await modifierLotApi("l/1", corps, appel)
+    const [url, init] = appel.mock.calls[0]
+    expect(url).toBe("/api/semences/lots/l%2F1")
+    expect(init.method).toBe("PATCH")
+    expect(JSON.parse(init.body)).toEqual(corps)
+    expect(r).toEqual({ ok: true })
+  })
+  it("refus du serveur : son message tel quel ; réseau coupé ou réponse illisible : message général", async () => {
+    expect(await modifierLotApi("l1", corps, vi.fn().mockResolvedValue(json({ error: "Fournisseur introuvable." }, 404)))).toEqual({ ok: false, error: "Fournisseur introuvable." })
+    expect(await modifierLotApi("l1", corps, vi.fn().mockRejectedValue(new TypeError("fetch failed")))).toEqual({ ok: false, error: ERREUR_MODIFICATION })
+    expect(await modifierLotApi("l1", corps, vi.fn().mockResolvedValue(new Response("<html>", { status: 502 })))).toEqual({ ok: false, error: ERREUR_MODIFICATION })
+  })
+})
+
+describe("suppression", () => {
+  it("un DELETE ; rend le message du service quand il n'y a plus aucun lot", async () => {
+    const message = "Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main."
+    const appel = vi.fn().mockResolvedValue(json({ success: true, data: { stock: { varieteId: "v1", stockNbGraines: 0, nbLots: 0, sansLot: true, message } } }))
+    const r = await supprimerLotApi("l1", appel)
+    const [url, init] = appel.mock.calls[0]
+    expect(url).toBe("/api/semences/lots/l1")
+    expect(init.method).toBe("DELETE")
+    expect(r).toEqual({ ok: true, message, stockNbGraines: 0 })
+  })
+  it("il reste des lots : pas de message, le nouveau total", async () => {
+    const r = await supprimerLotApi("l1", vi.fn().mockResolvedValue(json({ success: true, data: { stock: { varieteId: "v1", stockNbGraines: 320, nbLots: 2, sansLot: false, message: null } } })))
+    expect(r).toEqual({ ok: true, message: null, stockNbGraines: 320 })
+  })
+  it("refus ou panne : message du serveur, sinon message général", async () => {
+    expect(await supprimerLotApi("l1", vi.fn().mockResolvedValue(json({ error: "Lot introuvable." }, 404)))).toEqual({ ok: false, error: "Lot introuvable." })
+    expect(await supprimerLotApi("l1", vi.fn().mockRejectedValue(new TypeError("x")))).toEqual({ ok: false, error: ERREUR_SUPPRESSION })
+  })
+})
