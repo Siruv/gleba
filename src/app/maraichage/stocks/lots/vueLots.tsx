@@ -78,7 +78,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
     void chargerFournisseurs().then(setFournisseursActifs)
   }, [lotAModifier])
 
-  const lots = etat.statut === "pret" ? etat.lots : []
+  const lots = React.useMemo(() => (etat.statut === "pret" ? etat.lots : []), [etat])
   const filtresActifs: FiltresListeLots = { ...filtres, varieteId: varieteId ?? "" }
   const lotsAffiches = trierLots(filtrerLots(lots, filtresActifs, nomEspece))
   const fournisseurs = React.useMemo(

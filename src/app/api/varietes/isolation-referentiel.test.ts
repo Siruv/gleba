@@ -83,7 +83,11 @@ describe('GET /api/varietes', () => {
   })
 
   it('nbLots : les lots du compte par variété, en UNE requête groupée limitée aux variétés de la page', async () => {
-    const groupBy = vi.fn(async (_arg: unknown) => [{ varieteId: 'v-gleba-1', _count: { _all: 2 } }])
+    const demandes: unknown[] = []
+    const groupBy = vi.fn(async (demande: unknown) => {
+      demandes.push(demande)
+      return [{ varieteId: 'v-gleba-1', _count: { _all: 2 } }]
+    })
     mocks.db.lotSemences = { groupBy }
     const res = await GET(requete('GET', '/api/varietes?pageSize=100'))
     const corps = await res.json()
@@ -91,7 +95,7 @@ describe('GET /api/varietes', () => {
     expect(nbLots('v-gleba-1')).toBe(2)
     expect(nbLots('v-cm-moi')).toBe(0)
     expect(groupBy).toHaveBeenCalledTimes(1)
-    const demande = groupBy.mock.calls[0][0] as { by: string[]; where: { userId: string; varieteId: { in: string[] } } }
+    const demande = demandes[0] as { by: string[]; where: { userId: string; varieteId: { in: string[] } } }
     expect(demande.by).toEqual(['varieteId'])
     expect(demande.where.userId).toBe(MOI)
     expect(demande.where.varieteId.in).toEqual(corps.data.map((v: Ligne) => v.id))
