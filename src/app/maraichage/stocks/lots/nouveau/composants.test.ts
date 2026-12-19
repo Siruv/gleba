@@ -153,6 +153,20 @@ describe("ligne de saisie", () => {
     expect(sans).toContain("Renseignez les graines par gramme de la variété pour saisir en grammes.")
     expect(avec).not.toContain("Renseignez les graines par gramme")
   })
+  it("g désactivé : texte d'aide visible, petit et gris, relié à la quantité par aria-describedby", () => {
+    const sans = rendreLigne(ligneRemplie({ varieteId: "v2" }))
+    expect(sans).toContain('<p id="ligne-a-unite-aide" class="text-xs text-muted-foreground">Renseignez les graines par gramme de la variété pour saisir en grammes.</p>')
+    expect(sans).toMatch(/id="ligne-a-quantite"[^>]*aria-describedby="ligne-a-unite-aide"/)
+    const avec = rendreLigne(ligneRemplie())
+    expect(avec).not.toContain("ligne-a-unite-aide")
+    expect(avec).not.toMatch(/id="ligne-a-quantite"[^>]*aria-describedby/)
+    const sansVariete = rendreLigne(ligneRemplie({ varieteId: "" }))
+    expect(sansVariete).not.toContain("ligne-a-unite-aide")
+  })
+  it("g désactivé et erreur : la quantité est décrite par le statut et par l'aide", () => {
+    const html = rendreLigne(ligneRemplie({ varieteId: "v2" }), { erreurVisible: true, validation: { etat: "invalide", erreur: "Erreur." } })
+    expect(html).toMatch(/id="ligne-a-quantite"[^>]*aria-describedby="ligne-a-statut ligne-a-unite-aide"/)
+  })
   it("aperçu de conversion en gris sous le champ, seulement en grammes", () => {
     expect(rendreLigne(ligneRemplie({ unite: "g", quantite: "2" }))).toContain('<p class="text-xs text-muted-foreground">≈ 600 graines à 300 graines/g</p>')
     expect(rendreLigne(ligneRemplie())).not.toContain("≈")
