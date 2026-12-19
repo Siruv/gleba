@@ -23,7 +23,6 @@ import {
   Sprout,
   Leaf,
   Apple,
-  Plus,
   RefreshCw,
   Search,
   TrendingDown,
@@ -54,6 +53,7 @@ import { lienFicheEspece, lienVarieteFicheEspece } from "@/lib/especes/fiche-url
 import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
+import { BoutonsAjoutSemences } from "./boutonsAjoutSemences"
 import { ChoixSegmente } from "./lots/nouveau/choixSegmente"
 import { VueLots } from "./lots/vueLots"
 
@@ -706,20 +706,7 @@ function StocksPageContent() {
                     </CardDescription>
                   </div>
                   <div className="flex flex-col items-end gap-1">
-                    <div className="flex flex-wrap justify-end gap-2">
-                      <Button size="sm" variant="outline" asChild>
-                        <Link href="/maraichage/stocks/lots/nouveau">
-                          <Plus className="h-4 w-4 mr-2" />
-                          Ajouter des lots
-                        </Link>
-                      </Button>
-                      <Button size="sm" asChild>
-                        <Link href="/maraichage/especes">
-                          <Plus className="h-4 w-4 mr-2" />
-                          Ajouter une variété
-                        </Link>
-                      </Button>
-                    </div>
+                    <BoutonsAjoutSemences vue={vueGraines} />
                     <p className="text-xs text-muted-foreground">
                       Les variétés se créent depuis la fiche de leur espèce
                     </p>
