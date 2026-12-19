@@ -28,7 +28,7 @@ function rendreEntete(nb: number, envoiEnCours = false) {
 function rendreBandeau(patch: Partial<EnteteSaisie> = {}, fournisseurs: string[] = ["Agrosemens"]) {
   return renderToStaticMarkup(createElement(BandeauOptionsLots, { entete: { ...entete, ...patch }, fournisseurs, onChange: rien }))
 }
-function rendreLigne(ligne: LigneSaisie, extra: { erreurServeur?: string; validation?: { etat: "vide" | "valide" | "invalide"; erreur: string | null }; dateEntree?: string } = {}) {
+function rendreLigne(ligne: LigneSaisie, extra: { erreurServeur?: string; validation?: { etat: "vide" | "valide" | "invalide"; erreur: string | null }; dateEntree?: string; erreurVisible?: boolean } = {}) {
   return renderToStaticMarkup(
     createElement(LigneLot, {
       ligne,
@@ -38,6 +38,7 @@ function rendreLigne(ligne: LigneSaisie, extra: { erreurServeur?: string; valida
       dateEntree: extra.dateEntree ?? "17/12/2026",
       validation: extra.validation ?? { etat: "valide", erreur: null },
       erreurServeur: extra.erreurServeur,
+      erreurVisible: extra.erreurVisible,
       onChange: rien,
       onEspece: rien,
       onVariete: rien,
@@ -164,10 +165,33 @@ describe("ligne de saisie", () => {
     const ok = rendreLigne(ligneRemplie())
     expect(ok).toContain(">Non enregistré<")
     expect(ok).not.toContain("text-destructive")
-    const ko = rendreLigne(ligneRemplie({ quantite: "0" }), { validation: { etat: "invalide", erreur: "La quantité doit être supérieure à zéro." } })
+    const ko = rendreLigne(ligneRemplie({ quantite: "0" }), { erreurVisible: true, validation: { etat: "invalide", erreur: "La quantité doit être supérieure à zéro." } })
     expect(ko).toMatch(/<p id="ligne-a-statut" class="[^"]*text-destructive[^"]*">La quantité doit être supérieure à zéro\.</)
     expect(ko).not.toContain(">Non enregistré<")
     expect(ko).toMatch(/id="ligne-a-quantite"[^>]*aria-describedby="ligne-a-statut"/)
+  })
+  const quantiteManquante = { etat: "invalide" as const, erreur: "Indiquez une quantité sous forme de nombre." }
+  it("ligne vierge jamais touchée : « Non enregistré » en gris, pas d'erreur", () => {
+    const html = rendreLigne(nouvelleLigne("a"), { validation: quantiteManquante })
+    expect(html).toContain(">Non enregistré<")
+    expect(html).not.toContain("Indiquez une quantité")
+    expect(html).not.toContain("text-destructive")
+    expect(html).not.toMatch(/id="ligne-a-quantite"[^>]*aria-describedby="ligne-a-statut"/)
+  })
+  it("ligne partielle non touchée (variété préremplie) : pas d'erreur", () => {
+    const html = rendreLigne(ligneRemplie({ quantite: "" }), { validation: quantiteManquante })
+    expect(html).toContain(">Non enregistré<")
+    expect(html).not.toContain("text-destructive")
+  })
+  it("ligne partielle après saisie : l'erreur s'affiche en rouge", () => {
+    const html = rendreLigne(ligneRemplie({ quantite: "" }), { validation: quantiteManquante, erreurVisible: true })
+    expect(html).toContain(">Indiquez une quantité sous forme de nombre.<")
+    expect(html).toContain("text-destructive")
+  })
+  it("ligne valide : « Non enregistré » même après saisie", () => {
+    const html = rendreLigne(ligneRemplie(), { erreurVisible: true })
+    expect(html).toContain(">Non enregistré<")
+    expect(html).not.toContain("text-destructive")
   })
   it("l'erreur du serveur prime sur la validation locale", () => {
     const html = rendreLigne(ligneRemplie(), { erreurServeur: "Variété introuvable." })
@@ -212,13 +236,15 @@ describe("ligne de saisie", () => {
 })
 
 describe("grille", () => {
-  const rendreGrille = (lignes: LigneSaisie[]) =>
+  const rendreGrille = (lignes: LigneSaisie[], touchees: ReadonlySet<string> = new Set(), tentative = false) =>
     renderToStaticMarkup(
       createElement(GrilleLots, {
         lignes,
         varietes,
         dateEntree: "17/12/2026",
         erreursServeur: {},
+        lignesTouchees: touchees,
+        tentative,
         onChange: rien,
         onEspece: rien,
         onVariete: rien,
@@ -239,6 +265,13 @@ describe("grille", () => {
     expect(html).toContain(">+ Ajouter une ligne<")
     expect(html.indexOf("+ Ajouter une ligne")).toBeGreaterThan(html.lastIndexOf("</li>"))
     expect(html).toMatch(/<button[^>]*border-input[^>]*>\+ Ajouter une ligne</)
+  })
+  it("erreur de ligne : seulement après saisie dans la ligne ou après une tentative de création", () => {
+    const partielle = ligneRemplie({ quantite: "" })
+    expect(rendreGrille([partielle])).not.toContain("text-destructive")
+    expect(rendreGrille([partielle], new Set(["a"]))).toContain("Indiquez une quantité sous forme de nombre.")
+    expect(rendreGrille([partielle], new Set(), true)).toContain("Indiquez une quantité sous forme de nombre.")
+    expect(rendreGrille([nouvelleLigne("a")], new Set(), true)).toContain(">Non enregistré<")
   })
   it("une ligne vide au départ affiche « Non enregistré », pas d'erreur", () => {
     const html = rendreGrille([nouvelleLigne("a")])

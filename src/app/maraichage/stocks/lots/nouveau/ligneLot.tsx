@@ -48,6 +48,8 @@ interface PropsLigneLot {
   validation: ValidationLigne
   /** Erreur renvoyée par le serveur pour cette ligne, prioritaire sur la validation locale. */
   erreurServeur?: string | null
+  /** Vrai après une saisie dans la ligne ou une tentative de création : sinon l'erreur locale reste muette. */
+  erreurVisible?: boolean
   onChange: (patch: Partial<LigneSaisie>) => void
   onEspece: (texte: string) => void
   onVariete: (varieteId: string) => void
@@ -64,6 +66,7 @@ export function LigneLot({
   dateEntree,
   validation,
   erreurServeur,
+  erreurVisible = false,
   onChange,
   onEspece,
   onVariete,
@@ -75,7 +78,7 @@ export function LigneLot({
     .filter((v) => ligne.especeId !== "" && v.especeId === ligne.especeId)
     .sort((a, b) => a.nom.localeCompare(b.nom, "fr"))
   const grammesPossibles = typeof variete?.nbGrainesG === "number" && variete.nbGrainesG > 0
-  const erreur = erreurServeur ?? validation.erreur
+  const erreur = erreurServeur ?? (erreurVisible ? validation.erreur : null)
   const idStatut = `${id}-statut`
   const decritPar = erreur ? idStatut : undefined
   const conversion = apercuConversion(ligne, variete)
