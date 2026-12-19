@@ -382,7 +382,7 @@ export function AvisDialog({ refType, refId, nom, open, onOpenChange, onSaved }:
               {/* Niveau 1 — notes optionnelles */}
               <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {config.criteres.map((c) => (
-                  <div key={c.key} className="flex items-center justify-between">
+                  <div key={c.key} className="flex items-start justify-between">
                     <div>
                       <span className="text-sm">{c.label}</span>
                       {c.aide && <p className="text-xs text-muted-foreground">{c.aide}</p>}
