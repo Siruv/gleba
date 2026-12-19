@@ -81,6 +81,10 @@ export function LigneLot({
   const erreur = erreurServeur ?? (erreurVisible ? validation.erreur : null)
   const idStatut = `${id}-statut`
   const decritPar = erreur ? idStatut : undefined
+  // Sans graines par gramme, le « g » grisé s'explique aussi à l'écran (l'info-bulle ne se lit pas au toucher).
+  const aideUnite = ligne.varieteId !== "" && variete !== undefined && !grammesPossibles
+  const idAideUnite = `${id}-unite-aide`
+  const decritQuantite = [decritPar, aideUnite ? idAideUnite : undefined].filter(Boolean).join(" ") || undefined
   const conversion = apercuConversion(ligne, variete)
   const limite = apercuDateLimite(dateEntree, ligne.viabiliteMois)
   const idNotes = `${id}-notes`
@@ -135,7 +139,7 @@ export function LigneLot({
             className="min-w-0 flex-1"
             value={ligne.quantite}
             onValeur={(quantite) => onChange({ quantite })}
-            aria-describedby={decritPar}
+            aria-describedby={decritQuantite}
           />
           <ChoixSegmente
             id={`${id}-unite`}
@@ -155,6 +159,11 @@ export function LigneLot({
             className="shrink-0"
           />
         </div>
+        {aideUnite && (
+          <p id={idAideUnite} className="text-xs text-muted-foreground">
+            {MESSAGE_GRAINES_G_REQUIS}
+          </p>
+        )}
         {conversion && <p className="text-xs text-muted-foreground">{conversion}</p>}
       </div>
 
