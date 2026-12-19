@@ -25,6 +25,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/hooks/use-toast"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { StarRating } from "@/components/avis/StarRating"
+import { LigneCritere } from "@/components/avis/LigneCritere"
 import { type AvisRefType } from "@/lib/avis/types"
 import { avisConfig } from "@/lib/avis/criteres"
 import { ZONE_CLIMAT_LABEL, type ZoneClimat } from "@/lib/terroir"
@@ -382,13 +383,7 @@ export function AvisDialog({ refType, refId, nom, open, onOpenChange, onSaved }:
               {/* Niveau 1 — notes optionnelles */}
               <div className="mb-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {config.criteres.map((c) => (
-                  <div key={c.key} className="flex items-start justify-between">
-                    <div>
-                      <span className="text-sm">{c.label}</span>
-                      {c.aide && <p className="text-xs text-muted-foreground">{c.aide}</p>}
-                    </div>
-                    <StarRating value={form.notes[c.key] ?? null} onChange={(v) => setNote(c.key, v)} />
-                  </div>
+                  <LigneCritere key={c.key} label={c.label} aide={c.aide} value={form.notes[c.key] ?? null} onChange={(v) => setNote(c.key, v)} />
                 ))}
               </div>
 

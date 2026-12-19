@@ -35,12 +35,12 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
   if (interactive) {
     const shown = hover ?? v
     return (
-      <div className={cn("flex items-center gap-0.5", className)} role="radiogroup" aria-label={label}>
+      <div className={cn("flex flex-wrap items-center gap-0.5", className)} role="radiogroup" aria-label={label}>
         {STARS.map((n) => (
           <button
             key={n}
             type="button"
-            className="inline-flex h-7 w-7 items-center justify-center transition-transform hover:scale-110"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center transition-transform hover:scale-110"
             onMouseEnter={() => setHover(n)}
             onMouseLeave={() => setHover(null)}
             onClick={() => onChange!(value === n ? null : n)}
@@ -54,7 +54,7 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
             />
           </button>
         ))}
-        <span className="ml-1.5 text-xs text-muted-foreground">{v > 0 ? `${v} sur 5` : "Pas de note"}</span>
+        <span className="ml-1.5 whitespace-nowrap text-xs text-muted-foreground">{v > 0 ? `${v} sur 5` : "Pas de note"}</span>
       </div>
     )
   }
