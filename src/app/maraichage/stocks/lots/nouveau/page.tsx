@@ -59,6 +59,8 @@ function AjoutLotsContenu() {
   const [lignes, setLignes] = React.useState<LigneSaisie[]>(() => [nouvelleLigne("l0")])
   const [erreursServeur, setErreursServeur] = React.useState<Record<string, string>>({})
   const [erreurGenerale, setErreurGenerale] = React.useState<string | null>(null)
+  const [lignesTouchees, setLignesTouchees] = React.useState<ReadonlySet<string>>(() => new Set())
+  const [tentative, setTentative] = React.useState(false)
   const [envoiEnCours, setEnvoiEnCours] = React.useState(false)
 
   React.useEffect(() => {
@@ -87,6 +89,7 @@ function AjoutLotsContenu() {
   const modifierLigne = (cle: string, remplacer: (l: LigneSaisie) => LigneSaisie) => {
     setLignes((courantes) => courantes.map((l) => (l.cle === cle ? remplacer(l) : l)))
     // Une ligne retouchée n'est plus celle que le serveur a refusée.
+    setLignesTouchees((courantes) => new Set(courantes).add(cle))
     setErreursServeur((courantes) => sansCle(courantes, cle))
     setErreurGenerale(null)
   }
@@ -101,6 +104,7 @@ function AjoutLotsContenu() {
 
   const creer = async () => {
     if (envoiEnCours) return
+    setTentative(true)
     setErreurGenerale(null)
     setErreursServeur({})
     const erreurDate = erreurEntete(entete)
@@ -162,6 +166,8 @@ function AjoutLotsContenu() {
               varietes={varietes}
               dateEntree={entete.date}
               erreursServeur={erreursServeur}
+              lignesTouchees={lignesTouchees}
+              tentative={tentative}
               onChange={(cle, patch) => modifierLigne(cle, (l) => ({ ...l, ...patch }))}
               onEspece={(cle, texte) => modifierLigne(cle, (l) => changerEspece(l, texte, varietes))}
               onVariete={(cle, varieteId) => modifierLigne(cle, (l) => changerVariete(l, varieteId, varietes))}

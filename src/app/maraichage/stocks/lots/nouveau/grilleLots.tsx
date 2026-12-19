@@ -35,6 +35,10 @@ interface PropsGrilleLots {
   dateEntree: string
   /** Erreurs du serveur, par clé de ligne. */
   erreursServeur: Readonly<Record<string, string>>
+  /** Clés des lignes où l'utilisateur a saisi quelque chose. */
+  lignesTouchees: ReadonlySet<string>
+  /** Une création a été tentée : les erreurs de toutes les lignes s'affichent. */
+  tentative: boolean
   onChange: (cle: string, patch: Partial<LigneSaisie>) => void
   onEspece: (cle: string, texte: string) => void
   onVariete: (cle: string, varieteId: string) => void
@@ -47,6 +51,8 @@ export function GrilleLots({
   varietes,
   dateEntree,
   erreursServeur,
+  lignesTouchees,
+  tentative,
   onChange,
   onEspece,
   onVariete,
@@ -76,6 +82,7 @@ export function GrilleLots({
             dateEntree={dateEntree}
             validation={validerLigne(ligne, varietes)}
             erreurServeur={erreursServeur[ligne.cle]}
+            erreurVisible={tentative || lignesTouchees.has(ligne.cle)}
             onChange={(patch) => onChange(ligne.cle, patch)}
             onEspece={(texte) => onEspece(ligne.cle, texte)}
             onVariete={(varieteId) => onVariete(ligne.cle, varieteId)}
