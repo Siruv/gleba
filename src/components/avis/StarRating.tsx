@@ -21,6 +21,8 @@ interface StarRatingProps {
 }
 
 const STARS = [1, 2, 3, 4, 5]
+// Contour des étoiles vides : contraste d'au moins 3 pour 1 en clair comme en sombre.
+const ETOILE_VIDE = "fill-transparent text-slate-500 dark:text-slate-400"
 
 export function StarRating({ value, onChange, size = 18, className, label }: StarRatingProps) {
   const [hover, setHover] = React.useState<number | null>(null)
@@ -35,7 +37,7 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
           <button
             key={n}
             type="button"
-            className="p-0.5 transition-transform hover:scale-110"
+            className="inline-flex h-7 w-7 items-center justify-center transition-transform hover:scale-110"
             onMouseEnter={() => setHover(n)}
             onMouseLeave={() => setHover(null)}
             onClick={() => onChange!(value === n ? null : n)}
@@ -46,11 +48,12 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
               style={{ width: size, height: size }}
               className={cn(
                 "transition-colors",
-                n <= shown ? "fill-amber-400 text-amber-400" : "fill-transparent text-slate-300"
+                n <= shown ? "fill-amber-400 text-amber-400" : ETOILE_VIDE
               )}
             />
           </button>
         ))}
+        <span className="ml-1.5 text-xs text-muted-foreground">{v > 0 ? `${v} sur 5` : "Pas de note"}</span>
       </div>
     )
   }
@@ -60,7 +63,7 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
     <div className={cn("relative inline-flex shrink-0", className)} title={label} aria-label={label}>
       <div className="flex">
         {STARS.map((n) => (
-          <Star key={n} style={{ width: size, height: size }} className="fill-transparent text-slate-300" />
+          <Star key={n} style={{ width: size, height: size }} className={ETOILE_VIDE} />
         ))}
       </div>
       <div className="absolute inset-0 flex overflow-hidden" style={{ width: `${pct}%` }}>
