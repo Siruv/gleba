@@ -9,6 +9,8 @@ import type { AvisRefType } from './types'
 export interface CritereDef {
   key: string
   label: string
+  /** Aide courte affichée sous le libellé dans le formulaire (facultative). */
+  aide?: string
 }
 
 export interface AvisConfig {
@@ -29,6 +31,7 @@ export const AVIS_CONFIG: Record<AvisRefType, AvisConfig> = {
       { key: 'resistance', label: 'Résistance' },
       { key: 'gout', label: 'Goût' },
       { key: 'facilite', label: 'Facilité' },
+      { key: 'eau', label: 'Sobriété en eau', aide: '5 étoiles : se contente de peu d’arrosage' },
     ],
   },
   PORTE_GREFFE: {
