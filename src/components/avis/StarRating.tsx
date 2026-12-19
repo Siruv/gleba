@@ -9,7 +9,8 @@
  */
 
 import * as React from "react"
-import { Star } from "lucide-react"
+// Import direct de Phosphor (et non l'alias lucide-react) : le contour vide dépend du weight.
+import { Star } from "@phosphor-icons/react/ssr"
 import { cn } from "@/lib/utils"
 
 interface StarRatingProps {
@@ -22,7 +23,9 @@ interface StarRatingProps {
 
 const STARS = [1, 2, 3, 4, 5]
 // Contour des étoiles vides : contraste d'au moins 3 pour 1 en clair comme en sombre.
-const ETOILE_VIDE = "fill-transparent text-slate-500 dark:text-slate-400"
+// Le contour vient du weight "regular" de Phosphor, jamais d'une classe fill-*.
+const ETOILE_VIDE = "text-slate-500 dark:text-slate-400"
+const ETOILE_PLEINE = "text-amber-400"
 
 export function StarRating({ value, onChange, size = 18, className, label }: StarRatingProps) {
   const [hover, setHover] = React.useState<number | null>(null)
@@ -46,10 +49,8 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
           >
             <Star
               style={{ width: size, height: size }}
-              className={cn(
-                "transition-colors",
-                n <= shown ? "fill-amber-400 text-amber-400" : ETOILE_VIDE
-              )}
+              weight={n <= shown ? "fill" : "regular"}
+              className={cn("transition-colors", n <= shown ? ETOILE_PLEINE : ETOILE_VIDE)}
             />
           </button>
         ))}
@@ -63,7 +64,7 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
     <div className={cn("relative inline-flex shrink-0", className)} title={label} aria-label={label}>
       <div className="flex">
         {STARS.map((n) => (
-          <Star key={n} style={{ width: size, height: size }} className={ETOILE_VIDE} />
+          <Star key={n} weight="regular" style={{ width: size, height: size }} className={ETOILE_VIDE} />
         ))}
       </div>
       <div className="absolute inset-0 flex overflow-hidden" style={{ width: `${pct}%` }}>
@@ -71,7 +72,8 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
           <Star
             key={n}
             style={{ width: size, height: size, minWidth: size }}
-            className="fill-amber-400 text-amber-400"
+            weight="fill"
+            className={ETOILE_PLEINE}
           />
         ))}
       </div>
