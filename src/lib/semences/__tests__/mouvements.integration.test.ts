@@ -252,6 +252,26 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await annulerMouvement(A, entreeDetachee.id)).toMatchObject({ ok: false, status: 409 })
   })
 
+  it('lot de reprise sans numéro supprimé avec ses mouvements : lot_numero « Reprise » sur chacun ; un lot d\'achat sans numéro reste sans repère', async () => {
+    const [reprise, achat] = await lotsDe(A, variete, [100, 60])
+    await prisma.lotSemences.update({ where: { id: reprise.id }, data: { origine: 'reprise', numeroLot: null } })
+    await prisma.lotSemences.update({ where: { id: achat.id }, data: { origine: 'achat', numeroLot: null } })
+    await enregistrerSortie(A, { lotId: reprise.id, type: 'perte', cause: 'ravageur', quantite: 100 })
+    await enregistrerSortie(A, { lotId: achat.id, type: 'perte', cause: 'ravageur', quantite: 60 })
+    expect((await supprimerLot(A, reprise.id)).ok).toBe(true)
+    expect((await supprimerLot(A, achat.id)).ok).toBe(true)
+    const detaches = await prisma.mouvementSemences.findMany({ where: { userId: A, lotId: null, varieteId: variete } })
+    // Tri explicite : par variation décroissante, puis par reste (entrée +100, entrée +60, pertes -60 et -100).
+    const tries = [...detaches].sort((a, b) => b.variation - a.variation)
+    expect(tries.map((m) => [m.type, m.variation, m.lotNumero])).toEqual([
+      ['entree', 100, 'Reprise'],
+      ['entree', 60, null],
+      ['perte', -60, null],
+      ['perte', -100, 'Reprise'],
+    ])
+    expect((await listerMouvements(A, { varieteId: variete })).filter((m) => m.lotNumero === 'Reprise' && m.lot === null)).toHaveLength(2)
+  })
+
   it('un lot sans mouvement hors entrée se supprime, même avec des graines, et sa ligne d\'entrée part avec lui', async () => {
     const [lot] = await lotsDe(A, variete, [100])
     expect((await supprimerLot(A, lot.id)).ok).toBe(true)

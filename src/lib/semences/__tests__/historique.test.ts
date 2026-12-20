@@ -213,6 +213,9 @@ describe('mouvement détaché (lot supprimé)', () => {
     expect(libelleLotMouvement(detache({ lotNumero: null }))).toBe('Lot supprimé')
     expect(libelleLotMouvement(detache({ lotNumero: '  ' }))).toBe('Lot supprimé')
   })
+  it('lot de reprise supprimé : « Lot supprimé : Reprise », sans dièse', () => {
+    expect(libelleLotMouvement(detache({ lotNumero: 'Reprise' }))).toBe('Lot supprimé : Reprise')
+  })
   it('entrée initiale détachée : « Entrée initiale » et « Lot supprimé #n° », jamais annulable', () => {
     const entree = detache({ id: 'e1', type: 'entree', variation: 30, resteApres: 30 })
     expect(libelleType(entree.type)).toBe('Entrée initiale')
