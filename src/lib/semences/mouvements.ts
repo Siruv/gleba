@@ -151,7 +151,7 @@ const estCollisionDeCle = (e: unknown) => (e as { code?: string } | null)?.code 
 /**
  * Exécute une écriture de mouvement en transaction avec l'idempotence : une clé
  * déjà connue rend le mouvement d'origine sans rien écrire, y compris quand deux
- * requêtes portant la même clé se croisent (collision d'unicité, rejouée en lecture).
+ * requêtes portant la même clé se croisent (perdante rejouée en lecture).
  */
 async function ecrire(
   userId: string,
@@ -168,11 +168,14 @@ async function ecrire(
       return { ok: true, ...(await operation(tx)) }
     })
   } catch (e) {
-    if (e instanceof ErreurJournal) return echec(e)
-    if (cleTexte && estCollisionDeCle(e)) {
+    // Deux requêtes de même clé qui se croisent : la perdante échoue sur le lot
+    // (409, reste déjà changé) ou sur l'unicité de la clé ; la clé est alors
+    // committée par l'autre, dont le mouvement est la réponse.
+    if (cleTexte && (e instanceof ErreurJournal ? e.status === 409 : estCollisionDeCle(e))) {
       const rejeu = await mouvementDeLaCle(prisma, userId, cleTexte)
       if (rejeu) return { ok: true, ...rejeu }
     }
+    if (e instanceof ErreurJournal) return echec(e)
     throw e
   }
 }
