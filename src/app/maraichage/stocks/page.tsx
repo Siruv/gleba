@@ -61,6 +61,7 @@ import {
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
 import { BoutonsAjoutSemences } from "./boutonsAjoutSemences"
+import { EquivalentGrammes } from "./equivalentGrammes"
 import { ChoixSegmente } from "./lots/nouveau/choixSegmente"
 import { VueLots } from "./lots/vueLots"
 
@@ -789,6 +790,7 @@ function StocksPageContent() {
                             // Avec lots, le nombre de graines est la somme des lots : lecture seule.
                             <div className="min-w-[60px] px-2 py-1">
                               <p>{v.stockNbGraines ?? 0} graines</p>
+                              <EquivalentGrammes graines={v.stockNbGraines} nbGrainesG={v.nbGrainesG} />
                               <MentionTotalLots varieteId={v.id} nomVariete={v.varieteNom ?? v.id} nbLots={v.nbLots ?? 0} onHistoriqueChange={() => void fetchData(true)} />
                             </div>
                           ) : (
@@ -800,6 +802,7 @@ function StocksPageContent() {
                                 isInteger
                                 unit="graines"
                               />
+                              <EquivalentGrammes graines={v.stockNbGraines} nbGrainesG={v.nbGrainesG} />
                               {/* L'aide ne s'affiche que là où un nombre est déjà saisi : sur des centaines
                                   de variétés vides, elle serait répétée à chaque ligne. */}
                               {(v.stockNbGraines ?? 0) > 0 && (
