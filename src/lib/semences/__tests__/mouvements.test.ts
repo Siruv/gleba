@@ -5,7 +5,7 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-type Lot = { id: string; userId: string; varieteId: string; numeroLot: string | null; quantiteInitiale: number; quantiteRestante: number }
+type Lot = { id: string; userId: string; varieteId: string; numeroLot: string | null; origine?: string; quantiteInitiale: number; quantiteRestante: number }
 type Mouvement = {
   id: string
   userId: string
@@ -432,6 +432,24 @@ describe('lot avec mouvements', () => {
     ])
     expect(totalAffiche('tomate-a')).toBe(50)
     expect(base.etat.lots.find((l) => l.id === 'lot-2')?.quantiteRestante).toBe(50)
+  })
+
+  it('lot de reprise sans numéro vidé avec historique : ses mouvements détachés portent « Reprise » ; un lot sans numéro d\'une autre origine reste sans repère', async () => {
+    base.etat.lots.push(
+      { id: 'lot-rep', userId: 'u1', varieteId: 'tomate-a', numeroLot: null, origine: 'reprise', quantiteInitiale: 40, quantiteRestante: 40 },
+      { id: 'lot-achat', userId: 'u1', varieteId: 'tomate-a', numeroLot: null, origine: 'achat', quantiteInitiale: 40, quantiteRestante: 40 },
+    )
+    base.etat.mouvements.push(entree('lot-rep', 40), entree('lot-achat', 40))
+    await enregistrerSortie('u1', sortie({ lotId: 'lot-rep', quantite: 40 }))
+    await enregistrerSortie('u1', sortie({ lotId: 'lot-achat', quantite: 40 }))
+    expect((await supprimerLot('u1', 'lot-rep')).ok).toBe(true)
+    expect((await supprimerLot('u1', 'lot-achat')).ok).toBe(true)
+    expect(base.etat.mouvements.every((m) => m.lotId === null)).toBe(true)
+    // Ordre fixé par l'identifiant du lot d'origine (porté par la clé de l'entrée ou le motif), pas par created_at.
+    const reperes = (cle: string) => base.etat.mouvements.filter((m) => m.cle === cle).map((m) => m.lotNumero ?? null)
+    expect(reperes('entree:lot-rep')).toEqual(['Reprise'])
+    expect(reperes('entree:lot-achat')).toEqual([null])
+    expect(base.etat.mouvements.filter((m) => m.type === 'perte').map((m) => m.lotNumero ?? null)).toEqual(['Reprise', null])
   })
 
   it('le numéro recopié suit le numéro courant du lot au moment de la suppression', async () => {

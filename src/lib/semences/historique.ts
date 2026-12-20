@@ -142,8 +142,12 @@ export function lienMouvements(cible: { lotId: string } | { varieteId: string })
   return `/api/semences/mouvements?${filtre}&limite=500`
 }
 
-/** « Lot : #MR-22 », « Lot sans numéro », ou « Lot supprimé #MR-22 » / « Lot supprimé » quand le lot n'existe plus. */
+/** Repère porté par les mouvements détachés d'un lot de reprise (qui n'a pas de numéro), écrit à la suppression du lot. */
+export const REPERE_LOT_REPRISE = 'Reprise'
+
+/** « Lot : #MR-22 », « Lot sans numéro », ou « Lot supprimé #MR-22 » / « Lot supprimé : Reprise » / « Lot supprimé » quand le lot n'existe plus. */
 export function libelleLotMouvement(m: Pick<MouvementHistorique, 'lot'> & Partial<Pick<MouvementHistorique, 'lotNumero'>>): string {
+  if (!m.lot && m.lotNumero?.trim() === REPERE_LOT_REPRISE) return `Lot supprimé : ${REPERE_LOT_REPRISE}`
   if (!m.lot) return m.lotNumero?.trim() ? `Lot supprimé ${libelleNumeroLot(m.lotNumero)}` : 'Lot supprimé'
   return m.lot.numeroLot?.trim() ? `Lot : ${libelleNumeroLot(m.lot.numeroLot)}` : 'Lot sans numéro'
 }

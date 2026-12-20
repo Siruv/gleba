@@ -20,6 +20,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { visibiliteReferentiel } from '@/lib/referentiel-communaute'
 import { ecrireStockVariete } from '@/lib/stocks/stock-variete'
+import { REPERE_LOT_REPRISE } from './historique'
 import { messageLotAvecHistoriqueEtReste } from './liste-lots'
 import { cleEntree, HORS_ENTREE, TYPE_ENTREE } from './type-entree'
 import {
@@ -394,7 +395,9 @@ export async function supprimerLot(userId: string, id: string) {
       }
       if (nbMouvements > 0) {
         // Entrée initiale comprise : elle garde l'origine des graines qui explique le reste affiché.
-        await tx.mouvementSemences.updateMany({ where: { lotId: id }, data: { lotNumero: existant.numeroLot } })
+        // Un lot de reprise n'a pas de numéro : le repère « Reprise » le remplace, pour que l'historique le nomme.
+        const repere = existant.numeroLot?.trim() ? existant.numeroLot : existant.origine === 'reprise' ? REPERE_LOT_REPRISE : existant.numeroLot
+        await tx.mouvementSemences.updateMany({ where: { lotId: id }, data: { lotNumero: repere } })
       } else {
         // « Lot créé par erreur » : jamais de vrai mouvement, l'entrée part avec le lot.
         await tx.mouvementSemences.deleteMany({ where: { lotId: id, type: TYPE_ENTREE } })
