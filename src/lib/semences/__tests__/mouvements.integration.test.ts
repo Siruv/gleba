@@ -213,8 +213,8 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     const r = await supprimerLot(A, vide.id)
     expect(r.ok).toBe(true)
     expect(await prisma.lotSemences.count({ where: { id: vide.id } })).toBe(0)
-    // Les deux mouvements restent, détachés, avec le numéro ; l'entrée initiale est partie avec le lot.
-    const restes = await prisma.mouvementSemences.findMany({ where: { id: { in: idsReels } }, orderBy: { variation: 'asc' } })
+    // Les deux mouvements restent, détachés, avec le numéro ; l'entrée initiale est partie avec le lot. Ordre fixé par la variation (perte -40, ajustement -60), sans dépendre de created_at.
+    const restes = await prisma.mouvementSemences.findMany({ where: { id: { in: idsReels } }, orderBy: { variation: 'desc' } })
     expect(restes.map((m) => [m.lotId, m.lotNumero, m.type, m.cause])).toEqual([
       [null, 'MR-22', 'perte', 'ravageur'],
       [null, 'MR-22', 'ajustement', 'recomptage'],
