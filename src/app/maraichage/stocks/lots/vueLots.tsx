@@ -59,6 +59,8 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
   const [lotAAjuster, setLotAAjuster] = React.useState<LotListe | null>(null)
   const [lotASortir, setLotASortir] = React.useState<LotListe | null>(null)
   const [lotASupprimer, setLotASupprimer] = React.useState<LotListe | null>(null)
+  // Refus du serveur (409 : le lot a des mouvements), montré DANS la confirmation, qui reste ouverte.
+  const [erreurSuppression, setErreurSuppression] = React.useState<string | null>(null)
 
   // `silencieux` : relecture après une modification, sans repasser en chargement.
   const charger = React.useCallback(async (silencieux = false) => {
@@ -95,12 +97,17 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
     onLotsChange()
   }
 
+  const demanderSuppression = (lot: LotListe) => {
+    setErreurSuppression(null)
+    setLotASupprimer(lot)
+  }
+
   const supprimer = async (): Promise<boolean> => {
     if (!lotASupprimer) return false
     const lot = lotASupprimer
     const resultat = await supprimerLotApi(lot.id)
     if (!resultat.ok) {
-      toast({ variant: "destructive", title: "Suppression impossible", description: resultat.error })
+      setErreurSuppression(resultat.error)
       return false
     }
     const nom = lot.variete.nom ?? lot.variete.id
@@ -133,7 +140,14 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
       {lotsAffiches.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">Aucun lot ne correspond à ces filtres.</p>
       ) : (
-        <TableauLots lots={lotsAffiches} nomEspece={nomEspece} onModifier={setLotAModifier} onAjuster={setLotAAjuster} onSortir={setLotASortir} onSupprimer={setLotASupprimer} />
+        <TableauLots
+          lots={lotsAffiches}
+          nomEspece={nomEspece}
+          onModifier={setLotAModifier}
+          onAjuster={setLotAAjuster}
+          onSortir={setLotASortir}
+          onSupprimer={demanderSuppression}
+        />
       )}
       <DialogueLot
         lot={lotAModifier}
@@ -171,7 +185,9 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
         open={lotASupprimer !== null}
         onOpenChange={(ouvert) => {
           if (!ouvert) setLotASupprimer(null)
+          setErreurSuppression(null)
         }}
+        warning={erreurSuppression ?? undefined}
         entityLabel={lotASupprimer ? `le lot ${libelleNumeroLot(lotASupprimer.numeroLot)} de ${lotASupprimer.variete.nom ?? lotASupprimer.variete.id}` : "ce lot"}
         message={MESSAGE_CONFIRMATION_SUPPRESSION}
         onConfirm={supprimer}

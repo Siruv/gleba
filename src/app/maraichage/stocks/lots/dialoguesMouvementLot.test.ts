@@ -5,8 +5,10 @@ import type { LotListe } from "@/lib/semences/liste-lots"
 import type { SaisieAjustement, SaisieSortie } from "@/lib/semences/mouvement-lot"
 import { ChampsAjusterLot } from "./champsAjusterLot"
 import { ChampsSortieLot } from "./champsSortieLot"
+import { TableauLots } from "./tableauLots"
 
 const rien = () => {}
+const aujourdhui = new Date(2026, 11, 20)
 
 function lot(patch: Partial<LotListe> = {}): LotListe {
   return {
@@ -134,5 +136,25 @@ describe("champs « Sortir des graines »", () => {
     expect(h).toContain(">Date</label>")
     expect(h).toContain("À qui, pourquoi ? (facultatif)")
     expect(h).toContain('value="20/12/2026"')
+  })
+})
+
+describe("menu « Actions du lot »", () => {
+  const rendre = (lots: LotListe[]) =>
+    renderToStaticMarkup(
+      createElement(TableauLots, {
+        lots,
+        nomEspece: (id: string) => id,
+        aujourdhui,
+        onModifier: rien,
+        onSupprimer: rien,
+        onAjuster: rien,
+        onSortir: rien,
+      }),
+    )
+  it("le déclencheur garde son nom et une cible de 44 px sur mobile", () => {
+    const h = rendre([lot()])
+    expect(h).toContain('aria-label="Actions du lot Marmande #MR-22"')
+    expect(h).toMatch(/h-11 w-11/)
   })
 })
