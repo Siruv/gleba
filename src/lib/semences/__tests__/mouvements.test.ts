@@ -52,9 +52,13 @@ const base = vi.hoisted(() => {
     mouvementSemences: {
       findUnique: async ({ where }: { where: { userId_cle: { userId: string; cle: string } } }) =>
         etat.mouvements.find((m) => m.userId === where.userId_cle.userId && m.cle === where.userId_cle.cle) ?? null,
-      findFirst: async ({ where }: { where: { id?: string; userId?: string; lotId?: string } }) => {
+      findFirst: async ({ where }: { where: { id?: string; userId?: string; lotId?: string; type?: { not: string } } }) => {
         const liste = etat.mouvements.filter(
-          (m) => (!where.id || m.id === where.id) && (!where.userId || m.userId === where.userId) && (!where.lotId || m.lotId === where.lotId),
+          (m) =>
+            (!where.id || m.id === where.id) &&
+            (!where.userId || m.userId === where.userId) &&
+            (!where.lotId || m.lotId === where.lotId) &&
+            (!where.type || m.type !== where.type.not),
         )
         return [...liste].sort((a, b) => b.seq - a.seq)[0] ?? null
       },
@@ -69,7 +73,8 @@ const base = vi.hoisted(() => {
         etat.ecritures++
         etat.mouvements = etat.mouvements.filter((m) => m.id !== where.id)
       },
-      count: async ({ where }: { where: { lotId: string } }) => etat.mouvements.filter((m) => m.lotId === where.lotId).length,
+      count: async ({ where }: { where: { lotId: string; type?: { not: string } } }) =>
+        etat.mouvements.filter((m) => m.lotId === where.lotId && (!where.type || m.type !== where.type.not)).length,
       deleteMany: async ({ where }: { where: { lotId: string } }) => {
         const avant = etat.mouvements.length
         etat.mouvements = etat.mouvements.filter((m) => m.lotId !== where.lotId)
@@ -107,6 +112,21 @@ const jour = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
 const totalAffiche = (varieteId: string) => base.etat.stock.get(varieteId)
 const sommeDesRestes = (varieteId: string) =>
   base.etat.lots.filter((l) => l.userId === 'u1' && l.varieteId === varieteId).reduce((s, l) => s + l.quantiteRestante, 0)
+const entree = (lotId: string, quantite: number): Mouvement => ({
+  id: `entree-${lotId}`,
+  userId: 'u1',
+  lotId,
+  varieteId: 'tomate-a',
+  date: jour('2026-03-31'),
+  type: 'entree',
+  variation: quantite,
+  resteApres: quantite,
+  motif: null,
+  notes: null,
+  cle: `entree:${lotId}`,
+  createdAt: new Date(2026, 11, 21, 8, 0, 0),
+  seq: 9999,
+})
 const sortie = (extra: object = {}) => ({ lotId: 'lot-1', type: 'perte' as const, quantite: 30, date: jour('2026-12-20'), ...extra })
 
 beforeEach(() => {
@@ -310,6 +330,27 @@ describe('annulerMouvement', () => {
     expect(base.etat.lots[0].quantiteRestante).toBe(50)
   })
 
+  it('l\'entrée initiale d\'un lot ne s\'annule pas : 409 et message qui renvoie à la suppression du lot', async () => {
+    base.etat.mouvements.push(entree('lot-1', 100))
+    const r = await annulerMouvement('u1', 'entree-lot-1')
+    expect(r).toEqual({
+      ok: false,
+      status: 409,
+      error: "L'entrée d'un lot ne s'annule pas : supprimez le lot si c'est une erreur.",
+    })
+    expect(base.etat.mouvements).toHaveLength(1)
+    expect(base.etat.lots[0].quantiteRestante).toBe(100)
+  })
+
+  it('le « dernier mouvement » ignore l\'entrée : une sortie reste annulable même si l\'entrée est plus récente par création', async () => {
+    const sortieFaite = await enregistrerSortie('u1', sortie({ quantite: 30 }))
+    base.etat.mouvements.push(entree('lot-1', 100))
+    if (!sortieFaite.ok) throw new Error('préparation')
+    const r = await annulerMouvement('u1', sortieFaite.mouvement.id)
+    expect(r.ok && r.lot.quantiteRestante).toBe(100)
+    expect(base.etat.mouvements.map((m) => m.type)).toEqual(['entree'])
+  })
+
   it('un mouvement d\'un autre lot ne gêne pas : le « dernier » se juge par lot', async () => {
     const sur1 = await enregistrerSortie('u1', sortie({ lotId: 'lot-1', quantite: 10 }))
     await enregistrerSortie('u1', sortie({ lotId: 'lot-2', quantite: 10 }))
@@ -358,6 +399,30 @@ describe('lot avec mouvements', () => {
     expect(r.ok).toBe(true)
     expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
     expect(totalAffiche('tomate-a')).toBe(50)
+  })
+
+  it('supprimerLot : un lot qui n\'a que son entrée se supprime, la ligne d\'entrée part avec lui', async () => {
+    base.etat.mouvements.push(entree('lot-1', 100), entree('lot-2', 50))
+    const r = await supprimerLot('u1', 'lot-1')
+    expect(r).toMatchObject({ ok: true, mouvementsEfface: 0 })
+    expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
+    expect(base.etat.mouvements.map((m) => m.lotId)).toEqual(['lot-2'])
+  })
+
+  it('supprimerLot : une entrée + un don reste un historique (409), et avecHistorique n\'en compte que les vrais mouvements', async () => {
+    base.etat.mouvements.push(entree('lot-1', 100))
+    await enregistrerSortie('u1', sortie({ type: 'don', quantite: 100 }))
+    expect(base.etat.lots[0].quantiteRestante).toBe(0)
+    expect(await supprimerLot('u1', 'lot-1')).toMatchObject({ ok: false, status: 409 })
+    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
+    expect(r).toMatchObject({ ok: true, mouvementsEfface: 1 })
+    expect(base.etat.mouvements).toHaveLength(0)
+  })
+
+  it('modifierLot : avec la seule entrée, la quantité reste refusée en 400 (pas 409)', async () => {
+    base.etat.mouvements.push(entree('lot-1', 100))
+    const r = await modifierLot('u1', 'lot-1', { quantiteRestante: 5 } as never)
+    expect(r).toMatchObject({ ok: false, status: 400 })
   })
 
   it('modifierLot refuse de changer une quantité quand le lot a des mouvements, mais accepte les autres champs', async () => {

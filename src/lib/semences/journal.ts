@@ -9,6 +9,9 @@
  * le reprend d'abord dans un lot d'origine `reprise`, comme la migration.
  * Le poids mesuré (`stockGraines`) n'est jamais touché par les lots.
  *
+ * Chaque lot reçoit à sa création un mouvement `entree` (`type-entree.ts`) qui
+ * n'est pas un historique : seuls les autres mouvements comptent.
+ *
  * La quantité d'un lot ne se modifie pas ici : elle se corrige par des
  * mouvements (`mouvements.ts`, brique B). Aucune écriture comptable : le lot garde fournisseur, date,
  * référence et prix total, rien de plus.
@@ -17,6 +20,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { visibiliteReferentiel } from '@/lib/referentiel-communaute'
 import { ecrireStockVariete } from '@/lib/stocks/stock-variete'
+import { cleEntree, HORS_ENTREE, TYPE_ENTREE } from './type-entree'
 import {
   calculerDateLimite,
   normaliserLigneLot,
@@ -258,6 +262,20 @@ export async function creerLots(userId: string, entete: EnteteLots, lignes: Lign
           }),
         )
       }
+      // Une ligne d'entrée par lot (reprises comprises), dans la même transaction ; la clé la rend idempotente.
+      await tx.mouvementSemences.createMany({
+        data: [...reprises, ...lots].map((lot) => ({
+          userId,
+          lotId: lot.id,
+          varieteId: lot.varieteId,
+          date: lot.dateEntree,
+          type: TYPE_ENTREE,
+          variation: lot.quantiteInitiale,
+          resteApres: lot.quantiteInitiale,
+          cle: cleEntree(lot.id),
+        })),
+        skipDuplicates: true,
+      })
       const stocks: SynchroStock[] = []
       for (const varieteId of ids) stocks.push(await synchroniserStockVariete(tx, userId, varieteId))
       return { ok: true, lots, reprises, stocks }
@@ -298,7 +316,7 @@ export async function listerLots(userId: string, filtres: FiltresLots) {
   const [trouves, epuisesMasques] = await Promise.all([
     prisma.lotSemences.findMany({
       where: epuises ? commun : { ...commun, quantiteRestante: { gt: 0 } },
-      include: { ...INCLUDE_LOT, _count: { select: { mouvements: true } } },
+      include: { ...INCLUDE_LOT, _count: { select: { mouvements: { where: HORS_ENTREE } } } },
       orderBy: [{ dateEntree: 'desc' }, { createdAt: 'desc' }],
       take: LIMITE_LISTE,
     }),
@@ -328,7 +346,7 @@ export async function modifierLot(userId: string, id: string, modif: Modificatio
         (modif.quantiteInitiale !== undefined && modif.quantiteInitiale !== existant.quantiteInitiale) ||
         (modif.quantiteRestante !== undefined && modif.quantiteRestante !== existant.quantiteRestante)
       if (changeQuantite) {
-        const nbMouvements = await tx.mouvementSemences.count({ where: { lotId: id } })
+        const nbMouvements = await tx.mouvementSemences.count({ where: { lotId: id, ...HORS_ENTREE } })
         throw new ErreurJournal(nbMouvements > 0 ? 409 : 400, nbMouvements > 0 ? MESSAGE_QUANTITE_LOT_AVEC_MOUVEMENTS : MESSAGE_QUANTITE_LOT_FIGEE)
       }
       const data: Prisma.LotSemencesUncheckedUpdateInput = {}
@@ -373,14 +391,16 @@ export async function supprimerLot(userId: string, id: string, options: { avecHi
     return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock; mouvementsEfface: number }>> => {
       const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
       if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
-      let mouvementsEfface = 0
-      if ((await tx.mouvementSemences.count({ where: { lotId: id } })) > 0) {
+      // L'entrée initiale n'est pas un historique : seuls les autres mouvements bloquent.
+      const mouvementsEfface = await tx.mouvementSemences.count({ where: { lotId: id, ...HORS_ENTREE } })
+      if (mouvementsEfface > 0) {
         if (existant.quantiteRestante > 0) {
           throw new ErreurJournal(409, messageLotAvecHistoriqueEtReste(existant.quantiteRestante))
         }
         if (!options.avecHistorique) throw new ErreurJournal(409, MESSAGE_LOT_EPUISE_AVEC_HISTORIQUE)
-        mouvementsEfface = (await tx.mouvementSemences.deleteMany({ where: { lotId: id } })).count
       }
+      // Tout ce qui référence le lot part avec lui (clé Restrict) : l'entrée, et l'historique s'il est autorisé.
+      await tx.mouvementSemences.deleteMany({ where: { lotId: id } })
       await tx.lotSemences.delete({ where: { id } })
       const stock = await synchroniserStockVariete(tx, userId, existant.varieteId)
       return { ok: true, stock, mouvementsEfface }

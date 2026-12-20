@@ -156,6 +156,15 @@ describe('corps du POST', () => {
   })
 })
 
+describe('création d\'un mouvement par l\'API', () => {
+  it('le type « entree » est refusé : seule la création d\'un lot l\'écrit', () => {
+    const r = creerMouvementSchema.safeParse({ type: 'entree', lotId: 'l1', quantite: 10, cle: 'c' })
+    expect(r.success).toBe(false)
+    const r2 = creerMouvementSchema.safeParse({ type: 'entree', lotId: 'l1', nouvelleQuantite: 10 })
+    expect(r2.success).toBe(false)
+  })
+})
+
 describe('messages de succès', () => {
   it('ajustement', () => {
     expect(messageAjustement('Marmande', 88, 1288)).toBe(`Stock ajusté : 88 graines dans ce lot. Total de Marmande : 1${fin}288 graines.`)

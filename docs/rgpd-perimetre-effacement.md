@@ -190,7 +190,7 @@ Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la r
 |---|---|---|---|---|---|---|---|
 | `UserStockVariete` | Effacer | proprietaire | Stock de semences et plants. | — | — | — | — |
 | `LotSemences` | Effacer | proprietaire | Lots de semences entrés en stock (journal de semences). | — | — | — | — |
-| `MouvementSemences` | Effacer | proprietaire | Mouvements de stock de semences : pertes, dons, ventes, échanges et recomptages (journal de semences). | — | — | — | — |
+| `MouvementSemences` | Effacer | proprietaire | Mouvements de stock de semences : entrées initiales, pertes, dons, ventes, échanges et recomptages (journal de semences). | — | — | — | — |
 | `UserStockFertilisant` | Effacer | proprietaire | Stock de fertilisants. | — | — | — | — |
 | `UserStockAliment` | Effacer | proprietaire | Stock d’aliments. | — | — | — | — |
 | `UserStockEspece` | Effacer | proprietaire | Stock de récoltes par espèce. | — | — | — | — |

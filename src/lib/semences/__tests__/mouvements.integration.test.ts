@@ -4,7 +4,7 @@
  *
  *   TEST_DATABASE_URL=… DATABASE_URL="$TEST_DATABASE_URL" node scripts/tests-integration.mjs
  *
- * (base `gleba_tests`, migrations appliquées, dont `20261220090000_mouvements_semences`).
+ * (base `gleba_tests`, migrations appliquées, dont `20261220090000_mouvements_semences` et `20261221090000_entrees_initiales_lots`).
  */
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -74,6 +74,9 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     if (!r.ok) throw new Error(r.error)
     return r.lots
   }
+  // Vrais mouvements : l'entrée initiale de chaque lot n'est pas un historique.
+  const reels = (where: { userId?: string; lotId?: string }) =>
+    prisma.mouvementSemences.count({ where: { ...where, type: { not: 'entree' } } })
   const total = async (userId: string, varieteId: string) =>
     (await prisma.userStockVariete.findUnique({ where: { userId_varieteId: { userId, varieteId } } }))?.stockNbGraines
   const sommeRestes = async (userId: string, varieteId: string) =>
@@ -120,7 +123,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     const [lot] = await lotsDe(A, variete, [100])
     const r = await enregistrerSortie(A, { lotId: lot.id, type: 'don', quantite: 101 })
     expect(r).toEqual({ ok: false, status: 409, error: 'Il ne reste que 100 graines dans ce lot.' })
-    expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(0)
+    expect(await reels({ userId: A })).toBe(0)
     expect((await prisma.lotSemences.findUnique({ where: { id: lot.id } }))?.quantiteRestante).toBe(100)
   })
 
@@ -131,7 +134,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await total(A, variete)).toBe(82)
     const nul = await ajusterLot(A, { lotId: lot.id, nouvelleQuantite: 82 })
     expect(nul).toMatchObject({ ok: false, status: 400 })
-    expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(1)
+    expect(await reels({ userId: A })).toBe(1)
   })
 
   it('la même clé rejouée ne décompte qu\'une fois, aussi quand deux requêtes se croisent', async () => {
@@ -141,7 +144,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(x.ok && y.ok).toBe(true)
     if (!x.ok || !y.ok) return
     expect(x.mouvement.id).toBe(y.mouvement.id)
-    expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(1)
+    expect(await reels({ userId: A })).toBe(1)
     expect((await prisma.lotSemences.findUnique({ where: { id: lot.id } }))?.quantiteRestante).toBe(90)
     expect(await total(A, variete)).toBe(90)
     // Un autre utilisateur peut réutiliser la même clé sur son propre lot.
@@ -175,7 +178,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await total(A, variete)).toBe(70)
     expect((await annulerMouvement(A, premier.mouvement.id)).ok).toBe(true)
     expect(await total(A, variete)).toBe(100)
-    expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(0)
+    expect(await reels({ userId: A })).toBe(0)
   })
 
   it('lot avec mouvements : suppression refusée, quantité non modifiable, métadonnées modifiables', async () => {
@@ -204,7 +207,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await total(A, variete)).toBe(45)
 
     expect(await supprimerLot(A, vide.id)).toMatchObject({ ok: false, status: 409 })
-    expect(await prisma.mouvementSemences.count({ where: { lotId: vide.id } })).toBe(2)
+    expect(await reels({ lotId: vide.id })).toBe(2)
 
     const r = await supprimerLot(A, vide.id, { avecHistorique: true })
     expect(r).toMatchObject({ ok: true, mouvementsEfface: 2 })
@@ -214,7 +217,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await sommeRestes(A, variete)).toBe(45)
     // L'autre lot garde son reste et son mouvement ; un autre compte n'est pas touché.
     expect((await prisma.lotSemences.findUnique({ where: { id: autre.id } }))?.quantiteRestante).toBe(45)
-    expect(await prisma.mouvementSemences.count({ where: { lotId: autre.id } })).toBe(1)
+    expect(await reels({ lotId: autre.id })).toBe(1)
     expect((await prisma.lotSemences.findUnique({ where: { id: lotB.id } }))?.quantiteRestante).toBe(999)
     expect(await total(B, variete)).toBe(999)
   })
@@ -223,7 +226,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     const [lot] = await lotsDe(A, variete, [100])
     await enregistrerSortie(A, { lotId: lot.id, type: 'perte', quantite: 10 })
     expect(await supprimerLot(A, lot.id, { avecHistorique: true })).toMatchObject({ ok: false, status: 409 })
-    expect(await prisma.mouvementSemences.count({ where: { lotId: lot.id } })).toBe(1)
+    expect(await reels({ lotId: lot.id })).toBe(1)
     expect(await prisma.lotSemences.count({ where: { id: lot.id } })).toBe(1)
   })
 
@@ -265,14 +268,92 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     await enregistrerSortie(A, { lotId: l2.id, type: 'perte', quantite: 4, date: jour('2026-12-15') })
     await lotsDe(B, variete, [10]).then((l) => enregistrerSortie(B, { lotId: l[0].id, type: 'perte', quantite: 5 }))
 
-    const tous = await listerMouvements(A, {})
+    const sansEntree = <T extends { type: string }>(l: T[]) => l.filter((m) => m.type !== 'entree')
+    const tous = sansEntree(await listerMouvements(A, {}))
     expect(tous.map((m) => m.variation)).toEqual([-3, -2, -4, -1])
     expect(tous[0].lot.variete.nom).toBe(variete)
     expect(tous[0].lot).toHaveProperty('numeroLot')
-    expect((await listerMouvements(A, { varieteId: autreVariete })).map((m) => m.variation)).toEqual([-4])
+    expect(sansEntree(await listerMouvements(A, { varieteId: autreVariete })).map((m) => m.variation)).toEqual([-4])
     expect((await listerMouvements(A, { lotId: l1.id, type: 'don' })).map((m) => m.variation)).toEqual([-2])
-    expect((await listerMouvements(A, { du: jour('2026-12-11'), au: jour('2026-12-15') })).map((m) => m.variation)).toEqual([-4])
+    expect(sansEntree(await listerMouvements(A, { du: jour('2026-12-11'), au: jour('2026-12-15') })).map((m) => m.variation)).toEqual([-4])
     expect(await listerMouvements(A, { limite: 2 })).toHaveLength(2)
+  })
+
+  it('la création d\'un lot écrit sa ligne « Entrée initiale » (aussi pour le lot « reprise »), clé entree:<id>', async () => {
+    await prisma.userStockVariete.create({ data: { userId: A, varieteId: variete, stockNbGraines: 45, dateStock: jour('2026-02-10') } })
+    const r = await creerLots(A, entete, [ligne(variete, 35)])
+    if (!r.ok) throw new Error(r.error)
+    const lots = [...r.reprises, ...r.lots]
+    expect(lots).toHaveLength(2)
+    const entrees = await prisma.mouvementSemences.findMany({ where: { userId: A, type: 'entree' }, orderBy: { variation: 'desc' } })
+    expect(entrees.map((e) => [e.lotId, e.variation, e.resteApres, e.cle, e.date])).toEqual([
+      [r.reprises[0].id, 45, 45, `entree:${r.reprises[0].id}`, jour('2026-02-10')],
+      [r.lots[0].id, 35, 35, `entree:${r.lots[0].id}`, jour('2026-03-31')],
+    ])
+    expect(await total(A, variete)).toBe(80)
+  })
+
+  it('un lot qui n\'a que son entrée se supprime, et la ligne d\'entrée part avec lui', async () => {
+    const [lot, autre] = await lotsDe(A, variete, [100, 50])
+    expect((await supprimerLot(A, lot.id)).ok).toBe(true)
+    expect(await prisma.mouvementSemences.count({ where: { lotId: lot.id } })).toBe(0)
+    expect(await prisma.mouvementSemences.count({ where: { lotId: autre.id, type: 'entree' } })).toBe(1)
+    expect(await total(A, variete)).toBe(50)
+  })
+
+  it('un lot avec un don reste refusé à la suppression ; sa quantité reste non modifiable à la main (400 sans autre mouvement, 409 avec)', async () => {
+    const [sans, avec] = await lotsDe(A, variete, [100, 100])
+    expect(await modifierLot(A, sans.id, { quantiteRestante: 5 })).toMatchObject({ ok: false, status: 400 })
+    await enregistrerSortie(A, { lotId: avec.id, type: 'don', quantite: 10 })
+    expect(await supprimerLot(A, avec.id)).toMatchObject({ ok: false, status: 409 })
+    expect(await modifierLot(A, avec.id, { quantiteRestante: 5 })).toMatchObject({ ok: false, status: 409 })
+    expect(await prisma.mouvementSemences.count({ where: { lotId: avec.id } })).toBe(2)
+  })
+
+  it('l\'entrée initiale ne s\'annule pas ; supprimer avec historique efface entrée et mouvements', async () => {
+    const [lot] = await lotsDe(A, variete, [100])
+    const entree = await prisma.mouvementSemences.findFirstOrThrow({ where: { lotId: lot.id, type: 'entree' } })
+    expect(await annulerMouvement(A, entree.id)).toEqual({
+      ok: false,
+      status: 409,
+      error: "L'entrée d'un lot ne s'annule pas : supprimez le lot si c'est une erreur.",
+    })
+    await ajusterLot(A, { lotId: lot.id, nouvelleQuantite: 0 })
+    const r = await supprimerLot(A, lot.id, { avecHistorique: true })
+    expect(r).toMatchObject({ ok: true, mouvementsEfface: 1 })
+    expect(await prisma.mouvementSemences.count({ where: { lotId: lot.id } })).toBe(0)
+  })
+
+  it('le dernier mouvement annulable ignore l\'entrée : on annule la sortie, l\'entrée reste', async () => {
+    const [lot] = await lotsDe(A, variete, [100])
+    const sortie = await enregistrerSortie(A, { lotId: lot.id, type: 'perte', quantite: 10 })
+    if (!sortie.ok) throw new Error('préparation')
+    expect((await annulerMouvement(A, sortie.mouvement.id)).ok).toBe(true)
+    expect(await prisma.mouvementSemences.count({ where: { lotId: lot.id, type: 'entree' } })).toBe(1)
+  })
+
+  it('la migration des entrées initiales est idempotente : des lots existants, rejouée deux fois, une seule ligne par lot', async () => {
+    const sql = readFileSync(path.join(process.cwd(), 'prisma/migrations/20261221090000_entrees_initiales_lots/migration.sql'), 'utf8')
+    const [l1, l2] = await lotsDe(A, variete, [100, 50])
+    await enregistrerSortie(A, { lotId: l1.id, type: 'perte', quantite: 10 })
+    // Lots d'avant la brique : leurs entrées n'existent pas encore.
+    await prisma.mouvementSemences.deleteMany({ where: { lotId: l2.id } })
+    await prisma.mouvementSemences.deleteMany({ where: { lotId: l1.id, type: 'entree' } })
+    const instructions = decouperInstructions(sql)
+    expect(instructions.length).toBeGreaterThanOrEqual(1)
+    for (let passage = 0; passage < 2; passage++) {
+      for (const instruction of instructions) await prisma.$executeRawUnsafe(instruction)
+      const entrees = await prisma.mouvementSemences.findMany({ where: { userId: A, type: 'entree' }, orderBy: { variation: 'desc' } })
+      expect(entrees.map((e) => [e.lotId, e.variation, e.resteApres, e.cle, e.date])).toEqual([
+        [l1.id, 100, 100, `entree:${l1.id}`, jour('2026-03-31')],
+        [l2.id, 50, 50, `entree:${l2.id}`, jour('2026-03-31')],
+      ])
+    }
+    const lot1 = await prisma.lotSemences.findUniqueOrThrow({ where: { id: l1.id } })
+    const entree1 = await prisma.mouvementSemences.findFirstOrThrow({ where: { lotId: l1.id, type: 'entree' } })
+    expect(entree1.createdAt).toEqual(lot1.createdAt)
+    expect(lot1.quantiteRestante).toBe(90)
+    expect(await reels({ userId: A })).toBe(1)
   })
 
   it('suppression du compte : lots et mouvements partent avec lui', async () => {
@@ -294,6 +375,6 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     for (const instruction of instructions) {
       await prisma.$executeRawUnsafe(instruction)
     }
-    expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(1)
+    expect(await reels({ userId: A })).toBe(1)
   })
 })
