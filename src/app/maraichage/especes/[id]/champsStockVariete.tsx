@@ -27,6 +27,21 @@ export interface ValeursStockVariete {
   stockPlants: string
 }
 
+/**
+ * Le formulaire du dialogue est une copie de la variété prise à son ouverture :
+ * relire la liste (après l'annulation d'un mouvement, par exemple) ne le met pas
+ * à jour. Cette fonction reporte le nombre de graines RELU, et lui seul : les
+ * autres champs, saisies en cours comprises, ne bougent pas. Variété introuvable :
+ * le formulaire est rendu tel quel.
+ */
+export function avecStockNbGrainesRelu<T extends Pick<ValeursStockVariete, "stockNbGraines">>(
+  valeurs: T,
+  relue: { userStockNbGraines: number | null } | undefined,
+): T {
+  if (!relue) return valeurs
+  return { ...valeurs, stockNbGraines: relue.userStockNbGraines?.toString() ?? "" }
+}
+
 interface PropsChampsStockVariete {
   valeurs: ValeursStockVariete
   onChange: (champ: keyof ValeursStockVariete, valeur: string) => void

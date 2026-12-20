@@ -7,7 +7,7 @@
 import * as React from "react"
 import { lireNombreSaisi } from "@/lib/saisie/nombre"
 import { ChampDecimal, ChampNombre } from "@/components/ui/champ-decimal"
-import { ChampsStockVariete } from "./champsStockVariete"
+import { avecStockNbGrainesRelu, ChampsStockVariete } from "./champsStockVariete"
 import { useExploitation } from "@/hooks/use-exploitation"
 import Link from "next/link"
 import { useRouter, useParams } from "next/navigation"
@@ -217,6 +217,7 @@ export default function EditEspecePage() {
   const [fournisseurs, setFournisseurs] = React.useState<{ id: string }[]>([])
   const [showVarieteDialog, setShowVarieteDialog] = React.useState(false)
   const [editingVariete, setEditingVariete] = React.useState<Variete | null>(null)
+  const editingVarieteId = editingVariete?.id
   // `isSubmitting` est déjà pris par le formulaire principal de l'espèce.
   const [isSavingVariete, setIsSavingVariete] = React.useState(false)
   const [varieteForm, setVarieteForm] = React.useState(EMPTY_VARIETE_FORM)
@@ -242,11 +243,25 @@ export default function EditEspecePage() {
   const especeDuVerger = estTypeVerger(especeType)
 
   // Charge les variétés via /api/varietes (superset enrichi des stats d'avis via avis=1).
-  const reloadVarietes = React.useCallback(async () => {
+  const lireVarietes = React.useCallback(async (): Promise<Variete[]> => {
     const res = await fetch(`/api/varietes?especeId=${encodeURIComponent(especeId)}&pageSize=500&avis=1`)
     const json = await res.json()
-    setVarietes(json.data || [])
+    return json.data || []
   }, [especeId])
+  const reloadVarietes = React.useCallback(async () => {
+    setVarietes(await lireVarietes())
+  }, [lireVarietes])
+
+  // Un dialogue (historique) a changé les lots : en plus de la liste, le formulaire ouvert
+  // reçoit le nombre de graines relu, sinon il garderait la valeur d'avant l'action.
+  const relireApresChangementLots = React.useCallback(async () => {
+    const lues = await lireVarietes()
+    setVarietes(lues)
+    const relue = lues.find((v) => v.id === editingVarieteId)
+    if (!relue) return
+    setVarieteForm((f) => avecStockNbGrainesRelu(f, relue))
+    setEditingVariete((e) => (e && e.id === relue.id ? { ...e, nbLots: relue.nbLots, userStockNbGraines: relue.userStockNbGraines } : e))
+  }, [lireVarietes, editingVarieteId])
 
   const actions = useReferentielActions("/api/varietes", reloadVarietes, toast)
 
@@ -1938,7 +1953,7 @@ export default function EditEspecePage() {
                 nbLots={editingVariete?.nbLots ?? 0}
                 varieteId={editingVariete?.id ?? null}
                 nomVariete={editingVariete?.nom ?? editingVariete?.id}
-                onHistoriqueChange={() => void reloadVarietes()}
+                onHistoriqueChange={() => void relireApresChangementLots()}
               />
 
               <div>
