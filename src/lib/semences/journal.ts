@@ -20,6 +20,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { visibiliteReferentiel } from '@/lib/referentiel-communaute'
 import { ecrireStockVariete } from '@/lib/stocks/stock-variete'
+import { messageLotAvecHistoriqueEtReste } from './liste-lots'
 import { cleEntree, HORS_ENTREE, TYPE_ENTREE } from './type-entree'
 import {
   calculerDateLimite,
@@ -90,11 +91,7 @@ export interface SynchroStock {
 
 export type ResultatJournal<T> = ({ ok: true } & T) | { ok: false; status: number; error: string }
 
-/** Lot qui contient encore des graines et a un historique : refus, avec le reste et le chemin à suivre. */
-export function messageLotAvecHistoriqueEtReste(reste: number): string {
-  const suite = reste === 1 ? "sortez-la ou ajustez le stock à zéro d'abord." : "sortez-les ou ajustez le stock à zéro d'abord."
-  return `Ce lot a un historique et il reste ${reste === 1 ? 'une graine' : `${reste} graines`} : ${suite}`
-}
+export { messageLotAvecHistoriqueEtReste }
 
 export const MESSAGE_QUANTITE_LOT_AVEC_MOUVEMENTS =
   "Ce lot a des mouvements : sa quantité ne se change plus ici, ajustez le stock ou annulez ses mouvements."

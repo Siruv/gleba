@@ -12,6 +12,7 @@ import {
   messageApresMouvement,
   MESSAGE_LOT_EPUISE_MASQUE,
   parametresSuppression,
+  suppressionBloquee,
   texteGrainesRestantes,
   texteHistoriqueLot,
   texteLotsEpuisesMasques,
@@ -233,11 +234,22 @@ describe('lots épuisés', () => {
     })
   })
 
-  it('suppression : lot avec des graines et un historique, bouton habituel, le serveur refuse', () => {
+  it('suppression : lot avec des graines et un historique, encadré ambre dès l\'ouverture, bouton habituel', () => {
     expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 12, nbMouvements: 3 }), null)).toEqual({
-      warning: undefined,
+      warning: "Ce lot a un historique et il reste 12 graines : sortez-les ou ajustez le stock à zéro d'abord.",
       libelleConfirmation: undefined,
     })
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 1, nbMouvements: 1 }), null).warning).toBe(
+      "Ce lot a un historique et il reste une graine : sortez-la ou ajustez le stock à zéro d'abord.",
+    )
+  })
+
+  it('suppression bloquée : seulement avec au moins un mouvement hors entrée ET un reste > 0', () => {
+    expect(suppressionBloquee(lot({ id: 'a', quantiteRestante: 12, nbMouvements: 3 }))).toBe(true)
+    expect(suppressionBloquee(lot({ id: 'a', quantiteRestante: 1, nbMouvements: 1 }))).toBe(true)
+    expect(suppressionBloquee(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 3 }))).toBe(false)
+    expect(suppressionBloquee(lot({ id: 'a', quantiteRestante: 30, nbMouvements: 0 }))).toBe(false)
+    expect(suppressionBloquee(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 0 }))).toBe(false)
   })
 
   it('suppression : le refus du serveur remplace l\'encadré', () => {

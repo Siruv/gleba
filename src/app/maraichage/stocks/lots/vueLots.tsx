@@ -18,6 +18,7 @@ import {
   optionsEspecesLots,
   optionsFournisseursLots,
   parametresSuppression,
+  suppressionBloquee,
   trierLots,
   type FiltresListeLots,
   type LotListe,
@@ -225,6 +226,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
         }}
         warning={reglagesSuppression.warning}
         confirmLabel={reglagesSuppression.libelleConfirmation}
+        confirmDisabled={lotASupprimer !== null && suppressionBloquee(lotASupprimer)}
         entityLabel={lotASupprimer ? `le lot ${libelleNumeroLot(lotASupprimer.numeroLot)} de ${lotASupprimer.variete.nom ?? lotASupprimer.variete.id}` : "ce lot"}
         message={MESSAGE_CONFIRMATION_SUPPRESSION}
         onConfirm={supprimer}
