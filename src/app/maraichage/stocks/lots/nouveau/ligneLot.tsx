@@ -21,6 +21,7 @@ import { Label } from "@/components/ui/label"
 import { SelectNatif } from "@/components/ui/select-natif"
 import { Textarea } from "@/components/ui/textarea"
 import { MESSAGE_GRAINES_G_REQUIS } from "@/lib/semences/lots"
+import { changerOptionTraitement } from "@/lib/semences/options-traitement"
 import {
   apercuConversion,
   apercuDateLimite,
@@ -217,11 +218,11 @@ export function LigneLot({
             ["enrobe", "Enrobé"],
           ] as const
         ).map(([champ, libelle]) => (
-          <div key={champ} className="flex items-center gap-2 xl:h-9 xl:justify-center">
+          <div key={champ} className="flex min-h-11 items-center gap-2 xl:h-9 xl:min-h-0 xl:justify-center">
             <Checkbox
               id={`${id}-${champ}`}
               checked={ligne[champ]}
-              onCheckedChange={(coche) => onChange(champ === "bio" ? { bio: coche === true } : champ === "nonTraite" ? { nonTraite: coche === true } : { enrobe: coche === true })}
+              onCheckedChange={(coche) => onChange(changerOptionTraitement(ligne, champ, coche === true))}
             />
             <Label htmlFor={`${id}-${champ}`} className={`font-normal ${libelleChamp}`}>
               {libelle}

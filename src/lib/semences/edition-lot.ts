@@ -22,6 +22,8 @@ export interface FormulaireLot {
   bio: boolean
   nonTraite: boolean
   enrobe: boolean
+  /** Non traité a été changé à la main : Bio ne la touche plus. */
+  nonTraiteModifie?: boolean
   traitement: string
   notes: string
 }

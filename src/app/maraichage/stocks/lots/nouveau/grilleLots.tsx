@@ -7,6 +7,7 @@
  */
 
 import { Button } from "@/components/ui/button"
+import { AIDE_OPTIONS_TRAITEMENT } from "@/lib/semences/options-traitement"
 import {
   validerLigne,
   type LigneSaisie,
@@ -90,6 +91,7 @@ export function GrilleLots({
           />
         ))}
       </ul>
+      <p className="text-xs text-muted-foreground">{AIDE_OPTIONS_TRAITEMENT}</p>
       <Button type="button" variant="outline" size="sm" onClick={onAjouter}>
         + Ajouter une ligne
       </Button>

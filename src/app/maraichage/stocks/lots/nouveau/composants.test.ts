@@ -287,6 +287,11 @@ describe("grille", () => {
     expect(rendreGrille([partielle], new Set(), true)).toContain("Indiquez une quantité sous forme de nombre.")
     expect(rendreGrille([nouvelleLigne("a")], new Set(), true)).toContain(">Non enregistré<")
   })
+  it("l'aide Bio / Non traité / Enrobé est visible une fois sous la grille", () => {
+    const html = rendreGrille([ligneRemplie(), ligneRemplie({ cle: "b" })])
+    expect((html.match(/Bio : semences issues d&#x27;un circuit bio ou paysan/g) ?? []).length).toBe(1)
+    expect(html).toContain("Enrobé : graines enrobées (argile, pelliculage) pour faciliter le semis.")
+  })
   it("une ligne vide au départ affiche « Non enregistré », pas d'erreur", () => {
     const html = rendreGrille([nouvelleLigne("a")])
     expect(html).toContain(">Non enregistré<")
