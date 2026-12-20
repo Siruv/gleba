@@ -3,10 +3,11 @@
 /**
  * Dialogue « Historique » d'un lot, ou de tous les lots d'une variété (colonne
  * « Lot » en plus). Une seule lecture (`GET /api/semences/mouvements`), du plus
- * récent au plus ancien, filtrée par type côté client. « Annuler ce mouvement »
+ * récent au plus ancien, filtrée par type puis par cause côté client (liste déroulante
+ * visible pour Tous, Pertes et Ajustements). « Annuler ce mouvement »
  * n'est proposé que sur le dernier mouvement créé de chaque lot (règle de
  * `annulerMouvement`, jugée en dernier par le serveur) et passe par une
- * confirmation en texte. Les puces de filtre défilent horizontalement sur mobile
+ * confirmation en texte ; un mouvement dont le lot a été supprimé n'est jamais annulable. Les puces de filtre défilent horizontalement sur mobile
  * et passent à la ligne dès `sm` (aucune ne dépasse du dialogue). L'erreur du serveur est affichée telle quelle.
  */
 
@@ -19,12 +20,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { SelectNatif } from "@/components/ui/select-natif"
 import {
+  causesDuFiltre,
   dateMouvement,
   derniersMouvementsParLot,
   FILTRES_HISTORIQUE,
   filtrerMouvements,
   lectureVariation,
+  LIBELLE_TOUTES_CAUSES,
   libelleLotMouvement,
   libelleType,
   messageAnnulation,
@@ -53,6 +57,8 @@ interface PropsContenu {
   /** Liste COMPLÈTE, du plus récent au plus ancien (le filtre s'applique ici). */
   mouvements: readonly MouvementHistorique[]
   filtre: FiltreHistorique
+  /** Code de la cause filtrée ; `""` : toutes les causes. */
+  cause: string
   /** Mode variété : chaque ligne nomme son lot. */
   avecLot: boolean
   /** Identifiants annulables, calculés sur la liste complète. */
@@ -63,6 +69,7 @@ interface PropsContenu {
   erreur: string | null
   succes: string | null
   onFiltre: (filtre: FiltreHistorique) => void
+  onCause: (cause: string) => void
   onDemander: (id: string) => void
   onRefuser: () => void
   onConfirmer: (mouvement: MouvementHistorique) => void
@@ -90,10 +97,25 @@ function Puces({ filtre, onFiltre }: Pick<PropsContenu, "filtre" | "onFiltre">) 
   )
 }
 
+function ListeCauses({ filtre, cause, onCause }: Pick<PropsContenu, "filtre" | "cause" | "onCause">) {
+  const causes = causesDuFiltre(filtre)
+  if (!causes) return null
+  return (
+    <SelectNatif aria-label="Filtrer par cause" className="h-11 sm:h-9" value={cause} onChange={(e) => onCause(e.target.value)}>
+      <option value="">{LIBELLE_TOUTES_CAUSES}</option>
+      {causes.map((c) => (
+        <option key={c.code} value={c.code}>
+          {c.libelle}
+        </option>
+      ))}
+    </SelectNatif>
+  )
+}
+
 /** Contenu du dialogue, sans état ni appel : rendu identique côté serveur (tests). */
 export function ContenuHistorique(props: PropsContenu) {
-  const { mouvements, filtre, avecLot, derniers, aConfirmer, envoiEnCours, erreur, succes } = props
-  const affiches = filtrerMouvements(mouvements, filtre)
+  const { mouvements, filtre, cause, avecLot, derniers, aConfirmer, envoiEnCours, erreur, succes } = props
+  const affiches = filtrerMouvements(mouvements, filtre, cause)
   return (
     <div className="space-y-4">
       {mouvements.length === 0 ? (
@@ -104,8 +126,11 @@ export function ContenuHistorique(props: PropsContenu) {
         <>
           {filtre === "ajustement" && <p className="text-sm text-muted-foreground">{AIDE_FILTRE_AJUSTEMENTS}</p>}
           <Puces filtre={filtre} onFiltre={props.onFiltre} />
+          <ListeCauses filtre={filtre} cause={cause} onCause={props.onCause} />
           {affiches.length === 0 ? (
-            <p className="py-6 text-center text-sm text-muted-foreground">Aucun mouvement de ce type.</p>
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              {cause ? "Aucun mouvement pour cette cause." : "Aucun mouvement de ce type."}
+            </p>
           ) : (
             <ul className="divide-y rounded-md border">
               {affiches.map((m) => {
@@ -177,6 +202,7 @@ function CorpsDialogueHistorique({ cible, onChange }: { cible: CibleHistorique; 
   const [mouvements, setMouvements] = React.useState<MouvementHistorique[] | null>(null)
   const [erreurChargement, setErreurChargement] = React.useState<string | null>(null)
   const [filtre, setFiltre] = React.useState<FiltreHistorique>("tous")
+  const [cause, setCause] = React.useState("")
   const [aConfirmer, setAConfirmer] = React.useState<string | null>(null)
   const [envoiEnCours, setEnvoiEnCours] = React.useState(false)
   const [erreur, setErreur] = React.useState<string | null>(null)
@@ -244,13 +270,19 @@ function CorpsDialogueHistorique({ cible, onChange }: { cible: CibleHistorique; 
         <ContenuHistorique
           mouvements={mouvements}
           filtre={filtre}
+          cause={cause}
           avecLot={cible.genre === "variete"}
           derniers={derniers}
           aConfirmer={aConfirmer}
           envoiEnCours={envoiEnCours}
           erreur={erreur}
           succes={succes}
-          onFiltre={setFiltre}
+          onFiltre={(f) => {
+            setFiltre(f)
+            // Une cause choisie pour un type n'a pas toujours de sens pour le suivant.
+            setCause("")
+          }}
+          onCause={setCause}
           onDemander={(id) => {
             setErreur(null)
             setSucces(null)

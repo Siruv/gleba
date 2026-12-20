@@ -12,11 +12,13 @@ function mouvement(patch: Partial<MouvementHistorique> = {}): MouvementHistoriqu
   return {
     id: "m1",
     lotId: "l1",
+    lotNumero: null,
     varieteId: "v1",
     date: "2026-03-10T00:00:00.000Z",
     type: "perte",
     variation: -10,
     resteApres: 90,
+    cause: null,
     motif: null,
     notes: null,
     createdAt: "2026-03-10T08:00:00.000Z",
@@ -38,6 +40,7 @@ function rendu(patch: Record<string, unknown> = {}) {
     createElement(ContenuHistorique, {
       mouvements,
       filtre: "tous" as FiltreHistorique,
+      cause: "",
       avecLot: false,
       derniers: derniersMouvementsParLot(mouvements),
       aConfirmer: null,
@@ -45,6 +48,7 @@ function rendu(patch: Record<string, unknown> = {}) {
       erreur: null,
       succes: null,
       onFiltre: rien,
+      onCause: rien,
       onDemander: rien,
       onRefuser: rien,
       onConfirmer: rien,
@@ -131,6 +135,62 @@ describe("historique : filtre", () => {
     const h = rendu({ filtre: "vente" })
     expect(h).toContain("Aucun mouvement de ce type.")
     expect(h).toContain(">Tous<")
+  })
+})
+
+describe("historique : cause", () => {
+  const causes = [
+    mouvement({ id: "c1", type: "perte", cause: "moisissure_humidite", motif: "Sachet humide", createdAt: "2026-03-12T08:00:00.000Z" }),
+    mouvement({ id: "c2", type: "ajustement", variation: 5, cause: "recomptage", createdAt: "2026-03-11T08:00:00.000Z" }),
+    mouvement({ id: "c3", type: "don", motif: "Voisin", createdAt: "2026-03-10T08:00:00.000Z" }),
+  ]
+  it("la ligne montre la cause en libellé avant la précision", () => {
+    const h = rendu({ mouvements: causes })
+    expect(h).toContain("Moisissure ou humidité · Sachet humide")
+    expect(h).toContain("Recomptage")
+  })
+  it("liste déroulante « Toutes les causes » visible pour Tous, Pertes et Ajustements, pas pour les autres types", () => {
+    for (const filtre of ["tous", "perte", "ajustement"]) {
+      const h = rendu({ mouvements: causes, filtre })
+      expect(h).toContain('aria-label="Filtrer par cause"')
+      expect(h).toContain(">Toutes les causes</option>")
+    }
+    for (const filtre of ["entree", "don", "vente", "echange"]) {
+      expect(rendu({ mouvements: causes, filtre })).not.toContain("Toutes les causes")
+    }
+  })
+  it("cible de 44 px sur mobile, texte visible plutôt qu'une infobulle", () => {
+    const h = rendu({ mouvements: causes })
+    expect(h).toMatch(/<select[^>]*aria-label="Filtrer par cause"[^>]*class="[^"]*h-11|<select[^>]*class="[^"]*h-11[^"]*"[^>]*aria-label="Filtrer par cause"/)
+    expect(h).not.toContain("title=")
+  })
+  it("pour Pertes : la liste adaptée, sans Recomptage", () => {
+    const h = rendu({ mouvements: causes, filtre: "perte" })
+    expect(h).toContain(">Moisissure ou humidité</option>")
+    expect(h).not.toContain(">Recomptage</option>")
+  })
+  it("cause choisie : seules ses lignes, texte dédié si aucune", () => {
+    const h = rendu({ mouvements: causes, cause: "recomptage" })
+    expect(h).toContain("Recomptage")
+    expect(h).not.toContain("Sachet humide")
+    expect(rendu({ mouvements: causes, cause: "ravageur" })).toContain("Aucun mouvement pour cette cause.")
+  })
+})
+
+describe("historique : mouvement détaché", () => {
+  const detaches = [
+    mouvement({ id: "d1", lotId: null, lot: null, lotNumero: "MR-22", createdAt: "2026-03-12T08:00:00.000Z" }),
+    mouvement({ id: "d2", lotId: null, lot: null, lotNumero: null, createdAt: "2026-03-11T08:00:00.000Z" }),
+  ]
+  it("mode variété : « Lot supprimé #n° » à la place de « Lot : … », « Lot supprimé » sans numéro", () => {
+    const h = rendu({ mouvements: detaches, avecLot: true })
+    expect(h).toContain("Lot supprimé #MR-22")
+    expect(h).toContain(">Lot supprimé<")
+    expect(h).not.toContain("Lot : ")
+    expect(h).not.toContain("Lot sans numéro")
+  })
+  it("aucun bouton d'annulation sur un mouvement détaché", () => {
+    expect(rendu({ mouvements: detaches, avecLot: true })).not.toContain("Annuler ce mouvement")
   })
 })
 

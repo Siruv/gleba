@@ -7,13 +7,17 @@
  * serveur) : le dernier d'un lot est le plus récemment CRÉÉ (`createdAt`, puis
  * `id`), pas le plus récent par date. Le serveur reste juge et répond 409 sinon.
  */
+import { CAUSES_MOUVEMENT, CAUSES_PERTE, libelleCause } from './causes'
 import { formaterDateLot, formaterReste, libelleNumeroLot } from './liste-lots'
 import { titreLot } from './mouvement-lot'
 import { TYPE_ENTREE } from './type-entree'
 
 export interface MouvementHistorique {
   id: string
-  lotId: string
+  /** NULL quand le lot a été supprimé : le mouvement reste dans l'historique de la variété. */
+  lotId: string | null
+  /** Numéro du lot recopié, pour nommer un lot supprimé. */
+  lotNumero: string | null
   varieteId: string
   /** ISO : le jour du mouvement. */
   date: string
@@ -21,10 +25,12 @@ export interface MouvementHistorique {
   /** Signée : négative pour une sortie. */
   variation: number
   resteApres: number
+  /** Code de `causes.ts` (ajustement et perte) ; `null` sinon. */
+  cause: string | null
   motif: string | null
   notes: string | null
   createdAt: string
-  lot: { id: string; numeroLot: string | null; reference: string | null; variete: { id: string; nom: string | null } }
+  lot: { id: string; numeroLot: string | null; reference: string | null; variete: { id: string; nom: string | null } } | null
 }
 
 export type FiltreHistorique = 'tous' | 'entree' | 'perte' | 'don' | 'vente' | 'echange' | 'ajustement'
@@ -64,13 +70,27 @@ export function lectureVariation(variation: number): { texte: string; ton: TonVa
   return { texte: `${nombre} ${unite}`, ton: 'nul' }
 }
 
-export function filtrerMouvements<T extends { type: string }>(mouvements: readonly T[], filtre: FiltreHistorique): T[] {
-  return filtre === 'tous' ? [...mouvements] : mouvements.filter((m) => m.type === filtre)
+export const LIBELLE_TOUTES_CAUSES = 'Toutes les causes'
+
+/** Filtre par type, puis par cause (`''` ou absente : toutes). */
+export function filtrerMouvements<T extends { type: string; cause?: string | null }>(
+  mouvements: readonly T[],
+  filtre: FiltreHistorique,
+  cause: string = '',
+): T[] {
+  const duType = filtre === 'tous' ? [...mouvements] : mouvements.filter((m) => m.type === filtre)
+  return cause ? duType.filter((m) => m.cause === cause) : duType
 }
 
-/** Motif et notes sur une ligne, ou `null` quand il n'y a ni l'un ni l'autre. */
-export function texteDetail(m: Pick<MouvementHistorique, 'motif' | 'notes'>): string | null {
-  const parties = [m.motif?.trim(), m.notes?.trim()].filter((p): p is string => Boolean(p))
+/** Causes de la liste déroulante : toutes pour Tous et Ajustements, celles d'une perte pour Pertes ; `null` (liste masquée) pour les autres types. */
+export function causesDuFiltre(filtre: FiltreHistorique): ReadonlyArray<{ code: string; libelle: string }> | null {
+  if (filtre === 'perte') return CAUSES_PERTE
+  return filtre === 'tous' || filtre === 'ajustement' ? CAUSES_MOUVEMENT : null
+}
+
+/** Cause en libellé, précision et notes sur une ligne, ou `null` quand il n'y a rien. */
+export function texteDetail(m: Pick<MouvementHistorique, 'motif' | 'notes'> & { cause?: string | null }): string | null {
+  const parties = [libelleCause(m.cause), m.motif?.trim(), m.notes?.trim()].filter((p): p is string => Boolean(p))
   return parties.length > 0 ? parties.join(' · ') : null
 }
 
@@ -78,7 +98,8 @@ export function texteDetail(m: Pick<MouvementHistorique, 'motif' | 'notes'>): st
 export function derniersMouvementsParLot(mouvements: readonly MouvementHistorique[]): Set<string> {
   const derniers = new Map<string, MouvementHistorique>()
   for (const m of mouvements) {
-    if (m.type === TYPE_ENTREE) continue
+    // L'entrée initiale et les mouvements d'un lot supprimé ne s'annulent pas.
+    if (m.type === TYPE_ENTREE || m.lotId === null) continue
     const courant = derniers.get(m.lotId)
     const plusRecent =
       !courant ||
@@ -121,8 +142,9 @@ export function lienMouvements(cible: { lotId: string } | { varieteId: string })
   return `/api/semences/mouvements?${filtre}&limite=500`
 }
 
-/** « Lot : #MR-22 », ou « Lot sans numéro ». */
-export function libelleLotMouvement(m: Pick<MouvementHistorique, 'lot'>): string {
+/** « Lot : #MR-22 », « Lot sans numéro », ou « Lot supprimé #MR-22 » / « Lot supprimé » quand le lot n'existe plus. */
+export function libelleLotMouvement(m: Pick<MouvementHistorique, 'lot'> & Partial<Pick<MouvementHistorique, 'lotNumero'>>): string {
+  if (!m.lot) return m.lotNumero?.trim() ? `Lot supprimé ${libelleNumeroLot(m.lotNumero)}` : 'Lot supprimé'
   return m.lot.numeroLot?.trim() ? `Lot : ${libelleNumeroLot(m.lot.numeroLot)}` : 'Lot sans numéro'
 }
 
