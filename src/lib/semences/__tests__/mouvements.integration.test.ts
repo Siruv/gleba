@@ -219,7 +219,9 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
       [null, 'MR-22', 'perte', 'ravageur'],
       [null, 'MR-22', 'ajustement', 'recomptage'],
     ])
-    expect(await prisma.mouvementSemences.count({ where: { userId: A, type: 'entree', cle: `entree:${vide.id}` } })).toBe(0)
+    // L'entrée initiale est conservée et détachée comme les autres, avec le numéro du lot (origine des graines).
+    const entreeGardee = await prisma.mouvementSemences.findMany({ where: { userId: A, type: 'entree', cle: `entree:${vide.id}` } })
+    expect(entreeGardee.map((m) => [m.lotId, m.lotNumero, m.variation, m.resteApres])).toEqual([[null, 'MR-22', 100, 100]])
     expect(await total(A, variete)).toBe(45)
     expect(await sommeRestes(A, variete)).toBe(45)
     // L'autre lot garde son reste et son mouvement ; un autre compte n'est pas touché.
@@ -230,14 +232,24 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     // La lecture par variété rend les mouvements détachés, sans lot ; un détaché ne s'annule pas.
     const lus = await listerMouvements(A, { varieteId: variete })
     const detaches = lus.filter((m) => m.lotId === null)
-    expect(detaches).toHaveLength(2)
+    expect(detaches).toHaveLength(3)
     expect(detaches.every((m) => m.lot === null && m.lotNumero === 'MR-22')).toBe(true)
+    // Ordre explicite et déterministe : par variation décroissante (entrée +100, perte -40, ajustement -60), jamais par created_at seul.
+    const parVariation = [...detaches].sort((a, b) => b.variation - a.variation)
+    expect(parVariation.map((m) => [m.type, m.variation, m.resteApres])).toEqual([
+      ['entree', 100, 100],
+      ['perte', -40, 60],
+      ['ajustement', -60, 0],
+    ])
     expect(await annulerMouvement(A, perte.mouvement.id)).toEqual({
       ok: false,
       status: 409,
       error: "Ce mouvement appartient à un lot supprimé : il ne s'annule pas.",
     })
     expect(await reels({ userId: A })).toBe(3)
+    const entreeDetachee = detaches.find((m) => m.type === 'entree')
+    if (!entreeDetachee) throw new Error('entrée conservée attendue')
+    expect(await annulerMouvement(A, entreeDetachee.id)).toMatchObject({ ok: false, status: 409 })
   })
 
   it('un lot sans mouvement hors entrée se supprime, même avec des graines, et sa ligne d\'entrée part avec lui', async () => {
@@ -358,7 +370,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await prisma.mouvementSemences.count({ where: { lotId: avec.id } })).toBe(2)
   })
 
-  it('l\'entrée initiale ne s\'annule pas ; supprimer le lot efface l\'entrée et garde le mouvement', async () => {
+  it('l\'entrée initiale ne s\'annule pas ; supprimer un lot qui a un mouvement garde l\'entrée et le mouvement, détachés', async () => {
     const [lot] = await lotsDe(A, variete, [100])
     const entree = await prisma.mouvementSemences.findFirstOrThrow({ where: { lotId: lot.id, type: 'entree' } })
     expect(await annulerMouvement(A, entree.id)).toEqual({
@@ -370,7 +382,8 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect((await supprimerLot(A, lot.id)).ok).toBe(true)
     expect(await prisma.mouvementSemences.count({ where: { lotId: lot.id } })).toBe(0)
     expect(await prisma.mouvementSemences.count({ where: { userId: A, lotId: null, type: 'ajustement' } })).toBe(1)
-    expect(await prisma.mouvementSemences.count({ where: { userId: A, type: 'entree' } })).toBe(0)
+    expect(await prisma.mouvementSemences.count({ where: { userId: A, lotId: null, type: 'entree' } })).toBe(1)
+    expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(2)
   })
 
   it('le dernier mouvement annulable ignore l\'entrée : on annule la sortie, l\'entrée reste', async () => {

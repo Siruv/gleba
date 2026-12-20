@@ -424,8 +424,12 @@ describe('lot avec mouvements', () => {
     const r = await supprimerLot('u1', 'lot-1')
     expect(r.ok).toBe(true)
     expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
-    // L'entrée part avec le lot ; la perte reste, sans lot, avec le numéro recopié.
-    expect(base.etat.mouvements.map((m) => [m.type, m.lotId, m.lotNumero, m.variation])).toEqual([['perte', null, 'L1', -100]])
+    // L'entrée initiale reste avec la perte : toutes deux sans lot, avec le numéro recopié (ordre fixé par la variation).
+    const restes = [...base.etat.mouvements].sort((a, b) => b.variation - a.variation)
+    expect(restes.map((m) => [m.type, m.lotId, m.lotNumero, m.variation])).toEqual([
+      ['entree', null, 'L1', 100],
+      ['perte', null, 'L1', -100],
+    ])
     expect(totalAffiche('tomate-a')).toBe(50)
     expect(base.etat.lots.find((l) => l.id === 'lot-2')?.quantiteRestante).toBe(50)
   })

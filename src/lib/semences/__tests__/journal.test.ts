@@ -446,7 +446,7 @@ describe('supprimerLot', () => {
     expect(mocks.tx.lotSemences.delete).toHaveBeenCalledWith({ where: { id: 'lot-1' } })
     expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(40)
     expect(r.ok).toBe(true)
-    // L'entrée initiale part avec le lot, avant lui ; les autres mouvements, s'il y en a, restent (clé SET NULL).
+    // Sans mouvement hors entrée (ici 0 par défaut), l'entrée initiale part avec le lot, avant lui.
     expect(mocks.tx.mouvementSemences.count).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: { not: 'entree' } } })
     expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: 'entree' } })
   })
@@ -472,7 +472,7 @@ describe('supprimerLot', () => {
 describe('supprimerLot : lot avec historique', () => {
   const lot = (quantiteRestante: number) => ({ id: 'lot-1', userId: 'u1', varieteId: 'tomate-a', numeroLot: 'MR-22', quantiteRestante })
 
-  it('épuisé : recopie le numéro, efface seulement l\'entrée, puis supprime le lot ; l\'historique reste (aucune suppression de mouvement hors entrée)', async () => {
+  it('épuisé avec mouvements : recopie le numéro sur TOUTES ses lignes (entrée initiale comprise), ne supprime AUCUN mouvement, puis supprime le lot', async () => {
     const ordre: string[] = []
     mocks.tx.lotSemences.findFirst.mockResolvedValue(lot(0))
     mocks.tx.mouvementSemences.count.mockResolvedValue(3)
@@ -492,9 +492,9 @@ describe('supprimerLot : lot avec historique', () => {
     const r = await supprimerLot('u1', 'lot-1')
     expect(mocks.transaction).toHaveBeenCalledTimes(1)
     expect(mocks.tx.mouvementSemences.updateMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' }, data: { lotNumero: 'MR-22' } })
-    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledTimes(1)
-    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: 'entree' } })
-    expect(ordre).toEqual(['numero', 'entree', 'lot'])
+    // L'entrée initiale reste avec les autres : détachée par la clé étrangère, elle garde l'origine des graines.
+    expect(mocks.tx.mouvementSemences.deleteMany).not.toHaveBeenCalled()
+    expect(ordre).toEqual(['numero', 'lot'])
     expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(40)
     expect(r.ok).toBe(true)
     expect(r).not.toHaveProperty('mouvementsEfface')
