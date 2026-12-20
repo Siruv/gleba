@@ -14,8 +14,10 @@ import {
   filtrerLots,
   formaterReste,
   libelleNumeroLot,
+  messageApresMouvement,
   optionsEspecesLots,
   optionsFournisseursLots,
+  parametresSuppression,
   trierLots,
   type FiltresListeLots,
   type LotListe,
@@ -29,12 +31,15 @@ import {
 import { DialogueAjusterLot } from "./dialogueAjusterLot"
 import { DialogueLot } from "./dialogueLot"
 import { DialogueSortieLot } from "./dialogueSortieLot"
-import { EtatChargementLots, EtatErreurLots, EtatVideLots } from "./etatsLots"
+import { EtatChargementLots, EtatErreurLots, EtatTousEpuises, EtatVideLots, NoteLotsEpuisesMasques } from "./etatsLots"
 import { FiltresLots } from "./filtresLots"
 import { chargerFournisseurs } from "./nouveau/envoiLots"
 import { TableauLots } from "./tableauLots"
 
-type EtatListe = { statut: "chargement" } | { statut: "erreur"; message: string } | { statut: "pret"; lots: LotListe[] }
+type EtatListe =
+  | { statut: "chargement" }
+  | { statut: "erreur"; message: string }
+  | { statut: "pret"; lots: LotListe[]; epuisesMasques: number }
 
 interface PropsVueLots {
   /** Variété filtrée par l'URL (`?variete=`), ou `null`. */
@@ -54,23 +59,29 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
     fournisseurId: "",
     especeId: "",
   })
+  // Interrupteur « Afficher les lots épuisés » : éteint par défaut, le serveur masque alors les lots à zéro.
+  const [epuises, setEpuises] = React.useState(false)
   const [fournisseursActifs, setFournisseursActifs] = React.useState<string[]>([])
   const [lotAModifier, setLotAModifier] = React.useState<LotListe | null>(null)
   const [lotAAjuster, setLotAAjuster] = React.useState<LotListe | null>(null)
   const [lotASortir, setLotASortir] = React.useState<LotListe | null>(null)
   const [lotASupprimer, setLotASupprimer] = React.useState<LotListe | null>(null)
-  // Refus du serveur (409 : le lot a des mouvements), montré DANS la confirmation, qui reste ouverte.
+  // Refus du serveur (409 : historique et graines restantes), montré DANS la confirmation, qui reste ouverte.
   const [erreurSuppression, setErreurSuppression] = React.useState<string | null>(null)
 
   // `silencieux` : relecture après une modification, sans repasser en chargement.
-  const charger = React.useCallback(async (silencieux = false) => {
-    if (!silencieux) setEtat({ statut: "chargement" })
-    try {
-      setEtat({ statut: "pret", lots: await chargerLots() })
-    } catch {
-      setEtat({ statut: "erreur", message: ERREUR_CHARGEMENT_LOTS })
-    }
-  }, [])
+  const charger = React.useCallback(
+    async (silencieux = false) => {
+      if (!silencieux) setEtat({ statut: "chargement" })
+      try {
+        const { lots, epuisesMasques } = await chargerLots({ epuises })
+        setEtat({ statut: "pret", lots, epuisesMasques })
+      } catch {
+        setEtat({ statut: "erreur", message: ERREUR_CHARGEMENT_LOTS })
+      }
+    },
+    [epuises],
+  )
 
   React.useEffect(() => {
     void charger()
@@ -85,12 +96,15 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
   }, [lotAModifier])
 
   const lots = React.useMemo(() => (etat.statut === "pret" ? etat.lots : []), [etat])
+  const epuisesMasques = etat.statut === "pret" ? etat.epuisesMasques : 0
   const filtresActifs: FiltresListeLots = { ...filtres, varieteId: varieteId ?? "" }
   const lotsAffiches = trierLots(filtrerLots(lots, filtresActifs, nomEspece))
   const fournisseurs = React.useMemo(
     () => [...new Set([...fournisseursActifs, ...optionsFournisseursLots(lots)])].sort((a, b) => a.localeCompare(b, "fr")),
     [fournisseursActifs, lots],
   )
+
+  const reglagesSuppression = parametresSuppression(lotASupprimer ?? { quantiteRestante: 1, nbMouvements: 0 }, erreurSuppression)
 
   const apresChangement = async () => {
     await charger(true)
@@ -105,7 +119,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
   const supprimer = async (): Promise<boolean> => {
     if (!lotASupprimer) return false
     const lot = lotASupprimer
-    const resultat = await supprimerLotApi(lot.id)
+    const resultat = await supprimerLotApi(lot.id, { avecHistorique: parametresSuppression(lot, null).avecHistorique })
     if (!resultat.ok) {
       setErreurSuppression(resultat.error)
       return false
@@ -123,7 +137,8 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
 
   if (etat.statut === "chargement") return <EtatChargementLots />
   if (etat.statut === "erreur") return <EtatErreurLots message={etat.message} onReessayer={() => void charger()} />
-  if (lots.length === 0) return <EtatVideLots />
+  // Aucun lot ni masqué ni affiché : premier sachet à ajouter. Tous masqués : l'interrupteur reste à portée.
+  if (lots.length === 0 && epuisesMasques === 0 && !epuises) return <EtatVideLots />
 
   const nomVarieteFiltree = varieteId ? (lots.find((l) => l.varieteId === varieteId)?.variete.nom ?? nomVariete(varieteId) ?? varieteId) : null
 
@@ -134,10 +149,16 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
         fournisseurs={fournisseurs}
         especes={optionsEspecesLots(lots, nomEspece)}
         varieteNom={nomVarieteFiltree}
+        epuises={epuises}
         onChange={(patch) => setFiltres((courants) => ({ ...courants, ...patch }))}
+        onEpuisesChange={setEpuises}
         onRetirerVariete={onRetirerVariete}
       />
-      {lotsAffiches.length === 0 ? (
+      {lots.length === 0 && epuisesMasques > 0 ? (
+        <EtatTousEpuises />
+      ) : lots.length === 0 ? (
+        <EtatVideLots />
+      ) : lotsAffiches.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">Aucun lot ne correspond à ces filtres.</p>
       ) : (
         <TableauLots
@@ -149,6 +170,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
           onSupprimer={demanderSuppression}
         />
       )}
+      {!epuises && <NoteLotsEpuisesMasques nombre={epuisesMasques} />}
       <DialogueLot
         lot={lotAModifier}
         fournisseurs={fournisseurs}
@@ -166,9 +188,9 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
         onOpenChange={(ouvert) => {
           if (!ouvert) setLotAAjuster(null)
         }}
-        onEnregistre={async (message) => {
+        onEnregistre={async (message, resteLot) => {
           await apresChangement()
-          toast({ title: message })
+          toast({ title: message, description: messageApresMouvement(resteLot, epuises) })
         }}
       />
       <DialogueSortieLot
@@ -176,9 +198,9 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
         onOpenChange={(ouvert) => {
           if (!ouvert) setLotASortir(null)
         }}
-        onEnregistre={async (message) => {
+        onEnregistre={async (message, resteLot) => {
           await apresChangement()
-          toast({ title: message })
+          toast({ title: message, description: messageApresMouvement(resteLot, epuises) })
         }}
       />
       <DeleteConfirmDialog
@@ -187,7 +209,8 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
           if (!ouvert) setLotASupprimer(null)
           setErreurSuppression(null)
         }}
-        warning={erreurSuppression ?? undefined}
+        warning={reglagesSuppression.warning}
+        confirmLabel={reglagesSuppression.libelleConfirmation}
         entityLabel={lotASupprimer ? `le lot ${libelleNumeroLot(lotASupprimer.numeroLot)} de ${lotASupprimer.variete.nom ?? lotASupprimer.variete.id}` : "ce lot"}
         message={MESSAGE_CONFIRMATION_SUPPRESSION}
         onConfirm={supprimer}

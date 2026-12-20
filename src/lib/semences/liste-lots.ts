@@ -20,6 +20,8 @@ export interface LotListe {
   dateEntree: string
   quantiteInitiale: number
   quantiteRestante: number
+  /** Nombre de mouvements du lot (historique), lu avec la liste. */
+  nbMouvements: number
   prixTotal: number | null
   viabiliteMois: number | null
   dateLimite: string | null
@@ -155,4 +157,44 @@ export function optionsEspecesLots(
 ): Array<{ id: string; nom: string }> {
   const ids = new Set(lots.map((lot) => lot.variete.especeId))
   return [...ids].map((id) => ({ id, nom: nomEspece(id) })).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'))
+}
+
+export const MESSAGE_LOT_EPUISE_MASQUE = 'Lot épuisé : il est masqué de la liste.'
+export const LIBELLE_SUPPRESSION_AVEC_HISTORIQUE = 'Supprimer avec son historique'
+
+/** Un lot est épuisé quand il ne lui reste aucune graine. */
+export const estLotEpuise = (lot: { quantiteRestante: number }): boolean => lot.quantiteRestante === 0
+
+/** « 2 lots épuisés masqués. » ; `null` quand aucun lot n'est masqué. */
+export function texteLotsEpuisesMasques(nombre: number): string | null {
+  if (nombre <= 0) return null
+  return nombre === 1 ? '1 lot épuisé masqué.' : `${nombre} lots épuisés masqués.`
+}
+
+/** Encadré de la confirmation d'un lot épuisé qui a un historique. */
+export function texteHistoriqueLot(nbMouvements: number): string {
+  return `Ce lot a un historique de ${nbMouvements} ${nbMouvements === 1 ? 'mouvement' : 'mouvements'}. Il sera effacé avec le lot.`
+}
+
+/**
+ * Réglages de la confirmation de suppression. Seul un lot épuisé qui a un
+ * historique est supprimé AVEC son historique (encadré ambre, bouton dédié).
+ * Un lot qui a encore des graines et un historique garde le bouton habituel :
+ * le serveur le refuse et son message prend la place de l'encadré.
+ */
+export function parametresSuppression(
+  lot: Pick<LotListe, 'quantiteRestante' | 'nbMouvements'>,
+  erreurServeur: string | null,
+): { avecHistorique: boolean; warning: string | undefined; libelleConfirmation: string | undefined } {
+  const avecHistorique = estLotEpuise(lot) && lot.nbMouvements > 0
+  return {
+    avecHistorique,
+    warning: erreurServeur ?? (avecHistorique ? texteHistoriqueLot(lot.nbMouvements) : undefined),
+    libelleConfirmation: avecHistorique ? LIBELLE_SUPPRESSION_AVEC_HISTORIQUE : undefined,
+  }
+}
+
+/** Après un mouvement qui vide le lot : l'avertir qu'il quitte la liste, sauf si les épuisés sont affichés. */
+export function messageApresMouvement(resteLot: number, epuisesAffiches: boolean): string | undefined {
+  return resteLot === 0 && !epuisesAffiches ? MESSAGE_LOT_EPUISE_MASQUE : undefined
 }

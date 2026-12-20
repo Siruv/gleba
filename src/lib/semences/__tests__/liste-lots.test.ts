@@ -5,9 +5,15 @@ import { describe, expect, it } from 'vitest'
 import {
   filtrerLots,
   formaterDateLot,
+  estLotEpuise,
   formaterReste,
   libelleNumeroLot,
   libelleOrigine,
+  messageApresMouvement,
+  MESSAGE_LOT_EPUISE_MASQUE,
+  parametresSuppression,
+  texteHistoriqueLot,
+  texteLotsEpuisesMasques,
   optionsEspecesLots,
   optionsFournisseursLots,
   resteEnGrammes,
@@ -26,6 +32,7 @@ function lot(patch: Partial<LotListe> & { id: string }): LotListe {
     dateEntree: '2026-03-10T00:00:00.000Z',
     quantiteInitiale: 100,
     quantiteRestante: 100,
+    nbMouvements: 0,
     prixTotal: null,
     viabiliteMois: null,
     dateLimite: null,
@@ -175,5 +182,60 @@ describe('options de filtres', () => {
       { id: 'cuid1', nom: 'Pois chiche' },
       { id: 'Tomate', nom: 'Tomate' },
     ])
+  })
+})
+
+describe('lots épuisés', () => {
+  it('épuisé = reste à zéro', () => {
+    expect(estLotEpuise(lot({ id: 'a', quantiteRestante: 0 }))).toBe(true)
+    expect(estLotEpuise(lot({ id: 'a', quantiteRestante: 1 }))).toBe(false)
+  })
+
+  it('compteur des lots masqués : singulier, pluriel, rien à zéro', () => {
+    expect(texteLotsEpuisesMasques(0)).toBeNull()
+    expect(texteLotsEpuisesMasques(1)).toBe('1 lot épuisé masqué.')
+    expect(texteLotsEpuisesMasques(2)).toBe('2 lots épuisés masqués.')
+  })
+
+  it('texte de l\'historique effacé avec le lot', () => {
+    expect(texteHistoriqueLot(4)).toBe('Ce lot a un historique de 4 mouvements. Il sera effacé avec le lot.')
+    expect(texteHistoriqueLot(1)).toBe('Ce lot a un historique de 1 mouvement. Il sera effacé avec le lot.')
+  })
+
+  it('suppression : lot sans mouvement, comme avant', () => {
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 0 }), null)).toEqual({
+      avecHistorique: false,
+      warning: undefined,
+      libelleConfirmation: undefined,
+    })
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 30, nbMouvements: 0 }), null).avecHistorique).toBe(false)
+  })
+
+  it('suppression : lot épuisé avec historique, encadré ambre et bouton dédié', () => {
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 3 }), null)).toEqual({
+      avecHistorique: true,
+      warning: 'Ce lot a un historique de 3 mouvements. Il sera effacé avec le lot.',
+      libelleConfirmation: 'Supprimer avec son historique',
+    })
+  })
+
+  it('suppression : lot avec des graines et un historique, bouton habituel, le serveur refuse', () => {
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 12, nbMouvements: 3 }), null)).toEqual({
+      avecHistorique: false,
+      warning: undefined,
+      libelleConfirmation: undefined,
+    })
+  })
+
+  it('suppression : le refus du serveur remplace l\'encadré', () => {
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 12, nbMouvements: 3 }), 'Refus.').warning).toBe('Refus.')
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 3 }), 'Refus.').warning).toBe('Refus.')
+  })
+
+  it('après un mouvement qui vide le lot : message seulement si les épuisés sont masqués', () => {
+    expect(MESSAGE_LOT_EPUISE_MASQUE).toBe('Lot épuisé : il est masqué de la liste.')
+    expect(messageApresMouvement(0, false)).toBe(MESSAGE_LOT_EPUISE_MASQUE)
+    expect(messageApresMouvement(0, true)).toBeUndefined()
+    expect(messageApresMouvement(5, false)).toBeUndefined()
   })
 })

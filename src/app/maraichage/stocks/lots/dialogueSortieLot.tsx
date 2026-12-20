@@ -39,7 +39,7 @@ interface PropsDialogueSortieLot {
   lot: LotListe | null
   onOpenChange: (ouvert: boolean) => void
   /** Appelé après un enregistrement réussi, avec le message à montrer, avant la fermeture. */
-  onEnregistre: (message: string) => void | Promise<void>
+  onEnregistre: (message: string, resteLot: number) => void | Promise<void>
 }
 
 interface PropsCorps extends Omit<PropsDialogueSortieLot, "lot"> {
@@ -82,7 +82,8 @@ function CorpsDialogueSortieLot({ lot, onOpenChange, onEnregistre }: PropsCorps)
         setErreur(resultat.error)
         return
       }
-      await onEnregistre(messageSortie(nomVariete, resultat.resteLot ?? lot.quantiteRestante - quantite, resultat.stockNbGraines))
+      const resteLot = resultat.resteLot ?? lot.quantiteRestante - quantite
+      await onEnregistre(messageSortie(nomVariete, resteLot, resultat.stockNbGraines), resteLot)
       onOpenChange(false)
     } finally {
       verrou.current = false
