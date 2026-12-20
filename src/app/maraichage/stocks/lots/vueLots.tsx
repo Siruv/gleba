@@ -2,7 +2,7 @@
 
 /**
  * Vue « Lots » de l'onglet des semences (page Stocks, `?vue=lots`) : liste des
- * lots du compte, filtres, modification, ajustement du stock et sorties de graines (dialogues) et
+ * lots du compte, filtres, modification, ajustement du stock et sorties de graines, historique (dialogues) et
  * suppression (dialogue de confirmation). Le nombre de graines des variétés vient des lots : après une
  * modification ou une suppression, `onLotsChange` fait relire les stocks.
  */
@@ -33,6 +33,7 @@ import { DialogueLot } from "./dialogueLot"
 import { DialogueSortieLot } from "./dialogueSortieLot"
 import { EtatChargementLots, EtatErreurLots, EtatTousEpuises, EtatVideLots, NoteLotsEpuisesMasques } from "./etatsLots"
 import { FiltresLots } from "./filtresLots"
+import { DialogueHistorique } from "./historiqueLot"
 import { chargerFournisseurs } from "./nouveau/envoiLots"
 import { TableauLots } from "./tableauLots"
 
@@ -65,6 +66,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
   const [lotAModifier, setLotAModifier] = React.useState<LotListe | null>(null)
   const [lotAAjuster, setLotAAjuster] = React.useState<LotListe | null>(null)
   const [lotASortir, setLotASortir] = React.useState<LotListe | null>(null)
+  const [lotHistorique, setLotHistorique] = React.useState<LotListe | null>(null)
   const [lotASupprimer, setLotASupprimer] = React.useState<LotListe | null>(null)
   // Refus du serveur (409 : historique et graines restantes), montré DANS la confirmation, qui reste ouverte.
   const [erreurSuppression, setErreurSuppression] = React.useState<string | null>(null)
@@ -167,6 +169,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
           onModifier={setLotAModifier}
           onAjuster={setLotAAjuster}
           onSortir={setLotASortir}
+          onHistorique={setLotHistorique}
           onSupprimer={demanderSuppression}
         />
       )}
@@ -202,6 +205,17 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
           await apresChangement()
           toast({ title: message, description: messageApresMouvement(resteLot, epuises) })
         }}
+      />
+      <DialogueHistorique
+        cible={
+          lotHistorique
+            ? { genre: "lot", lotId: lotHistorique.id, nomVariete: lotHistorique.variete.nom ?? lotHistorique.variete.id, numeroLot: lotHistorique.numeroLot }
+            : null
+        }
+        onOpenChange={(ouvert) => {
+          if (!ouvert) setLotHistorique(null)
+        }}
+        onChange={() => void apresChangement()}
       />
       <DeleteConfirmDialog
         open={lotASupprimer !== null}

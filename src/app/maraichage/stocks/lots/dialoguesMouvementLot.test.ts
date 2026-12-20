@@ -151,6 +151,7 @@ describe("menu « Actions du lot »", () => {
         onSupprimer: rien,
         onAjuster: rien,
         onSortir: rien,
+        onHistorique: rien,
       }),
     )
   it("le déclencheur garde son nom et une cible de 44 px sur mobile", () => {
