@@ -21,6 +21,7 @@ function lot(patch: Partial<LotListe> = {}): LotListe {
     dateEntree: "2026-03-10T00:00:00.000Z",
     quantiteInitiale: 1500,
     quantiteRestante: 100,
+    nbMouvements: 0,
     prixTotal: null,
     viabiliteMois: 24,
     dateLimite: "2028-03-10T00:00:00.000Z",

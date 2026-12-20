@@ -25,6 +25,7 @@ import {
   formaterReste,
   LIBELLES_STATUT_LIMITE,
   libelleNumeroLot,
+  estLotEpuise,
   libelleOrigine,
   resteEnGrammes,
   statutDateLimite,
@@ -100,9 +101,12 @@ export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifi
               <TableCell className={cellule}>{numero}</TableCell>
               <TableCell className={cellule}>{formaterDateLot(lot.dateEntree)}</TableCell>
               <TableCell className={cellule}>
-                <p>
-                  <span className="font-semibold">{reste.nombre}</span>
-                  <span className="text-muted-foreground"> {reste.unite}</span>
+                <p className="flex flex-wrap items-center gap-2">
+                  <span>
+                    <span className="font-semibold">{reste.nombre}</span>
+                    <span className="text-muted-foreground"> {reste.unite}</span>
+                  </span>
+                  {estLotEpuise(lot) && <Badge variant="secondary">Épuisé</Badge>}
                 </p>
                 {grammes && <p className="text-xs text-muted-foreground">{grammes}</p>}
               </TableCell>

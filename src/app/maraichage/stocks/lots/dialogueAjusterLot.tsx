@@ -38,7 +38,7 @@ interface PropsDialogueAjusterLot {
   lot: LotListe | null
   onOpenChange: (ouvert: boolean) => void
   /** Appelé après un enregistrement réussi, avec le message à montrer, avant la fermeture. */
-  onEnregistre: (message: string) => void | Promise<void>
+  onEnregistre: (message: string, resteLot: number) => void | Promise<void>
 }
 
 interface PropsCorps extends Omit<PropsDialogueAjusterLot, "lot"> {
@@ -81,7 +81,8 @@ function CorpsDialogueAjusterLot({ lot, onOpenChange, onEnregistre }: PropsCorps
         setErreur(resultat.error)
         return
       }
-      await onEnregistre(messageAjustement(nomVariete, resultat.resteLot ?? nouvelleQuantite, resultat.stockNbGraines))
+      const resteLot = resultat.resteLot ?? nouvelleQuantite
+      await onEnregistre(messageAjustement(nomVariete, resteLot, resultat.stockNbGraines), resteLot)
       onOpenChange(false)
     } finally {
       verrou.current = false

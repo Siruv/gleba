@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { formulaireDepuisLot } from "@/lib/semences/edition-lot"
 import type { LotListe } from "@/lib/semences/liste-lots"
 import { ChampsLot, MESSAGE_QUANTITE_FIGEE } from "./champsLot"
-import { EtatChargementLots, EtatErreurLots, EtatVideLots } from "./etatsLots"
+import { EtatChargementLots, EtatErreurLots, EtatTousEpuises, EtatVideLots, NoteLotsEpuisesMasques } from "./etatsLots"
 import { FiltresLots } from "./filtresLots"
 import { TableauLots } from "./tableauLots"
 
@@ -21,6 +21,7 @@ function lot(patch: Partial<LotListe> & { id: string }): LotListe {
     dateEntree: "2026-03-10T00:00:00.000Z",
     quantiteInitiale: 1500,
     quantiteRestante: 1200,
+    nbMouvements: 0,
     prixTotal: null,
     viabiliteMois: 24,
     dateLimite: "2028-03-10T00:00:00.000Z",
@@ -98,7 +99,32 @@ describe("tableau des lots", () => {
   })
 })
 
+describe("lots épuisés dans le tableau", () => {
+  it("badge « Épuisé » gris à côté de « Reste », qui vaut 0 graine", () => {
+    const h = tableau([lot({ id: "a", quantiteRestante: 0 })])
+    expect(h).toContain('<span class="font-semibold">0</span><span class="text-muted-foreground"> graine</span>')
+    expect(h).toMatch(/>Épuisé<\/div>/)
+    expect(h).toMatch(/<div[^>]*bg-secondary[^>]*>Épuisé<\/div>/)
+  })
+  it("pas de badge pour un lot qui contient des graines", () => {
+    expect(tableau([lot({ id: "a", quantiteRestante: 3 })])).not.toContain("Épuisé")
+  })
+  it("le menu du lot ne change pas : mêmes entrées, même ordre", () => {
+    const h = tableau([lot({ id: "a", quantiteRestante: 0 })])
+    expect(h).toContain("Actions du lot Marmande #MR-22")
+  })
+})
+
 describe("états de la vue", () => {
+  it("tous les lots épuisés et masqués : texte qui renvoie à l'interrupteur", () => {
+    const h = renderToStaticMarkup(createElement(EtatTousEpuises))
+    expect(h).toContain("Tous vos lots sont épuisés. Activez « Afficher les lots épuisés » pour les voir.")
+  })
+  it("compteur des lots épuisés masqués : visible en texte, absent à zéro", () => {
+    expect(renderToStaticMarkup(createElement(NoteLotsEpuisesMasques, { nombre: 2 }))).toContain("2 lots épuisés masqués.")
+    expect(renderToStaticMarkup(createElement(NoteLotsEpuisesMasques, { nombre: 1 }))).toContain("1 lot épuisé masqué.")
+    expect(renderToStaticMarkup(createElement(NoteLotsEpuisesMasques, { nombre: 0 }))).toBe("")
+  })
   it("vide : texte et bouton « Ajouter des lots » en contour vers la page d'ajout", () => {
     const h = renderToStaticMarkup(createElement(EtatVideLots))
     expect(h).toContain("Aucun lot pour l&#x27;instant. Ajoutez le premier sachet reçu.")
@@ -121,16 +147,28 @@ describe("états de la vue", () => {
 
 describe("filtres de la vue", () => {
   const options = { fournisseurs: ["Agrosemens", "Biaugerme"], especes: [{ id: "Tomate", nom: "Tomate" }] }
-  const rendre = (varieteNom: string | null) =>
+  const rendre = (varieteNom: string | null, epuises = false) =>
     renderToStaticMarkup(
       createElement(FiltresLots, {
         filtres: { recherche: "", fournisseurId: "", especeId: "", varieteId: varieteNom ? "v1" : "" },
         ...options,
         varieteNom,
+        epuises,
         onChange: rien,
+        onEpuisesChange: rien,
         onRetirerVariete: rien,
       }),
     )
+  it("interrupteur « Afficher les lots épuisés » : libellé visible, éteint par défaut, cible de 44 px sur mobile", () => {
+    const h = rendre(null)
+    expect(h).toContain("Afficher les lots épuisés")
+    expect(h).toContain('role="switch"')
+    expect(h).toContain('aria-checked="false"')
+    expect(h).toContain("min-h-11")
+  })
+  it("interrupteur allumé quand les lots épuisés sont affichés", () => {
+    expect(rendre(null, true)).toContain('aria-checked="true"')
+  })
   it("recherche, fournisseur et espèce", () => {
     const h = rendre(null)
     expect(h).toContain('aria-label="Rechercher dans les lots"')

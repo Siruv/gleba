@@ -63,6 +63,8 @@ interface Props {
   warning?: string
   /** Remplace la phrase « Vous êtes sur le point de supprimer … » par un texte propre à l'écran */
   message?: string
+  /** Libellé du bouton de confirmation (par défaut : « Supprimer définitivement ») */
+  confirmLabel?: string
   /** Callback appelé quand l'utilisateur confirme */
   onConfirm: () => Promise<void | boolean> | void | boolean
   /**
@@ -82,6 +84,7 @@ export function DeleteConfirmDialog({
   dependencies = [],
   warning,
   message,
+  confirmLabel,
   onConfirm,
   onArchive,
   archiveLabel,
@@ -198,7 +201,7 @@ export function DeleteConfirmDialog({
                 Suppression...
               </>
             ) : (
-              "Supprimer définitivement"
+              confirmLabel ?? "Supprimer définitivement"
             )}
           </Button>
         </DialogFooter>

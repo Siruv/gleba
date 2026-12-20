@@ -20,7 +20,7 @@ type Fetch = typeof fetch
 
 export type ResultatModification = { ok: true } | { ok: false; error: string }
 export type ResultatSuppression =
-  | { ok: true; message: string | null; stockNbGraines: number | null }
+  | { ok: true; message: string | null; stockNbGraines: number | null; mouvementsEfface: number }
   | { ok: false; error: string }
 
 export type CorpsMouvement = CorpsAjustement | CorpsSortie
@@ -30,17 +30,23 @@ export type ResultatMouvement =
 
 const lienLot = (id: string) => `/api/semences/lots/${encodeURIComponent(id)}`
 
-/** Tous les lots du compte (le serveur les rend du plus récent au plus ancien). */
-export async function chargerLots(appel: Fetch = fetch): Promise<LotListe[]> {
+/**
+ * Les lots du compte (le serveur les rend du plus récent au plus ancien), sans
+ * les lots épuisés sauf `epuises` ; `epuisesMasques` en donne le nombre.
+ */
+export async function chargerLots(
+  { epuises = false }: { epuises?: boolean } = {},
+  appel: Fetch = fetch,
+): Promise<{ lots: LotListe[]; epuisesMasques: number }> {
   let reponse: Response
   try {
-    reponse = await appel("/api/semences/lots")
+    reponse = await appel(epuises ? "/api/semences/lots?epuises=1" : "/api/semences/lots")
   } catch {
     throw new Error(ERREUR_CHARGEMENT_LOTS)
   }
   const json = await reponse.json().catch(() => null)
   if (!reponse.ok || !Array.isArray(json?.data)) throw new Error(ERREUR_CHARGEMENT_LOTS)
-  return json.data
+  return { lots: json.data, epuisesMasques: typeof json.epuisesMasques === "number" ? json.epuisesMasques : 0 }
 }
 
 /** Un seul PATCH. L'échec rend le message du serveur, ou un message général hors réponse. */
@@ -60,11 +66,19 @@ export async function modifierLotApi(id: string, corps: CorpsModificationLot, ap
   return { ok: true }
 }
 
-/** Un seul DELETE. Rend le message du service (« Plus aucun lot… ») et le nouveau nombre de graines. */
-export async function supprimerLotApi(id: string, appel: Fetch = fetch): Promise<ResultatSuppression> {
+/**
+ * Un seul DELETE (`avecHistorique` : `?avecHistorique=1`). Rend le message du
+ * service (« Plus aucun lot… »), le nouveau nombre de graines et le nombre de
+ * mouvements effacés.
+ */
+export async function supprimerLotApi(
+  id: string,
+  { avecHistorique = false }: { avecHistorique?: boolean } = {},
+  appel: Fetch = fetch,
+): Promise<ResultatSuppression> {
   let reponse: Response
   try {
-    reponse = await appel(lienLot(id), { method: "DELETE" })
+    reponse = await appel(`${lienLot(id)}${avecHistorique ? "?avecHistorique=1" : ""}`, { method: "DELETE" })
   } catch {
     return { ok: false, error: ERREUR_SUPPRESSION }
   }
@@ -75,6 +89,7 @@ export async function supprimerLotApi(id: string, appel: Fetch = fetch): Promise
     ok: true,
     message: typeof stock?.message === "string" ? stock.message : null,
     stockNbGraines: typeof stock?.stockNbGraines === "number" ? stock.stockNbGraines : null,
+    mouvementsEfface: typeof json?.data?.mouvementsEfface === "number" ? json.data.mouvementsEfface : 0,
   }
 }
 

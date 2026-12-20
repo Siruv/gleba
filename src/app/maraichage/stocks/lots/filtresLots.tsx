@@ -1,14 +1,17 @@
 "use client"
 
 /**
- * Filtres de la vue « Lots » : recherche, fournisseur, espèce. Quand l'écran
+ * Filtres de la vue « Lots » : recherche, fournisseur, espèce, interrupteur des lots
+ * épuisés (masqués par défaut). Quand l'écran
  * est ouvert depuis un lien « Voir les lots » (`?variete=`), une puce rappelle
  * la variété filtrée et permet de la retirer.
  */
 
+import { useId } from "react"
 import { Search, X } from "lucide-react"
 import { Input } from "@/components/ui/input"
 import { SelectNatif } from "@/components/ui/select-natif"
+import { Switch } from "@/components/ui/switch"
 import type { FiltresListeLots } from "@/lib/semences/liste-lots"
 
 interface PropsFiltresLots {
@@ -17,11 +20,15 @@ interface PropsFiltresLots {
   especes: ReadonlyArray<{ id: string; nom: string }>
   /** Nom de la variété filtrée par l'URL, ou `null` sans ce filtre. */
   varieteNom: string | null
+  /** Vrai : les lots épuisés (reste à zéro) sont affichés. */
+  epuises: boolean
   onChange: (patch: Partial<FiltresListeLots>) => void
+  onEpuisesChange: (epuises: boolean) => void
   onRetirerVariete: () => void
 }
 
-export function FiltresLots({ filtres, fournisseurs, especes, varieteNom, onChange, onRetirerVariete }: PropsFiltresLots) {
+export function FiltresLots({ filtres, fournisseurs, especes, varieteNom, epuises, onChange, onEpuisesChange, onRetirerVariete }: PropsFiltresLots) {
+  const idEpuises = useId()
   return (
     <div className="mb-4 flex flex-wrap items-center gap-3">
       <div className="relative w-full max-w-sm">
@@ -63,6 +70,10 @@ export function FiltresLots({ filtres, fournisseurs, especes, varieteNom, onChan
           ))}
         </SelectNatif>
       </div>
+      <label htmlFor={idEpuises} className="flex min-h-11 cursor-pointer items-center gap-2 text-sm sm:min-h-9">
+        <Switch id={idEpuises} checked={epuises} onCheckedChange={onEpuisesChange} />
+        Afficher les lots épuisés
+      </label>
       {varieteNom && (
         <span className="inline-flex items-center gap-1 rounded-md border bg-card py-1 pl-2.5 pr-1 text-sm">
           Variété : {varieteNom}

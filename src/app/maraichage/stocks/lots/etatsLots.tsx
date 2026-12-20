@@ -2,7 +2,7 @@
 
 /**
  * États de la vue « Lots » : chargement, vide (premier sachet à ajouter),
- * erreur avec nouvel essai. « Ajouter des lots » reste en contour : le seul
+ * tous les lots épuisés, compteur des lots masqués, erreur avec nouvel essai. « Ajouter des lots » reste en contour : le seul
  * bouton plein de l'écran est celui de la page.
  */
 
@@ -10,6 +10,7 @@ import Link from "next/link"
 import { Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { texteLotsEpuisesMasques } from "@/lib/semences/liste-lots"
 
 export const LIEN_AJOUT_LOTS = "/maraichage/stocks/lots/nouveau"
 
@@ -37,6 +38,21 @@ export function EtatVideLots() {
       </Button>
     </div>
   )
+}
+
+/** Tous les lots sont épuisés et l'interrupteur est éteint : le texte renvoie à l'interrupteur. */
+export function EtatTousEpuises() {
+  return (
+    <p className="py-8 text-center text-sm text-muted-foreground">
+      Tous vos lots sont épuisés. Activez « Afficher les lots épuisés » pour les voir.
+    </p>
+  )
+}
+
+/** « 2 lots épuisés masqués. », sous le tableau ; rien quand aucun lot n'est masqué. */
+export function NoteLotsEpuisesMasques({ nombre }: { nombre: number }) {
+  const texte = texteLotsEpuisesMasques(nombre)
+  return texte ? <p className="mt-3 text-sm text-muted-foreground">{texte}</p> : null
 }
 
 export function EtatErreurLots({ message, onReessayer }: { message: string; onReessayer: () => void }) {
