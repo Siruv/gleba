@@ -781,7 +781,7 @@ function StocksPageContent() {
                             // Avec lots, le nombre de graines est la somme des lots : lecture seule.
                             <div className="min-w-[60px] px-2 py-1">
                               <p>{v.stockNbGraines ?? 0} graines</p>
-                              <MentionTotalLots varieteId={v.id} nbLots={v.nbLots ?? 0} />
+                              <MentionTotalLots varieteId={v.id} nomVariete={v.varieteNom ?? v.id} nbLots={v.nbLots ?? 0} onHistoriqueChange={() => void fetchData(true)} />
                             </div>
                           ) : (
                             <>
