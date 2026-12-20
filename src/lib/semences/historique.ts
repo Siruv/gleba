@@ -121,9 +121,9 @@ export function lienMouvements(cible: { lotId: string } | { varieteId: string })
   return `/api/semences/mouvements?${filtre}&limite=500`
 }
 
-/** « Lot : #MR-22 », ou « Lot : - » sans numéro. */
+/** « Lot : #MR-22 », ou « Lot sans numéro ». */
 export function libelleLotMouvement(m: Pick<MouvementHistorique, 'lot'>): string {
-  return `Lot : ${libelleNumeroLot(m.lot.numeroLot)}`
+  return m.lot.numeroLot?.trim() ? `Lot : ${libelleNumeroLot(m.lot.numeroLot)}` : 'Lot sans numéro'
 }
 
 export const dateMouvement = (m: Pick<MouvementHistorique, 'date'>): string => formaterDateLot(m.date)

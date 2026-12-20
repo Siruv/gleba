@@ -93,15 +93,23 @@ describe("historique : liste", () => {
     const h = rendu({ avecLot: true })
     expect(h.match(/Lot : #MR-22/g)).toHaveLength(3)
   })
+  it("mode variété : une ligne de lot sans numéro affiche « Lot sans numéro », jamais « Lot : - »", () => {
+    const sansNumero = liste.map((m) => ({ ...m, lot: { ...m.lot, numeroLot: null } }))
+    const h = rendu({ avecLot: true, mouvements: sansNumero })
+    expect(h.match(/Lot sans numéro/g)).toHaveLength(3)
+    expect(h).not.toContain("Lot : -")
+  })
 })
 
 describe("historique : filtre", () => {
-  it("six puces, la courante est pressée, défilement horizontal, cibles de 44 px", () => {
+  it("sept puces, la courante est pressée, défilement horizontal sur mobile, passage à la ligne dès sm, cibles de 44 px", () => {
     const h = rendu({ filtre: "don" })
-    for (const l of ["Tous", "Pertes", "Dons", "Ventes", "Échanges", "Ajustements"]) expect(h).toContain(`>${l}<`)
+    for (const l of ["Tous", "Entrées", "Pertes", "Dons", "Ventes", "Échanges", "Ajustements"]) expect(h).toContain(`>${l}<`)
     expect(h.match(/aria-pressed="true"/g)).toHaveLength(1)
     expect(h).toMatch(/aria-pressed="true"[^>]*>Dons</)
     expect(h).toContain("overflow-x-auto")
+    expect(h).toContain("sm:flex-wrap")
+    expect(h).toContain("sm:overflow-visible")
     expect(h).toContain("whitespace-nowrap")
     expect(h).toContain("h-11")
   })
