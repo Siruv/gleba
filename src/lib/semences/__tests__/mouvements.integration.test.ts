@@ -356,6 +356,60 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await reels({ userId: A })).toBe(1)
   })
 
+  it('la migration des causes reprend les mouvements « à l\'ancienne » : résultat attendu, identique au deuxième passage', async () => {
+    const sql = readFileSync(path.join(process.cwd(), 'prisma/migrations/20261222090000_causes_mouvements_semences/migration.sql'), 'utf8')
+    const r = await creerLots(A, entete, [{ ...ligne(variete, 500), numeroLot: 'MR-1' }])
+    if (!r.ok) throw new Error(r.error)
+    const [lot] = r.lots
+    const ancien = (type: string, motif: string | null, notes: string | null, n: number) =>
+      prisma.mouvementSemences.create({
+        data: { userId: A, lotId: lot.id, varieteId: variete, date: jour('2026-12-01'), type, variation: -n, resteApres: 500 - n, motif, notes, cle: `ancien-${type}-${n}` },
+      })
+    const ids = {
+      recomptage: (await ancien('ajustement', 'Recomptage', 'Compté deux fois', 1)).id,
+      moisissure: (await ancien('ajustement', 'Perte ou moisissure', null, 2)).id,
+      germination: (await ancien('ajustement', 'Germination ratée', null, 3)).id,
+      erreur: (await ancien('ajustement', 'Erreur de saisie', null, 4)).id,
+      autre: (await ancien('ajustement', 'Autre', 'Sachet percé', 5)).id,
+      libre: (await ancien('ajustement', 'Vérifié au labo', null, 6)).id,
+      perteLibre: (await ancien('perte', 'souris', null, 7)).id,
+      perteVide: (await ancien('perte', null, null, 8)).id,
+      don: (await ancien('don', 'Pour Paul', null, 9)).id,
+      vente: (await ancien('vente', null, null, 10)).id,
+    }
+    // Avant la brique : ni cause ni numéro recopié.
+    await prisma.mouvementSemences.updateMany({ where: { userId: A }, data: { cause: null, lotNumero: null } })
+    const instructions = decouperInstructions(sql)
+    expect(instructions.length).toBeGreaterThanOrEqual(10)
+    const lire = async () => {
+      const lignes = await prisma.mouvementSemences.findMany({ where: { userId: A }, orderBy: { variation: 'desc' } })
+      return Object.fromEntries(lignes.map((m) => [m.id, [m.cause, m.motif, m.notes, m.lotNumero]]))
+    }
+    const attendu = {
+      [ids.recomptage]: ['recomptage', null, 'Compté deux fois', 'MR-1'],
+      [ids.moisissure]: ['moisissure_humidite', null, null, 'MR-1'],
+      [ids.germination]: ['germination_ratee', null, null, 'MR-1'],
+      [ids.erreur]: ['erreur_saisie', null, null, 'MR-1'],
+      [ids.autre]: ['autre', null, 'Sachet percé', 'MR-1'],
+      [ids.libre]: ['autre', 'Vérifié au labo', null, 'MR-1'],
+      [ids.perteLibre]: ['autre', 'souris', null, 'MR-1'],
+      [ids.perteVide]: ['autre', null, null, 'MR-1'],
+      [ids.don]: [null, 'Pour Paul', null, 'MR-1'],
+      [ids.vente]: [null, null, null, 'MR-1'],
+    }
+    let premier: unknown
+    for (let passage = 0; passage < 2; passage++) {
+      for (const instruction of instructions) await prisma.$executeRawUnsafe(instruction)
+      const etat = await lire()
+      expect(etat).toMatchObject(attendu)
+      // L'entrée initiale n'a pas de cause ; son numéro est recopié.
+      const entree = await prisma.mouvementSemences.findFirstOrThrow({ where: { lotId: lot.id, type: 'entree' } })
+      expect([entree.cause, entree.lotNumero]).toEqual([null, 'MR-1'])
+      if (passage === 0) premier = etat
+      else expect(etat).toEqual(premier)
+    }
+  })
+
   it('suppression du compte : lots et mouvements partent avec lui', async () => {
     const C = `mvt-c-${suffixe}`
     await prisma.user.create({ data: { id: C, email: `${C}@example.invalid` } })

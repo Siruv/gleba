@@ -4114,14 +4114,20 @@ model MouvementSemences {
   id         String      @id @default(cuid())
   userId     String      @map("user_id")
   user       User        @relation(fields: [userId], references: [id], onDelete: Cascade, map: "mouvements_semences_user_fk")
-  lotId      String      @map("lot_id")
-  lot        LotSemences @relation(fields: [lotId], references: [id], onDelete: Restrict, map: "mouvements_semences_lot_fk")
+  // NULL quand le lot a été supprimé : le mouvement reste dans l'historique de la variété
+  lotId      String?      @map("lot_id")
+  lot        LotSemences? @relation(fields: [lotId], references: [id], onDelete: SetNull, map: "mouvements_semences_lot_fk")
+  // Numéro du lot recopié, pour l'afficher après la suppression du lot
+  lotNumero  String?     @map("lot_numero")
   // Copie de la variété du lot, pour filtrer l'historique d'une variété
   varieteId  String      @map("variete_id")
   date       DateTime    @default(now()) @map("date") @db.Date
   type       String      @map("type") // entree|perte|don|vente|echange|ajustement (semis : brique C)
   variation  Int         @map("variation")
   resteApres Int         @map("reste_apres")
+  // Cause structurée (ajustement et perte seulement), code de `src/lib/semences/causes.ts`
+  cause      String?     @map("cause")
+  // Complément libre (précision, ou « à qui, pourquoi ? »)
   motif      String?     @map("motif")
   notes      String?     @map("notes")
   // Clé d'idempotence fournie par le client, unique par utilisateur

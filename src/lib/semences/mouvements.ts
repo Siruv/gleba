@@ -36,6 +36,7 @@ export const MESSAGE_QUANTITE_SORTIE = 'La quantité doit être un nombre entier
 export const MESSAGE_NOUVELLE_QUANTITE = 'La nouvelle quantité doit être un nombre entier, zéro ou plus.'
 export const MESSAGE_PAS_LE_DERNIER =
   "Ce mouvement n'est pas le dernier de son lot : annulez d'abord les mouvements plus récents."
+export const MESSAGE_MOUVEMENT_DETACHE = "Ce mouvement appartient à un lot supprimé : il ne s'annule pas."
 export const MESSAGE_LOT_MODIFIE = "Le lot vient d'être modifié : rechargez et recommencez."
 
 type Db = Prisma.TransactionClient
@@ -116,6 +117,7 @@ async function appliquerVariation(
     data: {
       userId,
       lotId: lot.id,
+      lotNumero: lot.numeroLot,
       varieteId: lot.varieteId,
       date: jourUtc(mouvement.date ?? new Date()),
       type: mouvement.type,
@@ -133,7 +135,7 @@ async function appliquerVariation(
 /** Mouvement déjà enregistré sous cette clé : rendu tel quel, avec l'état courant du lot et de la variété, sans écriture. */
 async function mouvementDeLaCle(db: Db | typeof prisma, userId: string, cle: string): Promise<EcritureMouvement | null> {
   const existant = await db.mouvementSemences.findUnique({ where: { userId_cle: { userId, cle } } })
-  if (!existant) return null
+  if (!existant?.lotId) return null
   const lot = await db.lotSemences.findFirst({ where: { id: existant.lotId, userId } })
   if (!lot) return null
   const lots = await db.lotSemences.findMany({ where: { userId, varieteId: lot.varieteId }, select: { quantiteRestante: true } })
@@ -220,6 +222,7 @@ export async function annulerMouvement(userId: string, id: string) {
       const mouvement = await tx.mouvementSemences.findFirst({ where: { id, userId } })
       if (!mouvement) throw new ErreurJournal(404, 'Mouvement introuvable.')
       if (mouvement.type === TYPE_ENTREE) throw new ErreurJournal(409, MESSAGE_ENTREE_NON_ANNULABLE)
+      if (mouvement.lotId === null) throw new ErreurJournal(409, MESSAGE_MOUVEMENT_DETACHE)
       const dernier = await tx.mouvementSemences.findFirst({
         where: { lotId: mouvement.lotId, ...HORS_ENTREE },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

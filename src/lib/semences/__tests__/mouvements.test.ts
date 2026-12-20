@@ -9,7 +9,8 @@ type Lot = { id: string; userId: string; varieteId: string; numeroLot: string | 
 type Mouvement = {
   id: string
   userId: string
-  lotId: string
+  lotId: string | null
+  lotNumero?: string | null
   varieteId: string
   date: Date
   type: string
@@ -362,6 +363,29 @@ describe('annulerMouvement', () => {
     const mine = await enregistrerSortie('u1', sortie())
     if (!mine.ok) throw new Error('préparation')
     expect(await annulerMouvement('u2', mine.mouvement.id)).toEqual({ ok: false, status: 404, error: 'Mouvement introuvable.' })
+    expect(base.etat.mouvements).toHaveLength(1)
+  })
+})
+
+describe('lot détaché et numéro recopié', () => {
+  it('chaque mouvement recopie le numéro de son lot à sa création', async () => {
+    const r = await enregistrerSortie('u1', sortie({ lotId: 'lot-2', quantite: 5 }))
+    if (!r.ok) throw new Error('préparation')
+    expect(r.mouvement.lotNumero).toBe('L2')
+    const a = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 80 })
+    expect(a.ok && a.mouvement.lotNumero).toBe('L1')
+  })
+
+  it('un mouvement dont le lot est supprimé (lot_id NULL) ne s\'annule pas', async () => {
+    base.etat.mouvements.push({
+      id: 'm-orphelin', userId: 'u1', lotId: null, lotNumero: 'L9', varieteId: 'tomate-a', date: jour('2026-12-01'),
+      type: 'perte', variation: -5, resteApres: 0, motif: null, notes: null, cle: null, createdAt: new Date(2026, 11, 1), seq: 1,
+    })
+    expect(await annulerMouvement('u1', 'm-orphelin')).toEqual({
+      ok: false,
+      status: 409,
+      error: 'Ce mouvement appartient à un lot supprimé : il ne s\'annule pas.',
+    })
     expect(base.etat.mouvements).toHaveLength(1)
   })
 })
