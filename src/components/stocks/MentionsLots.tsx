@@ -2,20 +2,45 @@
 
 /**
  * Mentions sous un nombre de graines : « Total de vos N lots » avec le lien
- * « Voir les lots » quand la variété a des lots, aide « Ajoutez un lot » quand
+ * « Voir les lots » et le bouton « Voir l'historique » (dialogue des mouvements
+ * de tous les lots de la variété) quand la variété a des lots, aide « Ajoutez un lot » quand
  * elle n'en a pas. Partagées par la page Stocks et le dialogue de variété.
  */
 
+import * as React from "react"
 import Link from "next/link"
+import { DialogueHistorique } from "@/app/maraichage/stocks/lots/historiqueLot"
 import { lienAjouterLot, lienVoirLots, libelleTotalLots } from "@/lib/semences/liens-lots"
 
-export function MentionTotalLots({ varieteId, nbLots }: { varieteId: string; nbLots: number }) {
+interface PropsMentionTotalLots {
+  varieteId: string
+  nomVariete: string
+  nbLots: number
+  /** Appelé après l'annulation d'un mouvement : les totaux affichés sont à relire. */
+  onHistoriqueChange?: () => void
+}
+
+export function MentionTotalLots({ varieteId, nomVariete, nbLots, onHistoriqueChange }: PropsMentionTotalLots) {
+  const [historiqueOuvert, setHistoriqueOuvert] = React.useState(false)
   return (
     <p className="text-xs text-muted-foreground">
       {libelleTotalLots(nbLots)}.{" "}
       <Link href={lienVoirLots(varieteId)} className="underline underline-offset-2 hover:text-foreground">
         Voir les lots
       </Link>
+      {" · "}
+      <button
+        type="button"
+        className="inline-flex min-h-11 items-center underline underline-offset-2 hover:text-foreground sm:min-h-0"
+        onClick={() => setHistoriqueOuvert(true)}
+      >
+        Voir l&apos;historique
+      </button>
+      <DialogueHistorique
+        cible={historiqueOuvert ? { genre: "variete", varieteId, nomVariete } : null}
+        onOpenChange={setHistoriqueOuvert}
+        onChange={onHistoriqueChange}
+      />
     </p>
   )
 }

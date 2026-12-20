@@ -5,7 +5,7 @@ import { ChampsStockVariete, type ValeursStockVariete } from "./champsStockVarie
 
 const vide: ValeursStockVariete = { nbGrainesG: "", prixGraine: "", stockGraines: "", stockNbGraines: "", stockPlants: "" }
 
-function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; varieteId?: string | null } = {}) {
+function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; varieteId?: string | null; nomVariete?: string } = {}) {
   return renderToStaticMarkup(
     createElement(ChampsStockVariete, { valeurs: { ...vide, ...valeurs }, onChange: () => {}, catalogueVerrouille, ...lots }),
   )
@@ -88,6 +88,11 @@ describe("section « Graines et plants » du dialogue de variété", () => {
       expect(h).toMatch(/<input[^>]*readonly=""[^>]*value="1200"|<input[^>]*value="1200"[^>]*readonly=""/)
       expect(h.match(/readonly=""/g)).toHaveLength(1)
       expect(texte(h)).not.toContain("Vous suivez des sachets")
+    })
+    it("variété AVEC lots : « Voir l'historique » à côté de « Voir les lots »", () => {
+      const h = rendre({ stockNbGraines: "1200" }, false, { nbLots: 3, varieteId: "v1", nomVariete: "Marmande" })
+      expect(h).toContain("Voir l&#x27;historique</button>")
+      expect(rendre({}, false, { nbLots: 0, varieteId: "v1", nomVariete: "Marmande" })).not.toContain("historique")
     })
     it("variété AVEC lots : poids et plants restent saisissables, l'alignement de la grille est inchangé", () => {
       const h = rendre({ stockNbGraines: "1200" }, false, { nbLots: 2, varieteId: "v1" })

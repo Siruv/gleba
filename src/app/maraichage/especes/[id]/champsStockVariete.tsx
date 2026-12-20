@@ -10,7 +10,7 @@
  *
  * Une variété avec lots a son nombre de graines en lecture seule (c'est la
  * somme de ses lots) : le champ garde sa place et sa hauteur, la mention
- * « Total de vos N lots » et le lien vers les lots passent sous la grille.
+ * « Total de vos N lots », le lien vers les lots et celui vers leur historique passent sous la grille.
  * Sans lot, une aide propose d'en ajouter un.
  */
 
@@ -35,6 +35,10 @@ interface PropsChampsStockVariete {
   nbLots?: number
   /** Variété ouverte ; `null` pour une variété pas encore créée (pas de lien vers ses lots). */
   varieteId?: string | null
+  /** Nom de la variété ouverte, pour le titre de son historique. */
+  nomVariete?: string
+  /** Appelé après l'annulation d'un mouvement depuis l'historique. */
+  onHistoriqueChange?: () => void
 }
 
 /** « Repère : environ 0,11 g (35 graines à 325 graines/g), non enregistré. » ou null. */
@@ -49,7 +53,7 @@ function reperePoids(nbGrainesG: string, nbGraines: string): string | null {
   return `Repère : environ ${g} g (${n} graine${stockNbGraines > 1 ? "s" : ""} à ${gg} graines/g), non enregistré.`
 }
 
-export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, varieteId = null }: PropsChampsStockVariete) {
+export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, varieteId = null, nomVariete, onHistoriqueChange }: PropsChampsStockVariete) {
   const avecLots = nbLots > 0
   const repere = reperePoids(valeurs.nbGrainesG, valeurs.stockNbGraines)
   return (
@@ -120,7 +124,7 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
           </div>
         </div>
         {avecLots && varieteId ? (
-          <MentionTotalLots varieteId={varieteId} nbLots={nbLots} />
+          <MentionTotalLots varieteId={varieteId} nomVariete={nomVariete ?? varieteId} nbLots={nbLots} onHistoriqueChange={onHistoriqueChange} />
         ) : (
           <>
             <p className="text-xs text-muted-foreground">

@@ -1937,6 +1937,8 @@ export default function EditEspecePage() {
                 catalogueVerrouille={catalogueVerrouille}
                 nbLots={editingVariete?.nbLots ?? 0}
                 varieteId={editingVariete?.id ?? null}
+                nomVariete={editingVariete?.nom ?? editingVariete?.id}
+                onHistoriqueChange={() => void reloadVarietes()}
               />
 
               <div>
