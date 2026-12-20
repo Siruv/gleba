@@ -189,6 +189,7 @@ model User {
   // Relations stocks per-user (multi-tenancy)
   userStockVarietes     UserStockVariete[]
   lotsSemences          LotSemences[]
+  mouvementsSemences    MouvementSemences[]
   userStockFertilisants UserStockFertilisant[]
   userStockAliments     UserStockAliment[]
   userStockEspeces      UserStockEspece[]
@@ -4097,10 +4098,39 @@ model LotSemences {
   notes         String?
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
+  mouvements    MouvementSemences[]
 
   @@index([userId, varieteId])
   @@index([userId, dateLimite])
   @@map("lots_semences")
+}
+
+/// Mouvements de stock de semences (journal, brique B). `variation` est signée
+/// (négative pour une sortie), `resteApres` est le reste du lot après le
+/// mouvement. `type` est un texte : le type `semis` s'ajoutera à la brique C.
+model MouvementSemences {
+  id         String      @id @default(cuid())
+  userId     String      @map("user_id")
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade, map: "mouvements_semences_user_fk")
+  lotId      String      @map("lot_id")
+  lot        LotSemences @relation(fields: [lotId], references: [id], onDelete: Restrict, map: "mouvements_semences_lot_fk")
+  // Copie de la variété du lot, pour filtrer l'historique d'une variété
+  varieteId  String      @map("variete_id")
+  date       DateTime    @default(now()) @map("date") @db.Date
+  type       String      @map("type") // perte|don|vente|echange|ajustement (semis : brique C)
+  variation  Int         @map("variation")
+  resteApres Int         @map("reste_apres")
+  motif      String?     @map("motif")
+  notes      String?     @map("notes")
+  // Clé d'idempotence fournie par le client, unique par utilisateur
+  cle        String?     @map("cle")
+  createdAt  DateTime    @default(now()) @map("created_at")
+
+  @@unique([userId, cle], map: "mouvements_semences_user_cle_key")
+  @@index([userId, date], map: "mouvements_semences_user_date_idx")
+  @@index([lotId], map: "mouvements_semences_lot_idx")
+  @@index([userId, varieteId], map: "mouvements_semences_user_variete_idx")
+  @@map("mouvements_semences")
 }
 
 /// Stock de fertilisants par utilisateur

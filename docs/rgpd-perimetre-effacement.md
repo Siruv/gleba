@@ -14,7 +14,7 @@
 
 ## Résumé
 
-184 modèles Prisma classés : 70 à effacer, 93 à conserver, 0 à anonymiser, 21 hors périmètre. 45 modèles portent un point à valider par Guillaume.
+185 modèles Prisma classés : 71 à effacer, 93 à conserver, 0 à anonymiser, 21 hors périmètre. 45 modèles portent un point à valider par Guillaume.
 
 Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la reprise des référentiels partagés par « Communauté Gleba » et la signature « Ancien membre » des versions publiées s’appliquent à la suppression du compte (`reprendreReferentielCommunaute`, `src/lib/account-lifecycle.ts`).
 
@@ -190,6 +190,7 @@ Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la r
 |---|---|---|---|---|---|---|---|
 | `UserStockVariete` | Effacer | proprietaire | Stock de semences et plants. | — | — | — | — |
 | `LotSemences` | Effacer | proprietaire | Lots de semences entrés en stock (journal de semences). | — | — | — | — |
+| `MouvementSemences` | Effacer | proprietaire | Mouvements de stock de semences : pertes, dons, ventes, échanges et recomptages (journal de semences). | — | — | — | — |
 | `UserStockFertilisant` | Effacer | proprietaire | Stock de fertilisants. | — | — | — | — |
 | `UserStockAliment` | Effacer | proprietaire | Stock d’aliments. | — | — | — | — |
 | `UserStockEspece` | Effacer | proprietaire | Stock de récoltes par espèce. | — | — | — | — |
