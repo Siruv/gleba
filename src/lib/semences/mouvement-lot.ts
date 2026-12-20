@@ -44,6 +44,37 @@ export interface CorpsAjustement {
   cle: string
 }
 
+export type TypeSortieLot = 'perte' | 'don' | 'vente' | 'echange'
+
+export const TYPES_SORTIE_LOT: ReadonlyArray<{ valeur: TypeSortieLot; libelle: string; bouton: string }> = [
+  { valeur: 'perte', libelle: 'Perte', bouton: 'Enregistrer la perte' },
+  { valeur: 'don', libelle: 'Don', bouton: 'Enregistrer le don' },
+  { valeur: 'vente', libelle: 'Vente', bouton: 'Enregistrer la vente' },
+  { valeur: 'echange', libelle: 'Échange', bouton: "Enregistrer l'échange" },
+]
+
+/** Saisie du dialogue « Sortir des graines », en texte comme les champs. */
+export interface SaisieSortie {
+  type: TypeSortieLot
+  quantite: string
+  /** JJ/MM/AAAA */
+  date: string
+  /** « À qui, pourquoi ? » : une ligne libre, facultative. */
+  motif: string
+}
+
+export type EtatSortie = 'attente' | 'trop' | 'pret'
+
+/** Corps de `POST /api/semences/mouvements` pour une sortie. */
+export interface CorpsSortie {
+  type: TypeSortieLot
+  lotId: string
+  quantite: number
+  date: string
+  motif?: string
+  cle: string
+}
+
 const MOINS = '\u2212'
 const texteOuUndefined = (valeur: string) => valeur.trim() || undefined
 
@@ -109,6 +140,37 @@ export function corpsAjustement(entree: {
   }
 }
 
+/** Le bouton se nomme selon le type : « Enregistrer la perte », « Enregistrer le don »... */
+export function libelleBoutonSortie(type: TypeSortieLot): string {
+  return TYPES_SORTIE_LOT.find((t) => t.valeur === type)?.bouton ?? 'Enregistrer la sortie'
+}
+
+/** Quantité > 0 et au plus le reste du lot ; au-delà, « trop » (bouton grisé, texte visible). */
+export function etatSortie(reste: number, saisie: string): EtatSortie {
+  const quantite = lireQuantite(saisie)
+  if (quantite === null || quantite === 0) return 'attente'
+  return quantite > reste ? 'trop' : 'pret'
+}
+
+export function corpsSortie(entree: {
+  lotId: string
+  type: TypeSortieLot
+  quantite: number
+  date: string
+  motif: string
+  cle: string
+}): CorpsSortie {
+  const motif = texteOuUndefined(entree.motif)
+  return {
+    type: entree.type,
+    lotId: entree.lotId,
+    quantite: entree.quantite,
+    date: entree.date,
+    ...(motif ? { motif } : {}),
+    cle: entree.cle,
+  }
+}
+
 const phraseTotal = (nomVariete: string, total: number | null) => {
   if (total === null) return ''
   const { nombre, unite } = formaterReste(total)
@@ -119,6 +181,13 @@ const phraseTotal = (nomVariete: string, total: number | null) => {
 export function messageAjustement(nomVariete: string, resteLot: number, totalVariete: number | null): string {
   const { nombre, unite } = formaterReste(resteLot)
   return `Stock ajusté : ${nombre} ${unite} dans ce lot.${phraseTotal(nomVariete, totalVariete)}`
+}
+
+/** « Sortie enregistrée : il reste 30 graines dans ce lot. Total de Marmande : 130 graines. » */
+export function messageSortie(nomVariete: string, resteLot: number, totalVariete: number | null): string {
+  const { nombre, unite } = formaterReste(resteLot)
+  const reste = resteLot === 0 ? 'ce lot est vide' : `il reste ${nombre} ${unite} dans ce lot`
+  return `Sortie enregistrée : ${reste}.${phraseTotal(nomVariete, totalVariete)}`
 }
 
 /** « Ajuster le stock : Marmande #MR-22 » ; sans n° de lot, la variété seule. */

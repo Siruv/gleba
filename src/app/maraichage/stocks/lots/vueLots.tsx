@@ -2,7 +2,7 @@
 
 /**
  * Vue « Lots » de l'onglet des semences (page Stocks, `?vue=lots`) : liste des
- * lots du compte, filtres, modification et ajustement du stock (dialogues) et
+ * lots du compte, filtres, modification, ajustement du stock et sorties de graines (dialogues) et
  * suppression (dialogue de confirmation). Le nombre de graines des variétés vient des lots : après une
  * modification ou une suppression, `onLotsChange` fait relire les stocks.
  */
@@ -28,6 +28,7 @@ import {
 } from "./chargementLots"
 import { DialogueAjusterLot } from "./dialogueAjusterLot"
 import { DialogueLot } from "./dialogueLot"
+import { DialogueSortieLot } from "./dialogueSortieLot"
 import { EtatChargementLots, EtatErreurLots, EtatVideLots } from "./etatsLots"
 import { FiltresLots } from "./filtresLots"
 import { chargerFournisseurs } from "./nouveau/envoiLots"
@@ -56,6 +57,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
   const [fournisseursActifs, setFournisseursActifs] = React.useState<string[]>([])
   const [lotAModifier, setLotAModifier] = React.useState<LotListe | null>(null)
   const [lotAAjuster, setLotAAjuster] = React.useState<LotListe | null>(null)
+  const [lotASortir, setLotASortir] = React.useState<LotListe | null>(null)
   const [lotASupprimer, setLotASupprimer] = React.useState<LotListe | null>(null)
 
   // `silencieux` : relecture après une modification, sans repasser en chargement.
@@ -131,7 +133,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
       {lotsAffiches.length === 0 ? (
         <p className="py-8 text-center text-sm text-muted-foreground">Aucun lot ne correspond à ces filtres.</p>
       ) : (
-        <TableauLots lots={lotsAffiches} nomEspece={nomEspece} onModifier={setLotAModifier} onAjuster={setLotAAjuster} onSupprimer={setLotASupprimer} />
+        <TableauLots lots={lotsAffiches} nomEspece={nomEspece} onModifier={setLotAModifier} onAjuster={setLotAAjuster} onSortir={setLotASortir} onSupprimer={setLotASupprimer} />
       )}
       <DialogueLot
         lot={lotAModifier}
@@ -149,6 +151,16 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
         lot={lotAAjuster}
         onOpenChange={(ouvert) => {
           if (!ouvert) setLotAAjuster(null)
+        }}
+        onEnregistre={async (message) => {
+          await apresChangement()
+          toast({ title: message })
+        }}
+      />
+      <DialogueSortieLot
+        lot={lotASortir}
+        onOpenChange={(ouvert) => {
+          if (!ouvert) setLotASortir(null)
         }}
         onEnregistre={async (message) => {
           await apresChangement()

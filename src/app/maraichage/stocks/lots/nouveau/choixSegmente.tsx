@@ -50,7 +50,7 @@ export function ChoixSegmente<V extends string>({
               <label
                 htmlFor={idOption}
                 className={cn(
-                  "relative flex h-9 cursor-pointer items-center text-xs font-medium first:rounded-l-md last:rounded-r-md",
+                  "relative flex h-11 cursor-pointer sm:h-9 items-center text-xs font-medium first:rounded-l-md last:rounded-r-md",
                   option.desactive && "cursor-not-allowed opacity-50",
                 )}
               >

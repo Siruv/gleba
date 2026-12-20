@@ -8,14 +8,19 @@ import { creerMouvementSchema } from '@/lib/validations/mouvementSemences'
 import {
   calculerEcart,
   corpsAjustement,
+  corpsSortie,
   creerCle,
   etatAjustement,
+  etatSortie,
   lectureEcart,
+  libelleBoutonSortie,
   lireDateMouvement,
   lireQuantite,
   messageAjustement,
+  messageSortie,
   MOTIFS_AJUSTEMENT,
   titreLot,
+  TYPES_SORTIE_LOT,
 } from '../mouvement-lot'
 
 const aujourdhui = new Date(2026, 11, 20)
@@ -69,6 +74,29 @@ describe("état du dialogue d'ajustement", () => {
   })
 })
 
+describe('état du dialogue de sortie', () => {
+  it('quantité > 0 et au plus le reste', () => {
+    expect(etatSortie(50, '')).toBe('attente')
+    expect(etatSortie(50, '0')).toBe('attente')
+    expect(etatSortie(50, '1')).toBe('pret')
+    expect(etatSortie(50, '50')).toBe('pret')
+    expect(etatSortie(50, '51')).toBe('trop')
+  })
+})
+
+describe('types de sortie et bouton', () => {
+  it('quatre types dans l’ordre demandé', () => {
+    expect(TYPES_SORTIE_LOT.map((t) => t.valeur)).toEqual(['perte', 'don', 'vente', 'echange'])
+    expect(TYPES_SORTIE_LOT.map((t) => t.libelle)).toEqual(['Perte', 'Don', 'Vente', 'Échange'])
+  })
+  it('le bouton se nomme selon le type', () => {
+    expect(libelleBoutonSortie('perte')).toBe('Enregistrer la perte')
+    expect(libelleBoutonSortie('don')).toBe('Enregistrer le don')
+    expect(libelleBoutonSortie('vente')).toBe('Enregistrer la vente')
+    expect(libelleBoutonSortie('echange')).toBe("Enregistrer l'échange")
+  })
+})
+
 describe('motifs du recomptage', () => {
   it('cinq motifs, Recomptage en premier', () => {
     expect(MOTIFS_AJUSTEMENT.map((m) => m.libelle)).toEqual([
@@ -119,12 +147,24 @@ describe('corps du POST', () => {
     expect(corps.motif).toBe('Recomptage')
     expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
   })
+  it('sortie : type, quantité, motif libre facultatif', () => {
+    const corps = corpsSortie({ lotId: 'l1', type: 'don', quantite: 20, date: '2026-12-20', motif: ' Voisin ', cle: 'c-2' })
+    expect(corps).toEqual({ type: 'don', lotId: 'l1', quantite: 20, date: '2026-12-20', motif: 'Voisin', cle: 'c-2' })
+    expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
+    expect(corpsSortie({ lotId: 'l1', type: 'perte', quantite: 1, date: '2026-12-20', motif: '', cle: 'c' }).motif).toBeUndefined()
+  })
 })
 
 describe('messages de succès', () => {
   it('ajustement', () => {
     expect(messageAjustement('Marmande', 88, 1288)).toBe(`Stock ajusté : 88 graines dans ce lot. Total de Marmande : 1${fin}288 graines.`)
     expect(messageAjustement('Marmande', 1, 1)).toBe('Stock ajusté : 1 graine dans ce lot. Total de Marmande : 1 graine.')
+  })
+  it('sortie', () => {
+    expect(messageSortie('Marmande', 30, 130)).toBe('Sortie enregistrée : il reste 30 graines dans ce lot. Total de Marmande : 130 graines.')
+  })
+  it('sortie qui vide le lot', () => {
+    expect(messageSortie('Marmande', 0, 100)).toBe('Sortie enregistrée : ce lot est vide. Total de Marmande : 100 graines.')
   })
   it('total inconnu : phrase sans le total', () => {
     expect(messageAjustement('Marmande', 88, null)).toBe('Stock ajusté : 88 graines dans ce lot.')
@@ -148,4 +188,3 @@ describe("clé d'idempotence", () => {
     expect(creerCle()).toMatch(/^[0-9a-f-]{36}$/)
   })
 })
-
