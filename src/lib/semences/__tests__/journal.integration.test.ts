@@ -143,7 +143,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     expect(r.ok).toBe(true)
     if (!r.ok) return
     const vide = r.lots.find((l) => l.quantiteRestante === 20)!
-    const sortie = await enregistrerSortie(A, { lotId: vide.id, type: 'perte', quantite: 20 })
+    const sortie = await enregistrerSortie(A, { lotId: vide.id, type: 'perte', cause: 'moisissure_humidite', quantite: 20 })
     expect(sortie.ok).toBe(true)
     const defaut = await listerLots(A, {})
     expect(defaut.lots.map((l) => l.id)).not.toContain(vide.id)

@@ -21,6 +21,7 @@ import {
   type ResultatJournal,
   type SynchroStock,
 } from './journal'
+import { verifierCause } from './causes'
 import { sommeRestes } from './lots'
 import { HORS_ENTREE, MESSAGE_ENTREE_NON_ANNULABLE, TYPE_ENTREE } from './type-entree'
 
@@ -44,6 +45,9 @@ type Db = Prisma.TransactionClient
 interface ChampsCommuns {
   lotId: string
   date?: Date
+  /** Code de `causes.ts` : obligatoire pour une perte et un ajustement, refusé pour les autres types. */
+  cause?: string | null
+  /** Complément libre : précision d'une cause, ou « à qui, pourquoi ? ». */
   motif?: string | null
   notes?: string | null
   cle?: string | null
@@ -62,6 +66,7 @@ export interface FiltresMouvements {
   varieteId?: string
   lotId?: string
   type?: string
+  cause?: string
   du?: Date
   au?: Date
   limite?: number
@@ -104,7 +109,7 @@ async function appliquerVariation(
   tx: Db,
   userId: string,
   lot: Lot,
-  mouvement: { type: TypeMouvement; variation: number } & Pick<ChampsCommuns, 'date' | 'motif' | 'notes' | 'cle'>,
+  mouvement: { type: TypeMouvement; variation: number } & Pick<ChampsCommuns, 'date' | 'cause' | 'motif' | 'notes' | 'cle'>,
 ): Promise<EcritureMouvement> {
   const resteApres = lot.quantiteRestante + mouvement.variation
   if (resteApres < 0) throw new ErreurJournal(409, messageReste(lot.quantiteRestante))
@@ -123,6 +128,7 @@ async function appliquerVariation(
       type: mouvement.type,
       variation: mouvement.variation,
       resteApres,
+      cause: texte(mouvement.cause),
       motif: texte(mouvement.motif),
       notes: texte(mouvement.notes),
       cle: texte(mouvement.cle),
@@ -183,12 +189,14 @@ async function ecrire(
   }
 }
 
-/** Sortie de graines d'un lot : perte, don, vente ou échange. Refusée (409) au-delà du reste. */
+/** Sortie de graines d'un lot : perte (avec cause), don, vente ou échange (sans cause). Refusée (409) au-delà du reste. */
 export function enregistrerSortie(userId: string, saisie: SortieSaisie) {
   return ecrire(userId, saisie.cle, async (tx) => {
     if (!(TYPES_SORTIE as readonly string[]).includes(saisie.type)) {
       throw new ErreurJournal(400, 'Choisissez le type de sortie : perte, don, vente ou échange.')
     }
+    const refusCause = verifierCause(saisie.type, saisie.cause)
+    if (refusCause) throw new ErreurJournal(400, refusCause)
     if (!Number.isInteger(saisie.quantite) || saisie.quantite <= 0) throw new ErreurJournal(400, MESSAGE_QUANTITE_SORTIE)
     const lot = await lireLotDe(tx, userId, saisie.lotId)
     if (saisie.quantite > lot.quantiteRestante) throw new ErreurJournal(409, messageReste(lot.quantiteRestante))
@@ -196,9 +204,11 @@ export function enregistrerSortie(userId: string, saisie: SortieSaisie) {
   })
 }
 
-/** Recomptage : le reste devient `nouvelleQuantite`, la variation est la différence. Refusé (400) si elle est nulle. */
+/** Recomptage : le reste devient `nouvelleQuantite`, la variation est la différence. Refusé (400) si elle est nulle ou sans cause valide. */
 export function ajusterLot(userId: string, saisie: AjustementSaisie) {
   return ecrire(userId, saisie.cle, async (tx) => {
+    const refusCause = verifierCause('ajustement', saisie.cause)
+    if (refusCause) throw new ErreurJournal(400, refusCause)
     if (!Number.isInteger(saisie.nouvelleQuantite) || saisie.nouvelleQuantite < 0) {
       throw new ErreurJournal(400, MESSAGE_NOUVELLE_QUANTITE)
     }
@@ -247,7 +257,10 @@ export async function annulerMouvement(userId: string, id: string) {
   }
 }
 
-/** Historique de l'utilisateur, le plus récent d'abord, avec le nom de variété et le numéro de lot. */
+/**
+ * Historique de l'utilisateur, le plus récent d'abord, avec le nom de variété et le numéro de lot.
+ * Les mouvements dont le lot a été supprimé (`lotId` NULL, `lot` NULL) sont rendus aussi.
+ */
 export async function listerMouvements(userId: string, filtres: FiltresMouvements) {
   const limite = Math.min(Math.max(Math.trunc(filtres.limite ?? LIMITE_MOUVEMENTS_DEFAUT) || 1, 1), LIMITE_MOUVEMENTS_MAX)
   const where: Prisma.MouvementSemencesWhereInput = {
@@ -255,6 +268,7 @@ export async function listerMouvements(userId: string, filtres: FiltresMouvement
     ...(filtres.varieteId ? { varieteId: filtres.varieteId } : {}),
     ...(filtres.lotId ? { lotId: filtres.lotId } : {}),
     ...(filtres.type ? { type: filtres.type } : {}),
+    ...(filtres.cause ? { cause: filtres.cause } : {}),
     ...(filtres.du || filtres.au
       ? { date: { ...(filtres.du ? { gte: jourUtc(filtres.du) } : {}), ...(filtres.au ? { lte: jourUtc(filtres.au) } : {}) } }
       : {}),

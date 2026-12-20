@@ -3,12 +3,15 @@
 /**
  * Champs du dialogue « Sortir des graines » : type en boutons radio visibles
  * (perte, don, vente, échange), quantité bornée par le reste du lot, date et une
- * ligne « À qui, pourquoi ? ». Le reste du lot est écrit en clair sous la
+ * ligne « À qui, pourquoi ? ». Une perte demande en plus sa cause (liste sans
+ * recomptage ni erreur de saisie) et la ligne devient une précision. Le reste du lot est écrit en clair sous la
  * quantité ; au-delà, le texte d'alerte dit pourquoi le bouton reste grisé.
  */
 
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import { SelectNatif } from "@/components/ui/select-natif"
+import { CAUSES_PERTE, type CodeCause } from "@/lib/semences/causes"
 import { formaterReste, type LotListe } from "@/lib/semences/liste-lots"
 import { etatSortie, TYPES_SORTIE_LOT, type SaisieSortie, type TypeSortieLot } from "@/lib/semences/mouvement-lot"
 import { ChampDateMouvement } from "./champDateMouvement"
@@ -67,8 +70,26 @@ export function ChampsSortieLot({ lot, saisie, onChange }: PropsChampsSortieLot)
 
       <ChampDateMouvement id="sortie-date" value={saisie.date} onChange={(date) => onChange({ date })} />
 
+      {saisie.type === "perte" && (
+        <div className="min-w-0 space-y-1.5">
+          <Label htmlFor="sortie-cause">Cause</Label>
+          <SelectNatif
+            id="sortie-cause"
+            className="h-11 sm:h-9"
+            value={saisie.cause}
+            onChange={(e) => onChange({ cause: e.target.value as CodeCause })}
+          >
+            {CAUSES_PERTE.map((cause) => (
+              <option key={cause.code} value={cause.code}>
+                {cause.libelle}
+              </option>
+            ))}
+          </SelectNatif>
+        </div>
+      )}
+
       <div className="min-w-0 space-y-1.5">
-        <Label htmlFor="sortie-motif">À qui, pourquoi ? (facultatif)</Label>
+        <Label htmlFor="sortie-motif">{saisie.type === "perte" ? "Précision (facultatif)" : "À qui, pourquoi ? (facultatif)"}</Label>
         <Input
           id="sortie-motif"
           type="text"

@@ -19,7 +19,8 @@ import {
   lireQuantite,
   messageAjustement,
   messageSortie,
-  MOTIFS_AJUSTEMENT,
+  CAUSE_PAR_DEFAUT_AJUSTEMENT,
+  CAUSE_PAR_DEFAUT_PERTE,
   titreLot,
   TYPES_SORTIE_LOT,
 } from '../mouvement-lot'
@@ -98,15 +99,10 @@ describe('types de sortie et bouton', () => {
   })
 })
 
-describe('motifs du recomptage', () => {
-  it('cinq motifs, Recomptage en premier', () => {
-    expect(MOTIFS_AJUSTEMENT.map((m) => m.libelle)).toEqual([
-      'Recomptage',
-      'Perte ou moisissure',
-      'Germination ratée',
-      'Erreur de saisie',
-      'Autre',
-    ])
+describe('cause par défaut', () => {
+  it('Recomptage pour un ajustement, Moisissure ou humidité pour une perte', () => {
+    expect(CAUSE_PAR_DEFAUT_AJUSTEMENT).toBe('recomptage')
+    expect(CAUSE_PAR_DEFAUT_PERTE).toBe('moisissure_humidite')
   })
 })
 
@@ -122,12 +118,12 @@ describe('date du mouvement', () => {
 })
 
 describe('corps du POST', () => {
-  it('ajustement : type, lot, nouvelle quantité, date, motif, précision en notes, clé', () => {
+  it('ajustement : type, lot, nouvelle quantité, date, cause en code, précision dans motif, clé', () => {
     const corps = corpsAjustement({
       lotId: 'l1',
       nouvelleQuantite: 88,
       date: '2026-12-20',
-      motif: 'perte_moisissure',
+      cause: 'moisissure_humidite',
       precision: '  Sachet humide ',
       cle: 'c-1',
     })
@@ -136,23 +132,34 @@ describe('corps du POST', () => {
       lotId: 'l1',
       nouvelleQuantite: 88,
       date: '2026-12-20',
-      motif: 'Perte ou moisissure',
-      notes: 'Sachet humide',
+      cause: 'moisissure_humidite',
+      motif: 'Sachet humide',
       cle: 'c-1',
     })
     expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
   })
-  it('ajustement sans précision : pas de notes', () => {
-    const corps = corpsAjustement({ lotId: 'l1', nouvelleQuantite: 0, date: '2026-12-20', motif: 'recomptage', precision: ' ', cle: 'c' })
-    expect(corps.notes).toBeUndefined()
-    expect(corps.motif).toBe('Recomptage')
+  it('ajustement sans précision : pas de motif, la cause suffit', () => {
+    const corps = corpsAjustement({ lotId: 'l1', nouvelleQuantite: 0, date: '2026-12-20', cause: 'recomptage', precision: ' ', cle: 'c' })
+    expect(corps.motif).toBeUndefined()
+    expect(corps.cause).toBe('recomptage')
     expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
   })
-  it('sortie : type, quantité, motif libre facultatif', () => {
-    const corps = corpsSortie({ lotId: 'l1', type: 'don', quantite: 20, date: '2026-12-20', motif: ' Voisin ', cle: 'c-2' })
+  it('sortie don : motif libre facultatif, jamais de cause (le serveur la refuse)', () => {
+    const corps = corpsSortie({ lotId: 'l1', type: 'don', quantite: 20, date: '2026-12-20', cause: 'autre', motif: ' Voisin ', cle: 'c-2' })
     expect(corps).toEqual({ type: 'don', lotId: 'l1', quantite: 20, date: '2026-12-20', motif: 'Voisin', cle: 'c-2' })
     expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
-    expect(corpsSortie({ lotId: 'l1', type: 'perte', quantite: 1, date: '2026-12-20', motif: '', cle: 'c' }).motif).toBeUndefined()
+  })
+  it('sortie perte : la cause part avec le corps, la précision est facultative', () => {
+    const corps = corpsSortie({ lotId: 'l1', type: 'perte', quantite: 1, date: '2026-12-20', cause: 'ravageur', motif: '', cle: 'c' })
+    expect(corps).toEqual({ type: 'perte', lotId: 'l1', quantite: 1, date: '2026-12-20', cause: 'ravageur', cle: 'c' })
+    expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
+  })
+  it('vente et échange : jamais de cause dans le corps, et le schéma du serveur accepte', () => {
+    for (const type of ['vente', 'echange'] as const) {
+      const corps = corpsSortie({ lotId: 'l1', type, quantite: 2, date: '2026-12-20', cause: 'autre', motif: '', cle: 'c' })
+      expect(corps).not.toHaveProperty('cause')
+      expect(creerMouvementSchema.safeParse(corps).success).toBe(true)
+    }
   })
 })
 

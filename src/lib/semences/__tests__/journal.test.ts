@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
       count: vi.fn(),
     },
     userStockVariete: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
-    mouvementSemences: { count: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
+    mouvementSemences: { count: vi.fn(), deleteMany: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
   }
   return { tx, transaction: vi.fn() }
 })
@@ -446,10 +446,9 @@ describe('supprimerLot', () => {
     expect(mocks.tx.lotSemences.delete).toHaveBeenCalledWith({ where: { id: 'lot-1' } })
     expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(40)
     expect(r.ok).toBe(true)
-    expect(r.ok && r.mouvementsEfface).toBe(0)
-    // Sans autre mouvement, la ligne d'entrée part avec le lot (clé Restrict), avant lui.
+    // L'entrée initiale part avec le lot, avant lui ; les autres mouvements, s'il y en a, restent (clé SET NULL).
     expect(mocks.tx.mouvementSemences.count).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: { not: 'entree' } } })
-    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' } })
+    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: 'entree' } })
   })
 
   it('dernier lot supprimé : le nombre est remis à zéro, le retour le dit', async () => {
@@ -471,79 +470,71 @@ describe('supprimerLot', () => {
 })
 
 describe('supprimerLot : lot avec historique', () => {
-  const lot = (quantiteRestante: number) => ({ id: 'lot-1', userId: 'u1', varieteId: 'tomate-a', quantiteRestante })
+  const lot = (quantiteRestante: number) => ({ id: 'lot-1', userId: 'u1', varieteId: 'tomate-a', numeroLot: 'MR-22', quantiteRestante })
 
-  it('épuisé, avec l\'option : efface les mouvements puis le lot dans la même transaction, resynchronise le total', async () => {
+  it('épuisé : recopie le numéro, efface seulement l\'entrée, puis supprime le lot ; l\'historique reste (aucune suppression de mouvement hors entrée)', async () => {
     const ordre: string[] = []
     mocks.tx.lotSemences.findFirst.mockResolvedValue(lot(0))
     mocks.tx.mouvementSemences.count.mockResolvedValue(3)
-    mocks.tx.mouvementSemences.deleteMany.mockImplementation(async () => {
-      ordre.push('mouvements')
+    mocks.tx.mouvementSemences.updateMany.mockImplementation(async () => {
+      ordre.push('numero')
       return { count: 3 }
+    })
+    mocks.tx.mouvementSemences.deleteMany.mockImplementation(async () => {
+      ordre.push('entree')
+      return { count: 1 }
     })
     mocks.tx.lotSemences.delete.mockImplementation(async () => {
       ordre.push('lot')
     })
     mocks.tx.lotSemences.findMany.mockResolvedValue([{ quantiteRestante: 40 }])
     mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 140 })
-    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
-    expect(mocks.transaction).toHaveBeenCalledTimes(1)
-    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' } })
-    expect(ordre).toEqual(['mouvements', 'lot'])
-    expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(40)
-    expect(r).toMatchObject({ ok: true, mouvementsEfface: 3 })
-  })
-
-  it('épuisé, sans l\'option : 409 avec le message qui la propose, rien n\'est effacé', async () => {
-    mocks.tx.lotSemences.findFirst.mockResolvedValue(lot(0))
-    mocks.tx.mouvementSemences.count.mockResolvedValue(3)
     const r = await supprimerLot('u1', 'lot-1')
-    expect(r).toEqual({
-      ok: false,
-      status: 409,
-      error: 'Ce lot est épuisé et a un historique : il est masqué de la liste. Vous pouvez aussi le supprimer avec son historique.',
-    })
-    expect(mocks.tx.mouvementSemences.deleteMany).not.toHaveBeenCalled()
-    expect(mocks.tx.lotSemences.delete).not.toHaveBeenCalled()
+    expect(mocks.transaction).toHaveBeenCalledTimes(1)
+    expect(mocks.tx.mouvementSemences.updateMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' }, data: { lotNumero: 'MR-22' } })
+    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledTimes(1)
+    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: 'entree' } })
+    expect(ordre).toEqual(['numero', 'entree', 'lot'])
+    expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(40)
+    expect(r.ok).toBe(true)
+    expect(r).not.toHaveProperty('mouvementsEfface')
   })
 
-  it('reste > 0 : 409 avec le nombre de graines, même avec l\'option', async () => {
+  it('reste > 0 : 409 avec le nombre de graines, rien n\'est touché', async () => {
     mocks.tx.lotSemences.findFirst.mockResolvedValue(lot(12))
     mocks.tx.mouvementSemences.count.mockResolvedValue(1)
-    for (const options of [undefined, { avecHistorique: false }, { avecHistorique: true }]) {
-      expect(await supprimerLot('u1', 'lot-1', options)).toEqual({
-        ok: false,
-        status: 409,
-        error: "Ce lot a un historique et il reste 12 graines : sortez-les ou ajustez le stock à zéro d'abord.",
-      })
-    }
+    expect(await supprimerLot('u1', 'lot-1')).toEqual({
+      ok: false,
+      status: 409,
+      error: "Ce lot a un historique et il reste 12 graines : sortez-les ou ajustez le stock à zéro d'abord.",
+    })
     expect(mocks.tx.mouvementSemences.deleteMany).not.toHaveBeenCalled()
+    expect(mocks.tx.mouvementSemences.updateMany).not.toHaveBeenCalled()
     expect(mocks.tx.lotSemences.delete).not.toHaveBeenCalled()
   })
 
   it('reste de une graine : le singulier est accordé', async () => {
     mocks.tx.lotSemences.findFirst.mockResolvedValue(lot(1))
     mocks.tx.mouvementSemences.count.mockResolvedValue(2)
-    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
-    expect(r).toEqual({
+    expect(await supprimerLot('u1', 'lot-1')).toEqual({
       ok: false,
       status: 409,
       error: "Ce lot a un historique et il reste une graine : sortez-la ou ajustez le stock à zéro d'abord.",
     })
   })
 
-  it('sans mouvement, l\'option ne change rien : le lot se supprime comme avant, même avec un reste', async () => {
+  it('sans mouvement hors entrée : le lot se supprime d\'un clic, même avec un reste', async () => {
     mocks.tx.lotSemences.findFirst.mockResolvedValue(lot(30))
     mocks.tx.mouvementSemences.count.mockResolvedValue(0)
-    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
-    expect(r).toMatchObject({ ok: true, mouvementsEfface: 0 })
-    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' } })
+    const r = await supprimerLot('u1', 'lot-1')
+    expect(r.ok).toBe(true)
+    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: 'entree' } })
     expect(mocks.tx.lotSemences.delete).toHaveBeenCalledWith({ where: { id: 'lot-1' } })
   })
 
-  it('lot d\'un autre compte : 404 même avec l\'option', async () => {
+  it('lot d\'un autre compte : 404', async () => {
     mocks.tx.lotSemences.findFirst.mockResolvedValue(null)
-    expect(await supprimerLot('u1', 'lot-autrui', { avecHistorique: true })).toEqual({ ok: false, status: 404, error: 'Lot introuvable.' })
+    expect(await supprimerLot('u1', 'lot-autrui')).toEqual({ ok: false, status: 404, error: 'Lot introuvable.' })
     expect(mocks.tx.mouvementSemences.deleteMany).not.toHaveBeenCalled()
   })
 })

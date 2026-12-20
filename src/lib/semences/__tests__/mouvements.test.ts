@@ -11,6 +11,7 @@ type Mouvement = {
   userId: string
   lotId: string | null
   lotNumero?: string | null
+  cause?: string | null
   varieteId: string
   date: Date
   type: string
@@ -45,8 +46,10 @@ const base = vi.hoisted(() => {
         etat.ecritures++
         return { count: 1 }
       },
+      // Comme la clé SET NULL de la base : les mouvements du lot supprimé restent, détachés.
       delete: async ({ where }: { where: { id: string } }) => {
         etat.lots = etat.lots.filter((l) => l.id !== where.id)
+        for (const m of etat.mouvements) if (m.lotId === where.id) m.lotId = null
       },
       update: vi.fn(),
     },
@@ -76,10 +79,15 @@ const base = vi.hoisted(() => {
       },
       count: async ({ where }: { where: { lotId: string; type?: { not: string } } }) =>
         etat.mouvements.filter((m) => m.lotId === where.lotId && (!where.type || m.type !== where.type.not)).length,
-      deleteMany: async ({ where }: { where: { lotId: string } }) => {
+      deleteMany: async ({ where }: { where: { lotId: string; type?: string } }) => {
         const avant = etat.mouvements.length
-        etat.mouvements = etat.mouvements.filter((m) => m.lotId !== where.lotId)
+        etat.mouvements = etat.mouvements.filter((m) => !(m.lotId === where.lotId && (!where.type || m.type === where.type)))
         return { count: avant - etat.mouvements.length }
+      },
+      updateMany: async ({ where, data }: { where: { lotId: string }; data: { lotNumero: string | null } }) => {
+        const touches = etat.mouvements.filter((m) => m.lotId === where.lotId)
+        for (const m of touches) m.lotNumero = data.lotNumero
+        return { count: touches.length }
       },
       findMany: async (args: Record<string, unknown>) => {
         etat.listage = args
@@ -128,7 +136,15 @@ const entree = (lotId: string, quantite: number): Mouvement => ({
   createdAt: new Date(2026, 11, 21, 8, 0, 0),
   seq: 9999,
 })
-const sortie = (extra: object = {}) => ({ lotId: 'lot-1', type: 'perte' as const, quantite: 30, date: jour('2026-12-20'), ...extra })
+const sortie = (extra: { type?: 'perte' | 'don' | 'vente' | 'echange'; cause?: string } & object = {}) => ({
+  lotId: 'lot-1',
+  type: 'perte' as const,
+  quantite: 30,
+  date: jour('2026-12-20'),
+  // Une perte porte toujours une cause ; les autres types n'en ont pas.
+  ...((extra.type ?? 'perte') === 'perte' ? { cause: 'moisissure_humidite' } : {}),
+  ...extra,
+})
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -222,7 +238,7 @@ describe('enregistrerSortie', () => {
 
 describe('ajusterLot', () => {
   it('la variation est la nouvelle quantité moins le reste actuel (baisse)', async () => {
-    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 82, date: jour('2026-12-20'), motif: 'Recomptage' })
+    const r = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 82, date: jour('2026-12-20'), motif: 'Recomptage' })
     expect(r.ok).toBe(true)
     if (!r.ok) return
     expect(r.mouvement).toMatchObject({ type: 'ajustement', variation: -18, resteApres: 82, motif: 'Recomptage' })
@@ -231,24 +247,24 @@ describe('ajusterLot', () => {
   })
 
   it('la variation est positive quand on retrouve des graines, et peut dépasser la quantité initiale', async () => {
-    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 140 })
+    const r = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 140 })
     expect(r.ok && r.mouvement.variation).toBe(40)
     expect(totalAffiche('tomate-a')).toBe(190)
   })
 
   it('un lot soldé à zéro est permis', async () => {
-    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 0 })
+    const r = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 0 })
     expect(r.ok && r.mouvement).toMatchObject({ variation: -100, resteApres: 0 })
   })
 
   it('un ajustement nul est refusé (400) : rien à ajuster', async () => {
-    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 100 })
+    const r = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 100 })
     expect(r).toEqual({ ok: false, status: 400, error: 'Le lot contient déjà 100 graines : il n\'y a rien à ajuster.' })
     expect(base.etat.ecritures).toBe(0)
   })
 
   it.each([-1, 2.5, Number.NaN])('refuse la nouvelle quantité %s (400)', async (nouvelleQuantite) => {
-    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite })
+    const r = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite })
     expect(r).toEqual({ ok: false, status: 400, error: 'La nouvelle quantité doit être un nombre entier, zéro ou plus.' })
   })
 })
@@ -271,11 +287,11 @@ describe('idempotence par clé', () => {
   })
 
   it('vaut aussi pour un ajustement, et deux utilisateurs peuvent partager une clé', async () => {
-    await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 90, cle: 'k' })
-    const rejeu = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 10, cle: 'k' })
+    await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 90, cle: 'k' })
+    const rejeu = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 10, cle: 'k' })
     expect(rejeu.ok && rejeu.dejaEnregistre).toBe(true)
     expect(base.etat.lots[0].quantiteRestante).toBe(90)
-    const autre = await ajusterLot('u2', { lotId: 'lot-autre', nouvelleQuantite: 5, cle: 'k' })
+    const autre = await ajusterLot('u2', { lotId: 'lot-autre', cause: 'recomptage', nouvelleQuantite: 5, cle: 'k' })
     expect(autre.ok && autre.dejaEnregistre).toBe(false)
   })
 
@@ -311,7 +327,7 @@ describe('annulerMouvement', () => {
   })
 
   it('restitue aussi un ajustement à la hausse (retire les graines retrouvées)', async () => {
-    const aj = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 140 })
+    const aj = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 140 })
     if (!aj.ok) throw new Error('préparation')
     const r = await annulerMouvement('u1', aj.mouvement.id)
     expect(r.ok && r.lot.quantiteRestante).toBe(100)
@@ -372,7 +388,7 @@ describe('lot détaché et numéro recopié', () => {
     const r = await enregistrerSortie('u1', sortie({ lotId: 'lot-2', quantite: 5 }))
     if (!r.ok) throw new Error('préparation')
     expect(r.mouvement.lotNumero).toBe('L2')
-    const a = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 80 })
+    const a = await ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 80 })
     expect(a.ok && a.mouvement.lotNumero).toBe('L1')
   })
 
@@ -402,20 +418,23 @@ describe('lot avec mouvements', () => {
     expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(true)
   })
 
-  it('lot vidé : refusé sans l\'option (message qui la propose), supprimé avec elle ; le total et l\'autre lot sont justes', async () => {
+  it('lot vidé avec historique : supprimé directement, ses mouvements restent détachés avec leur numéro ; total et autre lot justes', async () => {
+    base.etat.mouvements.push(entree('lot-1', 100))
     await enregistrerSortie('u1', sortie({ quantite: 100 }))
-    const refus = await supprimerLot('u1', 'lot-1')
-    expect(refus).toEqual({
-      ok: false,
-      status: 409,
-      error: 'Ce lot est épuisé et a un historique : il est masqué de la liste. Vous pouvez aussi le supprimer avec son historique.',
-    })
-    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
-    expect(r).toMatchObject({ ok: true, mouvementsEfface: 1 })
+    const r = await supprimerLot('u1', 'lot-1')
+    expect(r.ok).toBe(true)
     expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
-    expect(base.etat.mouvements).toHaveLength(0)
+    // L'entrée part avec le lot ; la perte reste, sans lot, avec le numéro recopié.
+    expect(base.etat.mouvements.map((m) => [m.type, m.lotId, m.lotNumero, m.variation])).toEqual([['perte', null, 'L1', -100]])
     expect(totalAffiche('tomate-a')).toBe(50)
     expect(base.etat.lots.find((l) => l.id === 'lot-2')?.quantiteRestante).toBe(50)
+  })
+
+  it('le numéro recopié suit le numéro courant du lot au moment de la suppression', async () => {
+    await enregistrerSortie('u1', sortie({ quantite: 100 }))
+    base.etat.lots[0].numeroLot = 'L1-corrige'
+    await supprimerLot('u1', 'lot-1')
+    expect(base.etat.mouvements[0]).toMatchObject({ lotId: null, lotNumero: 'L1-corrige' })
   })
 
   it('supprimerLot garde son comportement pour un lot sans mouvement', async () => {
@@ -425,22 +444,26 @@ describe('lot avec mouvements', () => {
     expect(totalAffiche('tomate-a')).toBe(50)
   })
 
-  it('supprimerLot : un lot qui n\'a que son entrée se supprime, la ligne d\'entrée part avec lui', async () => {
+  it('supprimerLot : un lot qui n\'a que son entrée se supprime, la ligne d\'entrée part avec lui, même avec des graines', async () => {
     base.etat.mouvements.push(entree('lot-1', 100), entree('lot-2', 50))
     const r = await supprimerLot('u1', 'lot-1')
-    expect(r).toMatchObject({ ok: true, mouvementsEfface: 0 })
+    expect(r.ok).toBe(true)
     expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
     expect(base.etat.mouvements.map((m) => m.lotId)).toEqual(['lot-2'])
   })
 
-  it('supprimerLot : une entrée + un don reste un historique (409), et avecHistorique n\'en compte que les vrais mouvements', async () => {
+  it('supprimerLot : une entrée + un don avec des graines reste refusé (409), rien n\'est touché', async () => {
     base.etat.mouvements.push(entree('lot-1', 100))
-    await enregistrerSortie('u1', sortie({ type: 'don', quantite: 100 }))
-    expect(base.etat.lots[0].quantiteRestante).toBe(0)
+    await enregistrerSortie('u1', sortie({ type: 'don', quantite: 40 }))
     expect(await supprimerLot('u1', 'lot-1')).toMatchObject({ ok: false, status: 409 })
-    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
-    expect(r).toMatchObject({ ok: true, mouvementsEfface: 1 })
-    expect(base.etat.mouvements).toHaveLength(0)
+    expect(base.etat.mouvements).toHaveLength(2)
+    expect(base.etat.mouvements.every((m) => m.lotId === 'lot-1')).toBe(true)
+  })
+
+  it('l\'option avecHistorique n\'existe plus : un lot épuisé avec historique n\'est plus refusé en 409', async () => {
+    await enregistrerSortie('u1', sortie({ type: 'don', quantite: 100 }))
+    const r = await supprimerLot('u1', 'lot-1')
+    expect(r).toEqual({ ok: true, stock: expect.objectContaining({ varieteId: 'tomate-a' }) })
   })
 
   it('modifierLot : avec la seule entrée, la quantité reste refusée en 400 (pas 409)', async () => {
@@ -470,7 +493,7 @@ describe('total de la variété = somme des restes après chaque opération', ()
     const etapes = [
       () => enregistrerSortie('u1', sortie({ quantite: 30 })),
       () => enregistrerSortie('u1', sortie({ lotId: 'lot-2', quantite: 50, type: 'vente' })),
-      () => ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 12 }),
+      () => ajusterLot('u1', { lotId: 'lot-1', cause: 'recomptage', nouvelleQuantite: 12 }),
       () => enregistrerSortie('u1', sortie({ quantite: 12, type: 'echange' })),
       () => enregistrerSortie('u1', sortie({ quantite: 1 })), // refusée : lot vide
     ]
@@ -511,6 +534,17 @@ describe('listerMouvements', () => {
     })
   })
 
+  it('la lecture d\'une variété ne filtre pas sur le lot : les mouvements détachés (lot_id NULL) sont rendus', async () => {
+    await listerMouvements('u1', { varieteId: 'tomate-a' })
+    expect(argsListage().where).toEqual({ userId: 'u1', varieteId: 'tomate-a' })
+    expect(argsListage().where).not.toHaveProperty('lotId')
+  })
+
+  it('filtre par cause', async () => {
+    await listerMouvements('u1', { type: 'perte', cause: 'ravageur' })
+    expect(argsListage().where).toEqual({ userId: 'u1', type: 'perte', cause: 'ravageur' })
+  })
+
   it('plafonne la limite à 500 et la ramène à 1 au moins', async () => {
     await listerMouvements('u1', { limite: 9999 })
     expect(argsListage().take).toBe(500)
@@ -518,5 +552,53 @@ describe('listerMouvements', () => {
     expect(argsListage().take).toBe(1)
     await listerMouvements('u1', { limite: 50 })
     expect(argsListage().take).toBe(50)
+  })
+})
+
+describe('causes des ajustements et des pertes', () => {
+  const MESSAGE =
+    'Choisissez la cause : recomptage, moisissure, germination ratée, ravageur, périmé, semé sans passer par Gleba, erreur de saisie ou autre.'
+
+  it('un ajustement sans cause, ou avec une cause inconnue, est refusé (400) sans rien écrire', async () => {
+    for (const cause of [undefined, null, '', 'Recomptage', 'inconnue']) {
+      const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 80, cause } as never)
+      expect(r).toEqual({ ok: false, status: 400, error: MESSAGE })
+    }
+    expect(base.etat.mouvements).toHaveLength(0)
+    expect(base.etat.ecritures).toBe(0)
+  })
+
+  it('une perte sans cause est refusée (400) sans rien écrire', async () => {
+    const r = await enregistrerSortie('u1', { lotId: 'lot-1', type: 'perte', quantite: 10 } as never)
+    expect(r).toEqual({ ok: false, status: 400, error: MESSAGE })
+    expect(base.etat.mouvements).toHaveLength(0)
+  })
+
+  it('don, vente et échange refusent une cause (400 explicite, jamais ignorée)', async () => {
+    for (const type of ['don', 'vente', 'echange'] as const) {
+      const r = await enregistrerSortie('u1', { lotId: 'lot-1', type, quantite: 10, cause: 'autre' } as never)
+      expect(r).toEqual({
+        ok: false,
+        status: 400,
+        error: "Une cause ne s'applique qu'aux pertes et aux ajustements : retirez-la pour un don, une vente ou un échange.",
+      })
+    }
+    expect(base.etat.mouvements).toHaveLength(0)
+  })
+
+  it('la cause est enregistrée avec le mouvement ; le complément libre reste dans motif, facultatif', async () => {
+    const a = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 80, cause: 'recomptage', motif: '  Sachet recompté ' })
+    expect(a.ok && [a.mouvement.cause, a.mouvement.motif]).toEqual(['recomptage', 'Sachet recompté'])
+    const p = await enregistrerSortie('u1', { lotId: 'lot-2', type: 'perte', quantite: 5, cause: 'ravageur' })
+    expect(p.ok && [p.mouvement.cause, p.mouvement.motif]).toEqual(['ravageur', null])
+    const d = await enregistrerSortie('u1', { lotId: 'lot-2', type: 'don', quantite: 5, motif: 'Pour Paul' })
+    expect(d.ok && [d.mouvement.cause ?? null, d.mouvement.motif]).toEqual([null, 'Pour Paul'])
+  })
+
+  it('une clé rejouée rend le mouvement d\'origine sans revérifier une cause absente du rejeu', async () => {
+    const premier = await enregistrerSortie('u1', sortie({ cle: 'k-cause', cause: 'perime' }))
+    const rejeu = await enregistrerSortie('u1', sortie({ cle: 'k-cause', cause: 'perime' }))
+    expect(premier.ok && rejeu.ok && rejeu.dejaEnregistre).toBe(true)
+    expect(base.etat.mouvements).toHaveLength(1)
   })
 })

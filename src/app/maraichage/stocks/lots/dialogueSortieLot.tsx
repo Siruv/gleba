@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dialog"
 import type { LotListe } from "@/lib/semences/liste-lots"
 import {
+  CAUSE_PAR_DEFAUT_PERTE,
   corpsSortie,
   creerCle,
   etatSortie,
@@ -51,6 +52,7 @@ function CorpsDialogueSortieLot({ lot, onOpenChange, onEnregistre }: PropsCorps)
     type: "perte",
     quantite: "",
     date: dateDuJourFrancaise(),
+    cause: CAUSE_PAR_DEFAUT_PERTE,
     motif: "",
   }))
   // Générée à l'ouverture seulement : l'initialiseur paresseux ne rejoue jamais.
@@ -76,7 +78,7 @@ function CorpsDialogueSortieLot({ lot, onOpenChange, onEnregistre }: PropsCorps)
     setEnvoiEnCours(true)
     try {
       const resultat = await enregistrerMouvementApi(
-        corpsSortie({ lotId: lot.id, type: saisie.type, quantite, date: date.iso, motif: saisie.motif, cle }),
+        corpsSortie({ lotId: lot.id, type: saisie.type, quantite, date: date.iso, cause: saisie.cause, motif: saisie.motif, cle }),
       )
       if (!resultat.ok) {
         setErreur(resultat.error)

@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/dialog"
 import type { LotListe } from "@/lib/semences/liste-lots"
 import {
+  CAUSE_PAR_DEFAUT_AJUSTEMENT,
   corpsAjustement,
   creerCle,
   etatAjustement,
@@ -49,7 +50,7 @@ function CorpsDialogueAjusterLot({ lot, onOpenChange, onEnregistre }: PropsCorps
   const [saisie, setSaisie] = React.useState<SaisieAjustement>(() => ({
     nouvelleQuantite: "",
     date: dateDuJourFrancaise(),
-    motif: "recomptage",
+    cause: CAUSE_PAR_DEFAUT_AJUSTEMENT,
     precision: "",
   }))
   // Générée à l'ouverture seulement : l'initialiseur paresseux ne rejoue jamais.
@@ -75,7 +76,7 @@ function CorpsDialogueAjusterLot({ lot, onOpenChange, onEnregistre }: PropsCorps
     setEnvoiEnCours(true)
     try {
       const resultat = await enregistrerMouvementApi(
-        corpsAjustement({ lotId: lot.id, nouvelleQuantite, date: date.iso, motif: saisie.motif, precision: saisie.precision, cle }),
+        corpsAjustement({ lotId: lot.id, nouvelleQuantite, date: date.iso, cause: saisie.cause, precision: saisie.precision, cle }),
       )
       if (!resultat.ok) {
         setErreur(resultat.error)

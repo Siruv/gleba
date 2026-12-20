@@ -160,7 +160,7 @@ export function optionsEspecesLots(
 }
 
 export const MESSAGE_LOT_EPUISE_MASQUE = 'Lot épuisé : il est masqué de la liste.'
-export const LIBELLE_SUPPRESSION_AVEC_HISTORIQUE = 'Supprimer avec son historique'
+export const LIBELLE_SUPPRESSION_LOT = 'Supprimer le lot'
 
 /** Un lot est épuisé quand il ne lui reste aucune graine. */
 export const estLotEpuise = (lot: { quantiteRestante: number }): boolean => lot.quantiteRestante === 0
@@ -173,7 +173,7 @@ export function texteLotsEpuisesMasques(nombre: number): string | null {
 
 /** Encadré de la confirmation d'un lot épuisé qui a un historique. */
 export function texteHistoriqueLot(nbMouvements: number): string {
-  return `Ce lot a un historique de ${nbMouvements} ${nbMouvements === 1 ? 'mouvement' : 'mouvements'}. Il sera effacé avec le lot.`
+  return `Ce lot a un historique de ${nbMouvements} ${nbMouvements === 1 ? 'mouvement' : 'mouvements'}. Il reste visible dans l'historique de la variété.`
 }
 
 /** Encadré de la confirmation d'un lot sans mouvement qui contient encore des graines. */
@@ -184,8 +184,8 @@ export function texteGrainesRestantes(graines: number): string {
 }
 
 /**
- * Réglages de la confirmation de suppression. Seul un lot épuisé qui a un
- * historique est supprimé AVEC son historique (encadré ambre, bouton dédié).
+ * Réglages de la confirmation de suppression. Un lot épuisé qui a un historique
+ * se supprime en gardant ses mouvements (encadré ambre, bouton « Supprimer le lot »).
  * Un lot qui a encore des graines et un historique garde le bouton habituel :
  * le serveur le refuse et son message prend la place de l'encadré. Un lot sans
  * mouvement qui a encore des graines se supprime, avec un encadré qui dit que
@@ -194,13 +194,12 @@ export function texteGrainesRestantes(graines: number): string {
 export function parametresSuppression(
   lot: Pick<LotListe, 'quantiteRestante' | 'nbMouvements'>,
   erreurServeur: string | null,
-): { avecHistorique: boolean; warning: string | undefined; libelleConfirmation: string | undefined } {
+): { warning: string | undefined; libelleConfirmation: string | undefined } {
   const avecHistorique = estLotEpuise(lot) && lot.nbMouvements > 0
   const avecGraines = lot.quantiteRestante > 0 && lot.nbMouvements === 0
   return {
-    avecHistorique,
     warning: erreurServeur ?? (avecHistorique ? texteHistoriqueLot(lot.nbMouvements) : avecGraines ? texteGrainesRestantes(lot.quantiteRestante) : undefined),
-    libelleConfirmation: avecHistorique ? LIBELLE_SUPPRESSION_AVEC_HISTORIQUE : undefined,
+    libelleConfirmation: avecHistorique ? LIBELLE_SUPPRESSION_LOT : undefined,
   }
 }
 

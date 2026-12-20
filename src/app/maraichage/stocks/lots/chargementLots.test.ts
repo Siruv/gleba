@@ -62,31 +62,24 @@ describe("suppression", () => {
   it("un DELETE ; rend le message du service quand il n'y a plus aucun lot", async () => {
     const message = "Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main."
     const appel = vi.fn().mockResolvedValue(json({ success: true, data: { stock: { varieteId: "v1", stockNbGraines: 0, nbLots: 0, sansLot: true, message } } }))
-    const r = await supprimerLotApi("l1", {}, appel)
+    const r = await supprimerLotApi("l1", appel)
     const [url, init] = appel.mock.calls[0]
     expect(url).toBe("/api/semences/lots/l1")
     expect(init.method).toBe("DELETE")
-    expect(r).toEqual({ ok: true, message, stockNbGraines: 0, mouvementsEfface: 0 })
+    expect(r).toEqual({ ok: true, message, stockNbGraines: 0 })
   })
   it("il reste des lots : pas de message, le nouveau total", async () => {
-    const r = await supprimerLotApi("l1", {}, vi.fn().mockResolvedValue(json({ success: true, data: { stock: { varieteId: "v1", stockNbGraines: 320, nbLots: 2, sansLot: false, message: null } } })))
-    expect(r).toEqual({ ok: true, message: null, stockNbGraines: 320, mouvementsEfface: 0 })
-  })
-  it("avec son historique : ?avecHistorique=1, rend le nombre de mouvements effacés", async () => {
-    const appel = vi.fn().mockResolvedValue(json({ success: true, data: { stock: { stockNbGraines: 0, message: null }, mouvementsEfface: 4 } }))
-    const r = await supprimerLotApi("l1", { avecHistorique: true }, appel)
-    expect(appel.mock.calls[0][0]).toBe("/api/semences/lots/l1?avecHistorique=1")
-    expect(appel.mock.calls[0][1].method).toBe("DELETE")
-    expect(r).toMatchObject({ ok: true, mouvementsEfface: 4 })
+    const r = await supprimerLotApi("l1", vi.fn().mockResolvedValue(json({ success: true, data: { stock: { varieteId: "v1", stockNbGraines: 320, nbLots: 2, sansLot: false, message: null } } })))
+    expect(r).toEqual({ ok: true, message: null, stockNbGraines: 320 })
   })
   it("refus ou panne : message du serveur, sinon message général", async () => {
-    expect(await supprimerLotApi("l1", {}, vi.fn().mockResolvedValue(json({ error: "Lot introuvable." }, 404)))).toEqual({ ok: false, error: "Lot introuvable." })
-    expect(await supprimerLotApi("l1", {}, vi.fn().mockRejectedValue(new TypeError("x")))).toEqual({ ok: false, error: ERREUR_SUPPRESSION })
+    expect(await supprimerLotApi("l1", vi.fn().mockResolvedValue(json({ error: "Lot introuvable." }, 404)))).toEqual({ ok: false, error: "Lot introuvable." })
+    expect(await supprimerLotApi("l1", vi.fn().mockRejectedValue(new TypeError("x")))).toEqual({ ok: false, error: ERREUR_SUPPRESSION })
   })
 })
 
 describe("mouvement de stock", () => {
-  const corps = { type: "ajustement" as const, lotId: "l1", nouvelleQuantite: 88, date: "2026-12-20", motif: "Recomptage", cle: "c-1" }
+  const corps = { type: "ajustement" as const, lotId: "l1", nouvelleQuantite: 88, date: "2026-12-20", cause: "recomptage" as const, cle: "c-1" }
   it("un POST sur /api/semences/mouvements avec le corps en JSON ; rend le reste du lot et le total de la variété", async () => {
     const appel = vi.fn().mockResolvedValue(
       json({ success: true, data: { mouvement: {}, lot: { quantiteRestante: 88 }, stock: { stockNbGraines: 1288 }, dejaEnregistre: false } }, 201),

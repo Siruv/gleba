@@ -1,10 +1,13 @@
 import { z } from "zod"
 import { jourSchema, texteOptionnel } from "./lotSemences"
+import { estCauseValide, MESSAGE_CAUSE_REQUISE, verifierCause } from "@/lib/semences/causes"
 import { LIMITE_MOUVEMENTS_MAX, TYPES_SORTIE } from "@/lib/semences/mouvements"
 
 /**
  * Mouvements de stock de semences (journal, brique B). Les types de sortie
- * viennent du service ; `semis` s'y ajoutera à la brique C.
+ * viennent du service ; `semis` s'y ajoutera à la brique C. La cause (code de
+ * `causes.ts`) est obligatoire pour une perte et un ajustement, refusée pour
+ * les autres types : jamais ignorée en silence.
  */
 const MESSAGE_TYPE = "Choisissez le type de mouvement : perte, don, vente, échange ou ajustement."
 
@@ -17,6 +20,8 @@ const communs = {
   notes: texteOptionnel(5000, "Les notes"),
   // Clé d'idempotence : rejouer la même clé ne décompte rien de plus.
   cle: texteOptionnel(100, "La clé"),
+  // Contrôlée par type après l'union (obligatoire, ou refusée) : ici seulement un texte.
+  cause: z.string().trim().max(50, MESSAGE_CAUSE_REQUISE).nullish(),
 }
 
 const sortieSchema = z.object({
@@ -40,7 +45,12 @@ const ajustementSchema = z.object({
 })
 
 /** Corps de POST : une sortie (`quantite`) ou un recomptage (`nouvelleQuantite`). */
-export const creerMouvementSchema = z.discriminatedUnion("type", [sortieSchema, ajustementSchema], MESSAGE_TYPE)
+export const creerMouvementSchema = z
+  .discriminatedUnion("type", [sortieSchema, ajustementSchema], MESSAGE_TYPE)
+  .superRefine((mouvement, ctx) => {
+    const message = verifierCause(mouvement.type, mouvement.cause)
+    if (message) ctx.addIssue({ code: "custom", message, path: ["cause"] })
+  })
 
 /** Filtres de la liste (paramètres d'URL). */
 export const filtresMouvementsSchema = z
@@ -48,6 +58,7 @@ export const filtresMouvementsSchema = z
     varieteId: z.string().trim().min(1).optional(),
     lotId: z.string().trim().min(1).optional(),
     type: z.string().trim().min(1).max(30, MESSAGE_TYPE).optional(),
+    cause: z.string().trim().refine(estCauseValide, MESSAGE_CAUSE_REQUISE).optional(),
     du: jourSchema.optional(),
     au: jourSchema.optional(),
     limite: z
