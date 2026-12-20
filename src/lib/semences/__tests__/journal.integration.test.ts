@@ -63,6 +63,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
   // `create` du suivant sur l'unicité (user_id, variete_id).
   beforeEach(async () => {
     const utilisateurs = { userId: { in: [A, B] } }
+    await prisma.mouvementSemences.deleteMany({ where: utilisateurs })
     await prisma.lotSemences.deleteMany({ where: utilisateurs })
     await prisma.userStockVariete.deleteMany({ where: utilisateurs })
   })
