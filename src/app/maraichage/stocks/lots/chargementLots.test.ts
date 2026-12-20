@@ -3,6 +3,8 @@ import type { CorpsModificationLot } from "@/lib/semences/edition-lot"
 import {
   chargerLots,
   ERREUR_CHARGEMENT_LOTS,
+  ERREUR_MOUVEMENT,
+  enregistrerMouvementApi,
   ERREUR_MODIFICATION,
   ERREUR_SUPPRESSION,
   MESSAGE_CONFIRMATION_SUPPRESSION,
@@ -67,5 +69,32 @@ describe("suppression", () => {
   it("refus ou panne : message du serveur, sinon message général", async () => {
     expect(await supprimerLotApi("l1", vi.fn().mockResolvedValue(json({ error: "Lot introuvable." }, 404)))).toEqual({ ok: false, error: "Lot introuvable." })
     expect(await supprimerLotApi("l1", vi.fn().mockRejectedValue(new TypeError("x")))).toEqual({ ok: false, error: ERREUR_SUPPRESSION })
+  })
+})
+
+describe("mouvement de stock", () => {
+  const corps = { type: "ajustement" as const, lotId: "l1", nouvelleQuantite: 88, date: "2026-12-20", motif: "Recomptage", cle: "c-1" }
+  it("un POST sur /api/semences/mouvements avec le corps en JSON ; rend le reste du lot et le total de la variété", async () => {
+    const appel = vi.fn().mockResolvedValue(
+      json({ success: true, data: { mouvement: {}, lot: { quantiteRestante: 88 }, stock: { stockNbGraines: 1288 }, dejaEnregistre: false } }, 201),
+    )
+    const r = await enregistrerMouvementApi(corps, appel)
+    const [url, init] = appel.mock.calls[0]
+    expect(url).toBe("/api/semences/mouvements")
+    expect(init.method).toBe("POST")
+    expect(JSON.parse(init.body)).toEqual(corps)
+    expect(r).toEqual({ ok: true, resteLot: 88, stockNbGraines: 1288 })
+  })
+  it("clé déjà connue (200) : même succès", async () => {
+    const appel = vi.fn().mockResolvedValue(json({ data: { lot: { quantiteRestante: 88 }, stock: { stockNbGraines: 1288 }, dejaEnregistre: true } }))
+    expect(await enregistrerMouvementApi(corps, appel)).toEqual({ ok: true, resteLot: 88, stockNbGraines: 1288 })
+  })
+  it("échec : le message du serveur tel quel", async () => {
+    const appel = vi.fn().mockResolvedValue(json({ error: "Il ne reste que 3 graines dans ce lot." }, 409))
+    expect(await enregistrerMouvementApi(corps, appel)).toEqual({ ok: false, error: "Il ne reste que 3 graines dans ce lot." })
+  })
+  it("réponse illisible ou réseau coupé : message général", async () => {
+    expect(await enregistrerMouvementApi(corps, vi.fn().mockResolvedValue(new Response("<html>", { status: 502 })))).toEqual({ ok: false, error: ERREUR_MOUVEMENT })
+    expect(await enregistrerMouvementApi(corps, vi.fn().mockRejectedValue(new Error("réseau")))).toEqual({ ok: false, error: ERREUR_MOUVEMENT })
   })
 })

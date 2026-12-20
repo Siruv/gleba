@@ -5,10 +5,10 @@
  * de graines en gras, unité en gris, équivalent en grammes en dessous quand les
  * graines par gramme de la variété sont connues. La date limite porte une
  * pastille « Bientôt » ou « Dépassée » (le texte dit l'état, la couleur
- * l'appuie). Un seul menu « ⋯ » par ligne : Modifier, Supprimer.
+ * l'appuie). Un seul menu « ⋯ » par ligne : Modifier, Ajuster le stock, Supprimer.
  */
 
-import { MoreHorizontal, Pencil, Trash2 } from "lucide-react"
+import { MoreHorizontal, Pencil, Scale, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -41,12 +41,13 @@ interface PropsTableauLots {
   /** Jour de référence des pastilles de date limite (injectable pour les tests). */
   aujourdhui?: Date
   onModifier: (lot: LotListe) => void
+  onAjuster: (lot: LotListe) => void
   onSupprimer: (lot: LotListe) => void
 }
 
 const cellule = "py-4 align-top"
 
-export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifier, onSupprimer }: PropsTableauLots) {
+export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifier, onAjuster, onSupprimer }: PropsTableauLots) {
   return (
     <Table>
       <TableHeader>
@@ -123,6 +124,10 @@ export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifi
                     <DropdownMenuItem onSelect={() => onModifier(lot)}>
                       <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
                       Modifier
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => onAjuster(lot)}>
+                      <Scale className="mr-2 h-4 w-4" aria-hidden="true" />
+                      Ajuster le stock
                     </DropdownMenuItem>
                     <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onSupprimer(lot)}>
                       <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />

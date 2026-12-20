@@ -37,7 +37,7 @@ function lot(patch: Partial<LotListe> & { id: string }): LotListe {
 const nomEspece = (id: string) => id
 
 function tableau(lots: LotListe[]) {
-  return renderToStaticMarkup(createElement(TableauLots, { lots, nomEspece, aujourdhui, onModifier: rien, onSupprimer: rien }))
+  return renderToStaticMarkup(createElement(TableauLots, { lots, nomEspece, aujourdhui, onModifier: rien, onAjuster: rien, onSupprimer: rien }))
 }
 
 describe("tableau des lots", () => {
