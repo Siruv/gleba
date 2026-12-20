@@ -99,12 +99,22 @@ export const modifierLotSchema = z.object({
   quantiteRestante: refuserSiPresent,
 })
 
+/** Paramètre d'URL booléen : « 1 » vrai, « 0 » faux, tout autre texte refusé. */
+const indicateur = (nom: string) =>
+  z.enum(["0", "1"], { message: `Le paramètre ${nom} doit valoir 0 ou 1.` }).transform((v) => v === "1").optional()
+
 /** Filtres de la liste (paramètres d'URL). */
 export const filtresLotsSchema = z.object({
   varieteId: z.string().trim().min(1).optional(),
   fournisseurId: z.string().trim().min(1).optional(),
   especeId: z.string().trim().min(1).optional(),
   recherche: z.string().trim().max(100, "La recherche est limitée à 100 caractères.").optional(),
+  epuises: indicateur("epuises"),
+})
+
+/** Paramètres de `DELETE /api/semences/lots/[id]`. */
+export const suppressionLotSchema = z.object({
+  avecHistorique: indicateur("avecHistorique"),
 })
 
 export type LigneLotSaisieApi = z.infer<typeof ligneLotSchema>

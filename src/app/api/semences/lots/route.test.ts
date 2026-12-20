@@ -35,7 +35,7 @@ const post = (corps: unknown) =>
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.requireAuthApi.mockResolvedValue({ error: null, session: { user: { id: 'user-1' } } })
-  mocks.listerLots.mockResolvedValue([])
+  mocks.listerLots.mockResolvedValue({ lots: [], epuisesMasques: 0 })
   mocks.creerLots.mockResolvedValue({ ok: true, lots: [{ id: 'lot-1' }], reprises: [], stocks: [] })
 })
 
@@ -66,13 +66,34 @@ describe('GET /api/semences/lots', () => {
       new NextRequest('http://localhost/api/semences/lots?varieteId=tomate-a&fournisseurId=Agrosemens&especeId=Tomate&recherche=F-20'),
     )
     expect(r.status).toBe(200)
-    expect(await r.json()).toEqual({ data: [] })
+    expect(await r.json()).toEqual({ data: [], epuisesMasques: 0 })
     expect(mocks.listerLots).toHaveBeenCalledWith('user-1', {
       varieteId: 'tomate-a',
       fournisseurId: 'Agrosemens',
       especeId: 'Tomate',
       recherche: 'F-20',
     })
+  })
+
+  it('epuises=1 : les lots épuisés sont demandés ; sans le paramètre, ils ne le sont pas', async () => {
+    await GET(new NextRequest('http://localhost/api/semences/lots?epuises=1'))
+    expect(mocks.listerLots).toHaveBeenLastCalledWith('user-1', { epuises: true })
+    await GET(new NextRequest('http://localhost/api/semences/lots?epuises=0'))
+    expect(mocks.listerLots).toHaveBeenLastCalledWith('user-1', { epuises: false })
+    await GET(new NextRequest('http://localhost/api/semences/lots'))
+    expect(mocks.listerLots).toHaveBeenLastCalledWith('user-1', {})
+  })
+
+  it('rend le compteur des lots épuisés masqués à côté des lots', async () => {
+    mocks.listerLots.mockResolvedValue({ lots: [{ id: 'l1', nbMouvements: 2 }], epuisesMasques: 2 })
+    const r = await GET(new NextRequest('http://localhost/api/semences/lots'))
+    expect(await r.json()).toEqual({ data: [{ id: 'l1', nbMouvements: 2 }], epuisesMasques: 2 })
+  })
+
+  it('epuises invalide : 400, rien n\'est lu', async () => {
+    const r = await GET(new NextRequest('http://localhost/api/semences/lots?epuises=peut-etre'))
+    expect(r.status).toBe(400)
+    expect(mocks.listerLots).not.toHaveBeenCalled()
   })
 
   it('ignore les filtres vides', async () => {

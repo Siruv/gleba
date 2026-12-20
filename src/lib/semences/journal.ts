@@ -54,6 +54,8 @@ export interface FiltresLots {
   fournisseurId?: string
   especeId?: string
   recherche?: string
+  /** Vrai : inclut les lots épuisés (reste à 0). Faux ou absent : ils sont masqués. */
+  epuises?: boolean
 }
 
 export interface ModificationLot {
@@ -84,8 +86,14 @@ export interface SynchroStock {
 
 export type ResultatJournal<T> = ({ ok: true } & T) | { ok: false; status: number; error: string }
 
-export const MESSAGE_LOT_AVEC_MOUVEMENTS =
-  'Ce lot a des mouvements : soldez-le par un ajustement à zéro ou annulez ses mouvements.'
+export const MESSAGE_LOT_EPUISE_AVEC_HISTORIQUE =
+  'Ce lot est épuisé et a un historique : il est masqué de la liste. Vous pouvez aussi le supprimer avec son historique.'
+
+/** Lot qui contient encore des graines et a un historique : refus, avec le reste et le chemin à suivre. */
+export function messageLotAvecHistoriqueEtReste(reste: number): string {
+  const suite = reste === 1 ? "sortez-la ou ajustez le stock à zéro d'abord." : "sortez-les ou ajustez le stock à zéro d'abord."
+  return `Ce lot a un historique et il reste ${reste === 1 ? 'une graine' : `${reste} graines`} : ${suite}`
+}
 
 export const MESSAGE_QUANTITE_LOT_AVEC_MOUVEMENTS =
   "Ce lot a des mouvements : sa quantité ne se change plus ici, ajustez le stock ou annulez ses mouvements."
@@ -260,10 +268,15 @@ export async function creerLots(userId: string, entete: EnteteLots, lignes: Lign
   }
 }
 
-/** Lots de l'utilisateur, les plus récents d'abord, filtrés. */
+/**
+ * Lots de l'utilisateur, les plus récents d'abord, filtrés. Les lots épuisés
+ * (reste à 0) sont masqués sauf `epuises` : `epuisesMasques` en donne alors le
+ * nombre, avec les mêmes autres filtres. Chaque lot porte `nbMouvements`, lu
+ * dans la même requête (aucun comptage par lot).
+ */
 export async function listerLots(userId: string, filtres: FiltresLots) {
   const recherche = filtres.recherche?.trim()
-  const where: Prisma.LotSemencesWhereInput = {
+  const commun: Prisma.LotSemencesWhereInput = {
     userId,
     ...(filtres.varieteId ? { varieteId: filtres.varieteId } : {}),
     ...(filtres.fournisseurId ? { fournisseurId: filtres.fournisseurId } : {}),
@@ -281,12 +294,18 @@ export async function listerLots(userId: string, filtres: FiltresLots) {
         }
       : {}),
   }
-  return prisma.lotSemences.findMany({
-    where,
-    include: INCLUDE_LOT,
-    orderBy: [{ dateEntree: 'desc' }, { createdAt: 'desc' }],
-    take: LIMITE_LISTE,
-  })
+  const epuises = filtres.epuises === true
+  const [trouves, epuisesMasques] = await Promise.all([
+    prisma.lotSemences.findMany({
+      where: epuises ? commun : { ...commun, quantiteRestante: { gt: 0 } },
+      include: { ...INCLUDE_LOT, _count: { select: { mouvements: true } } },
+      orderBy: [{ dateEntree: 'desc' }, { createdAt: 'desc' }],
+      take: LIMITE_LISTE,
+    }),
+    epuises ? Promise.resolve(0) : prisma.lotSemences.count({ where: { ...commun, quantiteRestante: 0 } }),
+  ])
+  const lots = trouves.map(({ _count, ...lot }) => ({ ...lot, nbMouvements: _count.mouvements }))
+  return { lots, epuisesMasques }
 }
 
 /** Un lot de l'utilisateur, ou `null` (un lot d'un autre compte est inexistant). */
@@ -343,21 +362,28 @@ export async function modifierLot(userId: string, id: string, modif: Modificatio
 }
 
 /**
- * Supprime physiquement un lot sans mouvement et resynchronise le stock de sa
- * variété dans la même transaction. Un lot qui a des mouvements est refusé
- * (409) : l'historique est gardé, le lot se solde par un ajustement à zéro.
+ * Supprime physiquement un lot et resynchronise le stock de sa variété dans la
+ * même transaction. Un lot sans mouvement se supprime toujours. Un lot qui a un
+ * historique et des graines est refusé (409). Un lot épuisé qui a un historique
+ * est refusé (409) sauf `avecHistorique` : ses mouvements sont alors effacés
+ * avec lui, dans la même transaction (`mouvementsEfface` en donne le nombre).
  */
-export async function supprimerLot(userId: string, id: string) {
+export async function supprimerLot(userId: string, id: string, options: { avecHistorique?: boolean } = {}) {
   try {
-    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock }>> => {
+    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock; mouvementsEfface: number }>> => {
       const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
       if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
+      let mouvementsEfface = 0
       if ((await tx.mouvementSemences.count({ where: { lotId: id } })) > 0) {
-        throw new ErreurJournal(409, MESSAGE_LOT_AVEC_MOUVEMENTS)
+        if (existant.quantiteRestante > 0) {
+          throw new ErreurJournal(409, messageLotAvecHistoriqueEtReste(existant.quantiteRestante))
+        }
+        if (!options.avecHistorique) throw new ErreurJournal(409, MESSAGE_LOT_EPUISE_AVEC_HISTORIQUE)
+        mouvementsEfface = (await tx.mouvementSemences.deleteMany({ where: { lotId: id } })).count
       }
       await tx.lotSemences.delete({ where: { id } })
       const stock = await synchroniserStockVariete(tx, userId, existant.varieteId)
-      return { ok: true, stock }
+      return { ok: true, stock, mouvementsEfface }
     })
   } catch (e) {
     if (e instanceof ErreurJournal) return echec(e)
