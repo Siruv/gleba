@@ -5,7 +5,9 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  causesDuFiltre,
   FILTRES_HISTORIQUE,
+  LIBELLE_TOUTES_CAUSES,
   derniersMouvementsParLot,
   filtrerMouvements,
   libelleLotMouvement,
@@ -23,11 +25,13 @@ function mouvement(patch: Partial<MouvementHistorique> = {}): MouvementHistoriqu
   return {
     id: 'm1',
     lotId: 'l1',
+    lotNumero: null,
     varieteId: 'v1',
     date: '2026-03-10T00:00:00.000Z',
     type: 'perte',
     variation: -10,
     resteApres: 90,
+    cause: null,
     motif: null,
     notes: null,
     createdAt: '2026-03-10T08:00:00.000Z',
@@ -162,5 +166,59 @@ describe('lien de lecture', () => {
   it('un lot ou une variété, au plus de mouvements permis, encodés', () => {
     expect(lienMouvements({ lotId: 'a b' })).toBe('/api/semences/mouvements?lotId=a%20b&limite=500')
     expect(lienMouvements({ varieteId: 'v1' })).toBe('/api/semences/mouvements?varieteId=v1&limite=500')
+  })
+})
+
+describe('cause dans la ligne de détail', () => {
+  it('la cause en libellé vient avant la précision et les notes', () => {
+    expect(texteDetail(mouvement({ cause: 'moisissure_humidite' }))).toBe('Moisissure ou humidité')
+    expect(texteDetail(mouvement({ cause: 'moisissure_humidite', motif: 'Sachet humide', notes: 'Cave' }))).toBe(
+      'Moisissure ou humidité \u00b7 Sachet humide \u00b7 Cave',
+    )
+    expect(texteDetail(mouvement({ cause: null, motif: 'Voisin' }))).toBe('Voisin')
+  })
+})
+
+describe('filtre par cause', () => {
+  const liste = [
+    mouvement({ id: 'a', type: 'perte', cause: 'ravageur' }),
+    mouvement({ id: 'b', type: 'perte', cause: 'perime' }),
+    mouvement({ id: 'c', type: 'ajustement', cause: 'ravageur' }),
+    mouvement({ id: 'd', type: 'don' }),
+  ]
+  it('une cause ne garde que les lignes de cette cause, tous types confondus', () => {
+    expect(filtrerMouvements(liste, 'tous', 'ravageur').map((m) => m.id)).toEqual(['a', 'c'])
+  })
+  it('se combine avec le type', () => {
+    expect(filtrerMouvements(liste, 'perte', 'ravageur').map((m) => m.id)).toEqual(['a'])
+    expect(filtrerMouvements(liste, 'ajustement', 'perime')).toEqual([])
+  })
+  it('sans cause (vide ou absente) : aucun filtre de cause', () => {
+    expect(filtrerMouvements(liste, 'tous', '').map((m) => m.id)).toEqual(['a', 'b', 'c', 'd'])
+    expect(filtrerMouvements(liste, 'tous').map((m) => m.id)).toEqual(['a', 'b', 'c', 'd'])
+  })
+  it('liste déroulante : proposée pour Tous, Pertes et Ajustements seulement', () => {
+    expect(causesDuFiltre('tous')?.map((c) => c.code)).toHaveLength(8)
+    expect(causesDuFiltre('ajustement')?.map((c) => c.code)).toHaveLength(8)
+    expect(causesDuFiltre('perte')?.map((c) => c.code)).toEqual(['moisissure_humidite', 'germination_ratee', 'ravageur', 'perime', 'seme_hors_gleba', 'autre'])
+    for (const f of ['entree', 'don', 'vente', 'echange'] as const) expect(causesDuFiltre(f)).toBeNull()
+    expect(LIBELLE_TOUTES_CAUSES).toBe('Toutes les causes')
+  })
+})
+
+describe('mouvement détaché (lot supprimé)', () => {
+  const detache = (patch: Partial<MouvementHistorique> = {}) => mouvement({ lotId: null, lot: null, lotNumero: 'MR-22', ...patch })
+  it('« Lot supprimé #n° », ou « Lot supprimé » sans numéro', () => {
+    expect(libelleLotMouvement(detache())).toBe('Lot supprimé #MR-22')
+    expect(libelleLotMouvement(detache({ lotNumero: null }))).toBe('Lot supprimé')
+    expect(libelleLotMouvement(detache({ lotNumero: '  ' }))).toBe('Lot supprimé')
+  })
+  it('jamais annulable : ignoré par la règle du dernier mouvement', () => {
+    const liste = [
+      detache({ id: 'orphelin', createdAt: '2026-03-12T08:00:00.000Z' }),
+      mouvement({ id: 'vivant', createdAt: '2026-03-10T08:00:00.000Z' }),
+    ]
+    expect([...derniersMouvementsParLot(liste)]).toEqual(['vivant'])
+    expect(derniersMouvementsParLot([detache()]).size).toBe(0)
   })
 })
