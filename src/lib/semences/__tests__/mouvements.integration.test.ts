@@ -18,6 +18,33 @@ import { ajusterLot, annulerMouvement, enregistrerSortie, listerMouvements } fro
 const url = process.env.DATABASE_URL
 const active = !!url && url === process.env.TEST_DATABASE_URL && new URL(url).pathname === '/gleba_tests'
 
+/** Sépare un script SQL sur les `;` de fin d'instruction, hors blocs `$$ ... $$`, chaînes et commentaires `--`. */
+function decouperInstructions(sql: string): string[] {
+  const sansCommentaires = sql.replace(/^\s*--.*$/gm, '')
+  const instructions: string[] = []
+  let courante = ''
+  let dansDollars = false
+  let dansChaine = false
+  for (let i = 0; i < sansCommentaires.length; i++) {
+    const c = sansCommentaires[i]
+    if (!dansChaine && sansCommentaires.startsWith('$$', i)) {
+      dansDollars = !dansDollars
+      courante += '$$'
+      i++
+      continue
+    }
+    if (!dansDollars && c === "'") dansChaine = !dansChaine
+    if (c === ';' && !dansDollars && !dansChaine) {
+      if (courante.trim()) instructions.push(courante.trim())
+      courante = ''
+      continue
+    }
+    courante += c
+  }
+  if (courante.trim()) instructions.push(courante.trim())
+  return instructions
+}
+
 const jour = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
 const entete = { origine: 'achat' as const, fournisseurId: null, dateEntree: jour('2026-03-31'), reference: 'F-1' }
 const ligne = (varieteId: string, quantite: number) => ({
@@ -230,7 +257,9 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     const sql = readFileSync(path.join(process.cwd(), 'prisma/migrations/20261220090000_mouvements_semences/migration.sql'), 'utf8')
     const [lot] = await lotsDe(A, variete, [100])
     await enregistrerSortie(A, { lotId: lot.id, type: 'perte', quantite: 10 })
-    for (const instruction of sql.split(/\n\s*\n/).map((x) => x.replace(/^--.*$/gm, '').trim()).filter((x) => /^(CREATE|DO)\b/.test(x))) {
+    const instructions = decouperInstructions(sql)
+    expect(instructions.length).toBeGreaterThanOrEqual(5)
+    for (const instruction of instructions) {
       await prisma.$executeRawUnsafe(instruction)
     }
     expect(await prisma.mouvementSemences.count({ where: { userId: A } })).toBe(1)
