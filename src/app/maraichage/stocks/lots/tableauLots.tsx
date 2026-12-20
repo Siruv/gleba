@@ -8,13 +8,15 @@
  * l'appuie). Un seul menu « ⋯ » par ligne : Modifier, Ajuster le stock, Sortir des graines, Supprimer.
  */
 
-import { MoreHorizontal, PackageMinus, Pencil, Scale, Trash2 } from "lucide-react"
+import { Fragment } from "react"
+import { MoreHorizontal, Package, Pencil, Scale, Trash2, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -29,10 +31,18 @@ import {
   type LotListe,
   type StatutDateLimite,
 } from "@/lib/semences/liste-lots"
+import { entreesActionsLot, type ActionLot } from "@/lib/semences/mouvement-lot"
 
 const COULEURS_STATUT: Record<StatutDateLimite, string> = {
   bientot: "border-amber-300 bg-amber-50 text-amber-800",
   depassee: "border-red-300 bg-red-50 text-red-800",
+}
+
+const ICONES_ACTION: Record<ActionLot, LucideIcon> = {
+  modifier: Pencil,
+  ajuster: Scale,
+  sortir: Package,
+  supprimer: Trash2,
 }
 
 interface PropsTableauLots {
@@ -69,6 +79,12 @@ export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifi
       </TableHeader>
       <TableBody>
         {lots.map((lot) => {
+          const actions: Record<ActionLot, (lot: LotListe) => void> = {
+            modifier: onModifier,
+            ajuster: onAjuster,
+            sortir: onSortir,
+            supprimer: onSupprimer,
+          }
           const nomVariete = lot.variete.nom ?? lot.variete.id
           const numero = libelleNumeroLot(lot.numeroLot)
           const reste = formaterReste(lot.quantiteRestante)
@@ -116,31 +132,32 @@ export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifi
                       type="button"
                       variant="ghost"
                       size="icon"
+                      className="h-11 w-11 sm:h-9 sm:w-9"
                       aria-label={`Actions du lot ${nomVariete}${lot.numeroLot?.trim() ? ` ${numero}` : ""}`}
                     >
                       <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => onModifier(lot)}>
-                      <Pencil className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Modifier
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => onAjuster(lot)}>
-                      <Scale className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Ajuster le stock
-                    </DropdownMenuItem>
-                    <DropdownMenuItem disabled={lot.quantiteRestante <= 0} onSelect={() => onSortir(lot)}>
-                      <PackageMinus className="mr-2 h-4 w-4" aria-hidden="true" />
-                      <span>
-                        Sortir des graines
-                        {lot.quantiteRestante <= 0 && <span className="block text-xs text-muted-foreground">Ce lot est vide.</span>}
-                      </span>
-                    </DropdownMenuItem>
-                    <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => onSupprimer(lot)}>
-                      <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
-                      Supprimer
-                    </DropdownMenuItem>
+                    {entreesActionsLot(lot).map((entree) => {
+                      const Icone = ICONES_ACTION[entree.action]
+                      return (
+                        <Fragment key={entree.action}>
+                          {entree.action === "supprimer" && <DropdownMenuSeparator />}
+                          <DropdownMenuItem
+                            className={`min-h-11 sm:min-h-0${entree.action === "supprimer" ? " text-destructive focus:text-destructive" : ""}`}
+                            disabled={entree.desactive}
+                            onSelect={() => actions[entree.action](lot)}
+                          >
+                            <Icone className="mr-2 h-4 w-4" aria-hidden="true" />
+                            <span>
+                              {entree.libelle}
+                              {entree.aide && <span className="block text-xs text-muted-foreground">{entree.aide}</span>}
+                            </span>
+                          </DropdownMenuItem>
+                        </Fragment>
+                      )
+                    })}
                   </DropdownMenuContent>
                 </DropdownMenu>
               </TableCell>

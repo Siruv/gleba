@@ -202,3 +202,31 @@ export function titreLot(action: string, nomVariete: string, numeroLot: string |
 export function creerCle(generateur: () => string = () => globalThis.crypto.randomUUID()): string {
   return generateur()
 }
+
+export type ActionLot = 'modifier' | 'ajuster' | 'sortir' | 'supprimer'
+
+export interface EntreeActionLot {
+  action: ActionLot
+  libelle: string
+  desactive?: boolean
+  /** Texte visible sous le libellé quand l'entrée est grisée. */
+  aide?: string
+}
+
+export const TEXTE_LOT_VIDE = 'Ce lot est vide.'
+
+/**
+ * Entrées du menu « Actions du lot », dans l'ordre d'affichage (le séparateur
+ * précède « Supprimer »). Un lot à zéro garde « Ajuster le stock » pour être
+ * recompté, mais ne peut plus rien sortir. La suppression reste toujours proposée :
+ * le serveur la refuse (409) quand le lot a des mouvements.
+ */
+export function entreesActionsLot(lot: { quantiteRestante: number }): EntreeActionLot[] {
+  const vide = lot.quantiteRestante <= 0
+  return [
+    { action: 'modifier', libelle: 'Modifier' },
+    { action: 'ajuster', libelle: 'Ajuster le stock' },
+    { action: 'sortir', libelle: 'Sortir des graines', ...(vide ? { desactive: true, aide: TEXTE_LOT_VIDE } : {}) },
+    { action: 'supprimer', libelle: 'Supprimer' },
+  ]
+}
