@@ -9,6 +9,7 @@
  */
 import { formaterDateLot, formaterReste, libelleNumeroLot } from './liste-lots'
 import { titreLot } from './mouvement-lot'
+import { TYPE_ENTREE } from './type-entree'
 
 export interface MouvementHistorique {
   id: string
@@ -26,11 +27,12 @@ export interface MouvementHistorique {
   lot: { id: string; numeroLot: string | null; reference: string | null; variete: { id: string; nom: string | null } }
 }
 
-export type FiltreHistorique = 'tous' | 'perte' | 'don' | 'vente' | 'echange' | 'ajustement'
+export type FiltreHistorique = 'tous' | 'entree' | 'perte' | 'don' | 'vente' | 'echange' | 'ajustement'
 export type TonVariation = 'positif' | 'negatif' | 'nul'
 
 export const FILTRES_HISTORIQUE: ReadonlyArray<{ valeur: FiltreHistorique; libelle: string }> = [
   { valeur: 'tous', libelle: 'Tous' },
+  { valeur: 'entree', libelle: 'Entrées' },
   { valeur: 'perte', libelle: 'Pertes' },
   { valeur: 'don', libelle: 'Dons' },
   { valeur: 'vente', libelle: 'Ventes' },
@@ -72,10 +74,11 @@ export function texteDetail(m: Pick<MouvementHistorique, 'motif' | 'notes'>): st
   return parties.length > 0 ? parties.join(' · ') : null
 }
 
-/** Identifiants des mouvements annulables : le dernier créé de chaque lot (sur la liste COMPLÈTE, jamais filtrée). */
+/** Identifiants des mouvements annulables : le dernier créé de chaque lot, hors entrée initiale (sur la liste COMPLÈTE, jamais filtrée). */
 export function derniersMouvementsParLot(mouvements: readonly MouvementHistorique[]): Set<string> {
   const derniers = new Map<string, MouvementHistorique>()
   for (const m of mouvements) {
+    if (m.type === TYPE_ENTREE) continue
     const courant = derniers.get(m.lotId)
     const plusRecent =
       !courant ||

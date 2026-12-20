@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => {
       count: vi.fn(),
     },
     userStockVariete: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
-    mouvementSemences: { count: vi.fn(), deleteMany: vi.fn() },
+    mouvementSemences: { count: vi.fn(), deleteMany: vi.fn(), createMany: vi.fn() },
   }
   return { tx, transaction: vi.fn() }
 })
@@ -66,6 +66,7 @@ beforeEach(() => {
   mocks.tx.lotSemences.findMany.mockResolvedValue([{ quantiteRestante: 100 }])
   mocks.tx.lotSemences.count.mockResolvedValue(0)
   mocks.tx.mouvementSemences.count.mockResolvedValue(0)
+  mocks.tx.mouvementSemences.createMany.mockResolvedValue({ count: 1 })
   mocks.tx.userStockVariete.findUnique.mockResolvedValue(null)
   mocks.tx.userStockVariete.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 1, ...data }))
   mocks.tx.userStockVariete.update.mockImplementation(async ({ data }: { data: object }) => ({ id: 1, ...data }))
@@ -207,6 +208,43 @@ describe('creerLots', () => {
     }
   })
 
+  it('écrit une ligne « entree » par lot dans la même transaction : variation et reste = quantité initiale, date d\'entrée, clé entree:<id>', async () => {
+    mocks.tx.lotSemences.create
+      .mockResolvedValueOnce({ id: 'lot-a', varieteId: 'tomate-a', quantiteInitiale: 100, dateEntree: jour('2026-03-31') })
+      .mockResolvedValueOnce({ id: 'lot-b', varieteId: 'poireau-b', quantiteInitiale: 40, dateEntree: jour('2026-03-31') })
+    const r = await creerLots('u1', entete, [
+      { ...ligneBase, varieteId: 'tomate-a' },
+      { ...ligneBase, varieteId: 'poireau-b', quantite: 40 },
+    ])
+    expect(r.ok).toBe(true)
+    expect(mocks.transaction).toHaveBeenCalledTimes(1)
+    expect(mocks.tx.mouvementSemences.createMany).toHaveBeenCalledTimes(1)
+    const { data, skipDuplicates } = mocks.tx.mouvementSemences.createMany.mock.calls[0][0]
+    expect(skipDuplicates).toBe(true)
+    expect(data).toEqual([
+      { userId: 'u1', lotId: 'lot-a', varieteId: 'tomate-a', date: jour('2026-03-31'), type: 'entree', variation: 100, resteApres: 100, cle: 'entree:lot-a' },
+      { userId: 'u1', lotId: 'lot-b', varieteId: 'poireau-b', date: jour('2026-03-31'), type: 'entree', variation: 40, resteApres: 40, cle: 'entree:lot-b' },
+    ])
+  })
+
+  it('le lot « reprise » a lui aussi sa ligne d\'entrée', async () => {
+    mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 45, dateStock: jour('2026-02-10') })
+    mocks.tx.lotSemences.create
+      .mockResolvedValueOnce({ id: 'lot-rep', varieteId: 'tomate-a', quantiteInitiale: 45, dateEntree: jour('2026-02-10') })
+      .mockResolvedValueOnce({ id: 'lot-new', varieteId: 'tomate-a', quantiteInitiale: 35, dateEntree: jour('2026-03-31') })
+    await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a', quantite: 35 }])
+    const { data } = mocks.tx.mouvementSemences.createMany.mock.calls[0][0]
+    expect(data.map((m: { cle: string; variation: number; date: Date }) => [m.cle, m.variation, m.date])).toEqual([
+      ['entree:lot-rep', 45, jour('2026-02-10')],
+      ['entree:lot-new', 35, jour('2026-03-31')],
+    ])
+  })
+
+  it('une panne d\'écriture de l\'entrée fait échouer toute la transaction', async () => {
+    mocks.tx.mouvementSemences.createMany.mockRejectedValue(new Error('panne'))
+    await expect(creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a' }])).rejects.toThrow('panne')
+  })
+
   it('reprise : date du jour quand la ligne de stock n\'a pas de date', async () => {
     mocks.tx.userStockVariete.findUnique.mockResolvedValue({ stockNbGraines: 45, dateStock: null })
     await creerLots('u1', entete, [{ ...ligneBase, varieteId: 'tomate-a' }])
@@ -340,7 +378,7 @@ describe('listerLots / lireLot', () => {
       { id: 'l2', quantiteRestante: 9, _count: { mouvements: 0 } },
     ])
     const r = await listerLots('u1', {})
-    expect(mocks.tx.lotSemences.findMany.mock.calls[0][0].include._count).toEqual({ select: { mouvements: true } })
+    expect(mocks.tx.lotSemences.findMany.mock.calls[0][0].include._count).toEqual({ select: { mouvements: { where: { type: { not: 'entree' } } } } })
     expect(r.lots.map((l) => [l.id, l.nbMouvements])).toEqual([['l1', 3], ['l2', 0]])
     expect(r.lots[0]).not.toHaveProperty('_count')
   })
@@ -383,6 +421,13 @@ describe('modifierLot', () => {
     expect(mocks.tx.lotSemences.update).not.toHaveBeenCalled()
   })
 
+  it('l\'entrée initiale ne compte pas comme mouvement : le refus reste 400, et le comptage l\'exclut', async () => {
+    mocks.tx.lotSemences.findFirst.mockResolvedValue({ ...existant, quantiteInitiale: 100, quantiteRestante: 100 })
+    const r = await modifierLot('u1', 'lot-1', { quantiteRestante: 5 })
+    expect(r).toMatchObject({ ok: false, status: 400 })
+    expect(mocks.tx.mouvementSemences.count).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: { not: 'entree' } } })
+  })
+
   it('lot d\'un autre compte ou inconnu : 404', async () => {
     mocks.tx.lotSemences.findFirst.mockResolvedValue(null)
     const r = await modifierLot('u1', 'lot-autrui', { bio: true })
@@ -402,7 +447,9 @@ describe('supprimerLot', () => {
     expect(mocks.tx.userStockVariete.update.mock.calls[0][0].data.stockNbGraines).toBe(40)
     expect(r.ok).toBe(true)
     expect(r.ok && r.mouvementsEfface).toBe(0)
-    expect(mocks.tx.mouvementSemences.deleteMany).not.toHaveBeenCalled()
+    // Sans autre mouvement, la ligne d'entrée part avec le lot (clé Restrict), avant lui.
+    expect(mocks.tx.mouvementSemences.count).toHaveBeenCalledWith({ where: { lotId: 'lot-1', type: { not: 'entree' } } })
+    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' } })
   })
 
   it('dernier lot supprimé : le nombre est remis à zéro, le retour le dit', async () => {
@@ -490,7 +537,7 @@ describe('supprimerLot : lot avec historique', () => {
     mocks.tx.mouvementSemences.count.mockResolvedValue(0)
     const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
     expect(r).toMatchObject({ ok: true, mouvementsEfface: 0 })
-    expect(mocks.tx.mouvementSemences.deleteMany).not.toHaveBeenCalled()
+    expect(mocks.tx.mouvementSemences.deleteMany).toHaveBeenCalledWith({ where: { lotId: 'lot-1' } })
     expect(mocks.tx.lotSemences.delete).toHaveBeenCalledWith({ where: { id: 'lot-1' } })
   })
 

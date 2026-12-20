@@ -22,6 +22,7 @@ import {
   type SynchroStock,
 } from './journal'
 import { sommeRestes } from './lots'
+import { HORS_ENTREE, MESSAGE_ENTREE_NON_ANNULABLE, TYPE_ENTREE } from './type-entree'
 
 export const TYPES_SORTIE = ['perte', 'don', 'vente', 'echange'] as const
 export const TYPES_MOUVEMENT = [...TYPES_SORTIE, 'ajustement'] as const
@@ -210,15 +211,17 @@ export function ajusterLot(userId: string, saisie: AjustementSaisie) {
 
 /**
  * Annule un mouvement : le supprime et restitue sa variation au lot. Seul le
- * DERNIER mouvement du lot (par création) peut être annulé, sinon 409.
+ * DERNIER mouvement du lot (par création) peut être annulé, sinon 409. L'entrée
+ * initiale ne s'annule pas et n'est jamais « le dernier » : on supprime le lot.
  */
 export async function annulerMouvement(userId: string, id: string) {
   try {
     return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ lot: Lot; stock: SynchroStock }>> => {
       const mouvement = await tx.mouvementSemences.findFirst({ where: { id, userId } })
       if (!mouvement) throw new ErreurJournal(404, 'Mouvement introuvable.')
+      if (mouvement.type === TYPE_ENTREE) throw new ErreurJournal(409, MESSAGE_ENTREE_NON_ANNULABLE)
       const dernier = await tx.mouvementSemences.findFirst({
-        where: { lotId: mouvement.lotId },
+        where: { lotId: mouvement.lotId, ...HORS_ENTREE },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         select: { id: true },
       })

@@ -4108,6 +4108,8 @@ model LotSemences {
 /// Mouvements de stock de semences (journal, brique B). `variation` est signée
 /// (négative pour une sortie), `resteApres` est le reste du lot après le
 /// mouvement. `type` est un texte : le type `semis` s'ajoutera à la brique C.
+/// Le type `entree` est la ligne « Entrée initiale » écrite à la création du lot
+/// (clé `entree:<idDuLot>`) : elle ne compte pas comme historique et ne s'annule pas.
 model MouvementSemences {
   id         String      @id @default(cuid())
   userId     String      @map("user_id")
@@ -4117,7 +4119,7 @@ model MouvementSemences {
   // Copie de la variété du lot, pour filtrer l'historique d'une variété
   varieteId  String      @map("variete_id")
   date       DateTime    @default(now()) @map("date") @db.Date
-  type       String      @map("type") // perte|don|vente|echange|ajustement (semis : brique C)
+  type       String      @map("type") // entree|perte|don|vente|echange|ajustement (semis : brique C)
   variation  Int         @map("variation")
   resteApres Int         @map("reste_apres")
   motif      String?     @map("motif")

@@ -66,8 +66,8 @@ describe('variation signée', () => {
 })
 
 describe('puces de filtre', () => {
-  it('Tous, Pertes, Dons, Ventes, Échanges, Ajustements', () => {
-    expect(FILTRES_HISTORIQUE.map((f) => f.libelle)).toEqual(['Tous', 'Pertes', 'Dons', 'Ventes', 'Échanges', 'Ajustements'])
+  it('Tous, Entrées, Pertes, Dons, Ventes, Échanges, Ajustements', () => {
+    expect(FILTRES_HISTORIQUE.map((f) => f.libelle)).toEqual(['Tous', 'Entrées', 'Pertes', 'Dons', 'Ventes', 'Échanges', 'Ajustements'])
   })
   const liste = [
     mouvement({ id: 'a', type: 'perte' }),
@@ -82,6 +82,7 @@ describe('puces de filtre', () => {
     expect(filtrerMouvements(liste, 'perte').map((m) => m.id)).toEqual(['a'])
     expect(filtrerMouvements(liste, 'ajustement').map((m) => m.id)).toEqual(['c'])
     expect(filtrerMouvements(liste, 'vente')).toEqual([])
+    expect(filtrerMouvements(liste, 'entree').map((m) => m.id)).toEqual(['d'])
   })
 })
 
@@ -115,6 +116,14 @@ describe('règle du dernier mouvement (celle de annulerMouvement)', () => {
       mouvement({ id: 'c', lotId: 'l2', createdAt: '2026-03-09T08:00:00.000Z' }),
     ]
     expect([...derniersMouvementsParLot(liste)].sort()).toEqual(['b', 'c'])
+  })
+  it('l\'entrée initiale n\'est jamais annulable : ignorée même si elle est la plus récente, un lot qui n\'a qu\'elle n\'a aucun dernier', () => {
+    const liste = [
+      mouvement({ id: 'perte', lotId: 'l1', createdAt: '2026-03-10T08:00:00.000Z' }),
+      mouvement({ id: 'entree', lotId: 'l1', type: 'entree', variation: 100, createdAt: '2026-03-11T08:00:00.000Z' }),
+      mouvement({ id: 'seule', lotId: 'l2', type: 'entree', variation: 10 }),
+    ]
+    expect([...derniersMouvementsParLot(liste)]).toEqual(['perte'])
   })
   it('liste vide : aucun', () => {
     expect(derniersMouvementsParLot([]).size).toBe(0)
