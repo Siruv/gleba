@@ -60,6 +60,7 @@ import {
 } from "@/lib/stocks/libelles-synthese"
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
+import { historiqueAccessible } from "@/lib/semences/liens-lots"
 import { BoutonsAjoutSemences } from "./boutonsAjoutSemences"
 import { AideGrainesParGramme, EquivalentGrammes } from "./equivalentGrammes"
 import { ChoixSegmente } from "./lots/nouveau/choixSegmente"
@@ -78,6 +79,8 @@ interface VarieteStock {
   fournisseurId: string | null
   /** Lots de semences du compte : avec lots, le nombre de graines est leur somme (lecture seule). */
   nbLots?: number
+  /** Mouvements de semences de la variété (lots supprimés compris) : l'historique reste lisible sans lot. */
+  nbMouvements?: number
 }
 
 interface FertilisantStock {
@@ -804,6 +807,12 @@ function StocksPageContent() {
                                 unit="graines"
                               />
                               <EquivalentGrammes graines={v.stockNbGraines} nbGrainesG={v.nbGrainesG} />
+                              {/* Lots tous supprimés mais mouvements conservés : l'historique reste accessible. */}
+                              {historiqueAccessible(v.nbLots, v.nbMouvements) && (
+                                <div className="px-2">
+                                  <MentionTotalLots varieteId={v.id} nomVariete={v.varieteNom ?? v.id} nbLots={0} onHistoriqueChange={() => void fetchData(true)} />
+                                </div>
+                              )}
                               {/* L'aide ne s'affiche que là où un nombre est déjà saisi : sur des centaines
                                   de variétés vides, elle serait répétée à chaque ligne. */}
                               {(v.stockNbGraines ?? 0) > 0 && (

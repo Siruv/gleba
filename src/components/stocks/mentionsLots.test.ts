@@ -20,6 +20,16 @@ describe("mention « Total de vos N lots »", () => {
   })
 })
 
+describe("mention d'une variété sans lot mais avec historique", () => {
+  const h = renderToStaticMarkup(createElement(MentionTotalLots, { varieteId: "v1", nomVariete: "Marmande", nbLots: 0 }))
+  it("« Aucun lot en stock. » suivi du bouton « Voir l'historique », sans total ni lien vers les lots", () => {
+    expect(h.replace(/<[^>]+>/g, "")).toBe("Aucun lot en stock. Voir l&#x27;historique")
+    expect(h).toContain("Voir l&#x27;historique</button>")
+    expect(h).not.toContain("Total de")
+    expect(h).not.toContain("Voir les lots")
+  })
+})
+
 describe("aide « Ajoutez un lot »", () => {
   const h = renderToStaticMarkup(createElement(AideAjoutLot, { varieteId: "v1" }))
   it("la phrase complète, le lien sur « Ajoutez un lot »", () => {

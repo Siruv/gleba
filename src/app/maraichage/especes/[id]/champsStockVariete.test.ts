@@ -5,7 +5,7 @@ import { avecStockNbGrainesRelu, ChampsStockVariete, type ValeursStockVariete } 
 
 const vide: ValeursStockVariete = { nbGrainesG: "", prixGraine: "", stockGraines: "", stockNbGraines: "", stockPlants: "" }
 
-function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; varieteId?: string | null; nomVariete?: string } = {}) {
+function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; nbMouvements?: number; varieteId?: string | null; nomVariete?: string } = {}) {
   return renderToStaticMarkup(
     createElement(ChampsStockVariete, { valeurs: { ...vide, ...valeurs }, onChange: () => {}, catalogueVerrouille, ...lots }),
   )
@@ -108,6 +108,19 @@ describe("section « Graines et plants » du dialogue de variété", () => {
       expect(h).toContain('href="/maraichage/stocks/lots/nouveau?variete=v1"')
       expect(h).toContain("Renseignez le nombre de graines, le poids, ou les deux.")
       expect(h).not.toContain("Total de vos")
+    })
+    it("variété SANS lot mais AVEC historique : « Aucun lot en stock. » et le lien, nombre de graines toujours saisissable", () => {
+      const h = rendre({ stockNbGraines: "0" }, false, { nbLots: 0, nbMouvements: 3, varieteId: "v1", nomVariete: "Marmande" })
+      expect(texte(h)).toContain("Aucun lot en stock. Voir l&#x27;historique")
+      expect(h).toContain("Voir l&#x27;historique</button>")
+      expect(h).not.toContain("Total de v")
+      expect(h).not.toContain("readonly")
+      expect(texte(h)).toContain("Renseignez le nombre de graines, le poids, ou les deux.")
+    })
+    it("variété sans lot et sans mouvement : ni mention ni lien d'historique", () => {
+      const h = rendre({}, false, { nbLots: 0, nbMouvements: 0, varieteId: "v1", nomVariete: "Marmande" })
+      expect(h).not.toContain("Aucun lot en stock.")
+      expect(h).not.toContain("historique")
     })
     it("nouvelle variété (pas encore d'identifiant) ou usage sans lots : rien en plus", () => {
       expect(texte(rendre({}, false, { nbLots: 0, varieteId: null }))).not.toContain("Vous suivez des sachets")

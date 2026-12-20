@@ -8,7 +8,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { calculerStocksNet } from '@/lib/stocks-helpers'
-import { compterLotsParVariete } from '@/lib/semences/nb-lots'
+import { compterLotsParVariete, compterMouvementsParVariete } from '@/lib/semences/nb-lots'
 import { visibiliteReferentiel } from '@/lib/referentiel-communaute'
 import { enregistrerStockVariete, StockNbGrainesDesLots, stockVarieteSchema } from '@/lib/stocks/stock-variete'
 import { enregistrerInventaireEspece, inventaireEspeceSchema, messageAjustementLots } from '@/lib/stocks/inventaire-espece'
@@ -173,6 +173,7 @@ export async function GET(request: NextRequest) {
     // Helper: récupérer les stocks varietes per-user jointés avec la variete de reference
     const getVarieteStocks = async () => {
       const nbLots = await compterLotsParVariete(userId)
+      const nbMouvements = await compterMouvementsParVariete(userId)
       const userStocks = await prisma.userStockVariete.findMany({
         where: {
           userId,
@@ -214,12 +215,14 @@ export async function GET(request: NextRequest) {
         nbGrainesG: us.variete.nbGrainesG,
         fournisseurId: us.variete.fournisseurId,
         nbLots: nbLots.get(us.variete.id) ?? 0,
+        nbMouvements: nbMouvements.get(us.variete.id) ?? 0,
       }))
     }
 
     // Aussi inclure les varietes sans stock per-user (pour l'affichage complet)
     const getAllVarietes = async () => {
       const nbLots = await compterLotsParVariete(userId)
+      const nbMouvements = await compterMouvementsParVariete(userId)
       const varietes = await prisma.variete.findMany({
         where: {
           AND: [
@@ -263,6 +266,7 @@ export async function GET(request: NextRequest) {
         nbGrainesG: v.nbGrainesG,
         fournisseurId: v.fournisseurId,
         nbLots: nbLots.get(v.id) ?? 0,
+        nbMouvements: nbMouvements.get(v.id) ?? 0,
       }))
     }
 

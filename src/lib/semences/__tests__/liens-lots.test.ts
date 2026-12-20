@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lienAjouterLot, lienVoirLots, libelleTotalLots } from '../liens-lots'
+import { historiqueAccessible, lienAjouterLot, lienVoirLots, libelleTotalLots, LIBELLE_AUCUN_LOT } from '../liens-lots'
 
 describe('liens vers les lots', () => {
   it('« Voir les lots » : vue Lots de la page Stocks filtrée sur la variété', () => {
@@ -19,5 +19,20 @@ describe('libelleTotalLots', () => {
     expect(libelleTotalLots(3)).toBe('Total de vos 3 lots')
     expect(libelleTotalLots(2)).toBe('Total de vos 2 lots')
     expect(libelleTotalLots(1)).toBe('Total de votre lot')
+  })
+})
+
+describe("« Voir l'historique » : condition d'affichage", () => {
+  it('affiché dès que la variété a un lot OU un mouvement', () => {
+    expect(historiqueAccessible(3, 0)).toBe(true)
+    expect(historiqueAccessible(0, 4)).toBe(true)
+    expect(historiqueAccessible(2, 5)).toBe(true)
+  })
+  it('absent sans lot ni mouvement, ou compteurs absents', () => {
+    expect(historiqueAccessible(0, 0)).toBe(false)
+    expect(historiqueAccessible(undefined, undefined)).toBe(false)
+  })
+  it('texte sans lot', () => {
+    expect(LIBELLE_AUCUN_LOT).toBe('Aucun lot en stock.')
   })
 })
