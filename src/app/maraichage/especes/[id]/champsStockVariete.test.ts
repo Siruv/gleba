@@ -1,7 +1,7 @@
 import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import { renderToStaticMarkup } from "react-dom/server"
-import { ChampsStockVariete, type ValeursStockVariete } from "./champsStockVariete"
+import { avecStockNbGrainesRelu, ChampsStockVariete, type ValeursStockVariete } from "./champsStockVariete"
 
 const vide: ValeursStockVariete = { nbGrainesG: "", prixGraine: "", stockGraines: "", stockNbGraines: "", stockPlants: "" }
 
@@ -119,5 +119,30 @@ describe("section « Graines et plants » du dialogue de variété", () => {
       expect(texte(h)).toContain(aideSansLot)
       expect(h.match(/disabled=""/g)).toHaveLength(1)
     })
+  })
+})
+
+describe("nombre de graines relu après un changement des lots (dialogue d'historique)", () => {
+  // Le formulaire est une COPIE de la variété prise à l'ouverture : relire la liste ne la touche pas.
+  const ouvert: ValeursStockVariete = { ...vide, nbGrainesG: "325", stockNbGraines: "70", stockGraines: "12", stockPlants: "5" }
+
+  it("remplace le nombre de graines par la valeur relue (annulation d'un mouvement : 70 devient 100)", () => {
+    expect(avecStockNbGrainesRelu(ouvert, { userStockNbGraines: 100 }).stockNbGraines).toBe("100")
+  })
+  it("ne touche à aucun autre champ, saisies en cours comprises", () => {
+    expect(avecStockNbGrainesRelu({ ...ouvert, stockPlants: "9" }, { userStockNbGraines: 100 })).toEqual({
+      nbGrainesG: "325",
+      prixGraine: "",
+      stockGraines: "12",
+      stockNbGraines: "100",
+      stockPlants: "9",
+    })
+  })
+  it("une valeur relue à zéro s'affiche 0, une valeur absente vide le champ", () => {
+    expect(avecStockNbGrainesRelu(ouvert, { userStockNbGraines: 0 }).stockNbGraines).toBe("0")
+    expect(avecStockNbGrainesRelu(ouvert, { userStockNbGraines: null }).stockNbGraines).toBe("")
+  })
+  it("variété introuvable à la relecture : formulaire inchangé", () => {
+    expect(avecStockNbGrainesRelu(ouvert, undefined)).toBe(ouvert)
   })
 })
