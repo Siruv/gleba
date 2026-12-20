@@ -267,6 +267,7 @@ export async function creerLots(userId: string, entete: EnteteLots, lignes: Lign
         data: [...reprises, ...lots].map((lot) => ({
           userId,
           lotId: lot.id,
+          lotNumero: lot.numeroLot,
           varieteId: lot.varieteId,
           date: lot.dateEntree,
           type: TYPE_ENTREE,
