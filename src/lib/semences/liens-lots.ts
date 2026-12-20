@@ -15,3 +15,10 @@ export const lienAjouterLot = (varieteId: string): string =>
 /** « Total de vos 3 lots » ; « Total de votre lot » pour un seul. */
 export const libelleTotalLots = (nbLots: number): string =>
   nbLots === 1 ? 'Total de votre lot' : `Total de vos ${nbLots} lots`
+
+/** Mention d'une variété dont tous les lots ont disparu mais dont l'historique est conservé. */
+export const LIBELLE_AUCUN_LOT = 'Aucun lot en stock.'
+
+/** « Voir l'historique » : visible dès que la variété a un lot ou un mouvement (un lot supprimé laisse les siens). */
+export const historiqueAccessible = (nbLots?: number, nbMouvements?: number): boolean =>
+  (nbLots ?? 0) > 0 || (nbMouvements ?? 0) > 0

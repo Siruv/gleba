@@ -3,14 +3,15 @@
 /**
  * Mentions sous un nombre de graines : « Total de vos N lots » avec le lien
  * « Voir les lots » et le bouton « Voir l'historique » (dialogue des mouvements
- * de tous les lots de la variété) quand la variété a des lots, aide « Ajoutez un lot » quand
+ * de tous les lots de la variété) quand la variété a des lots, « Aucun lot en stock. » et le seul
+ * bouton d'historique quand ses lots ont disparu mais pas ses mouvements, aide « Ajoutez un lot » quand
  * elle n'en a pas. Partagées par la page Stocks et le dialogue de variété.
  */
 
 import * as React from "react"
 import Link from "next/link"
 import { DialogueHistorique } from "@/app/maraichage/stocks/lots/historiqueLot"
-import { lienAjouterLot, lienVoirLots, libelleTotalLots } from "@/lib/semences/liens-lots"
+import { lienAjouterLot, lienVoirLots, libelleTotalLots, LIBELLE_AUCUN_LOT } from "@/lib/semences/liens-lots"
 
 interface PropsMentionTotalLots {
   varieteId: string
@@ -24,11 +25,17 @@ export function MentionTotalLots({ varieteId, nomVariete, nbLots, onHistoriqueCh
   const [historiqueOuvert, setHistoriqueOuvert] = React.useState(false)
   return (
     <p className="text-xs text-muted-foreground">
-      {libelleTotalLots(nbLots)}.{" "}
-      <Link href={lienVoirLots(varieteId)} className="underline underline-offset-2 hover:text-foreground">
-        Voir les lots
-      </Link>
-      {" · "}
+      {nbLots > 0 ? (
+        <>
+          {libelleTotalLots(nbLots)}.{" "}
+          <Link href={lienVoirLots(varieteId)} className="underline underline-offset-2 hover:text-foreground">
+            Voir les lots
+          </Link>
+          {" · "}
+        </>
+      ) : (
+        <>{LIBELLE_AUCUN_LOT}{" "}</>
+      )}
       <button
         type="button"
         className="inline-flex min-h-11 items-center underline underline-offset-2 hover:text-foreground sm:min-h-0"
