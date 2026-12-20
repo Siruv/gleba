@@ -8,6 +8,7 @@ import {
   FILTRES_HISTORIQUE,
   derniersMouvementsParLot,
   filtrerMouvements,
+  libelleLotMouvement,
   libelleType,
   lectureVariation,
   lienMouvements,
@@ -127,6 +128,14 @@ describe('règle du dernier mouvement (celle de annulerMouvement)', () => {
   })
   it('liste vide : aucun', () => {
     expect(derniersMouvementsParLot([]).size).toBe(0)
+  })
+})
+
+describe('libellé du lot d\'une ligne', () => {
+  it('« Lot : #MR-22 », ou « Lot sans numéro » sans numéro', () => {
+    expect(libelleLotMouvement(mouvement({ lot: { id: 'l1', numeroLot: 'MR-22', reference: null, variete: { id: 'v1', nom: 'Marmande' } } }))).toBe('Lot : #MR-22')
+    expect(libelleLotMouvement(mouvement({ lot: { id: 'l1', numeroLot: null, reference: null, variete: { id: 'v1', nom: 'Marmande' } } }))).toBe('Lot sans numéro')
+    expect(libelleLotMouvement(mouvement({ lot: { id: 'l1', numeroLot: '  ', reference: null, variete: { id: 'v1', nom: 'Marmande' } } }))).toBe('Lot sans numéro')
   })
 })
 

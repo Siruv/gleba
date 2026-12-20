@@ -6,7 +6,8 @@
  * récent au plus ancien, filtrée par type côté client. « Annuler ce mouvement »
  * n'est proposé que sur le dernier mouvement créé de chaque lot (règle de
  * `annulerMouvement`, jugée en dernier par le serveur) et passe par une
- * confirmation en texte. L'erreur du serveur est affichée telle quelle.
+ * confirmation en texte. Les puces de filtre défilent horizontalement sur mobile
+ * et passent à la ligne dès `sm` (aucune ne dépasse du dialogue). L'erreur du serveur est affichée telle quelle.
  */
 
 import * as React from "react"
@@ -69,7 +70,7 @@ interface PropsContenu {
 
 function Puces({ filtre, onFiltre }: Pick<PropsContenu, "filtre" | "onFiltre">) {
   return (
-    <div role="group" aria-label="Filtrer par type" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+    <div role="group" aria-label="Filtrer par type" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible">
       {FILTRES_HISTORIQUE.map((f) => (
         <button
           key={f.valeur}
