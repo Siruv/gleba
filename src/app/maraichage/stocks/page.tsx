@@ -51,6 +51,13 @@ import { ChampDecimal } from "@/components/ui/champ-decimal"
 import { lireNombreSaisi, versChampNombre } from "@/lib/saisie/nombre"
 import { lienFicheEspece, lienVarieteFicheEspece } from "@/lib/especes/fiche-url"
 import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
+import {
+  libelleEspecesEnStock,
+  libelleProduits,
+  libelleVarietesAvecStock,
+  libelleVarietesDisponibles,
+  libelleVarietesEnStock,
+} from "@/lib/stocks/libelles-synthese"
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
 import { BoutonsAjoutSemences } from "./boutonsAjoutSemences"
@@ -522,6 +529,9 @@ function StocksPageContent() {
     )
   }
 
+  const nbSemencesEnStock = data.graines.filter(estEnStockSemences).length
+  const nbPlantsEnStock = data.plants.filter((p) => (p.stockPlants ?? 0) > 0).length
+
   return (
     <div className="min-h-screen bg-slate-50 aurora-bg-subtle">
       <div className="fixed inset-0 dot-grid opacity-40 pointer-events-none" aria-hidden="true" />
@@ -587,7 +597,7 @@ function StocksPageContent() {
               </CardHeader>
               <CardContent>
                 <p className="text-2xl font-bold">{data.plants.length}</p>
-                <p className="text-sm text-muted-foreground">variétés disponibles</p>
+                <p className="text-sm text-muted-foreground">{libelleVarietesDisponibles(data.plants.length)}</p>
               </CardContent>
             </Card>
             <Card>
@@ -598,10 +608,8 @@ function StocksPageContent() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">
-                  {data.plants.filter(p => p.stockPlants && p.stockPlants > 0).length}
-                </p>
-                <p className="text-sm text-muted-foreground">variétés avec stock</p>
+                <p className="text-2xl font-bold">{nbPlantsEnStock}</p>
+                <p className="text-sm text-muted-foreground">{libelleVarietesAvecStock(nbPlantsEnStock)}</p>
               </CardContent>
             </Card>
           </div>
@@ -617,8 +625,8 @@ function StocksPageContent() {
               <CardContent>
                 {/* QA 2026-09-28 — « 375 variétés en stock » comptait les lignes du
                     référentiel, dont 374 « Cliquer pour ajouter ». */}
-                <p className="text-2xl font-bold">{data.graines.filter(estEnStockSemences).length}</p>
-                <p className="text-sm text-muted-foreground">variétés en stock sur {data.graines.length} au référentiel</p>
+                <p className="text-2xl font-bold">{nbSemencesEnStock}</p>
+                <p className="text-sm text-muted-foreground">{libelleVarietesEnStock(nbSemencesEnStock, data.graines.length)}</p>
               </CardContent>
             </Card>
             <Card>
@@ -629,8 +637,8 @@ function StocksPageContent() {
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold">{data.plants.filter((p) => (p.stockPlants ?? 0) > 0).length}</p>
-                <p className="text-sm text-muted-foreground">variétés en stock sur {data.plants.length} au référentiel</p>
+                <p className="text-2xl font-bold">{nbPlantsEnStock}</p>
+                <p className="text-sm text-muted-foreground">{libelleVarietesEnStock(nbPlantsEnStock, data.plants.length)}</p>
               </CardContent>
             </Card>
             <Card>
@@ -642,7 +650,7 @@ function StocksPageContent() {
               </CardHeader>
               <CardContent>
                 <p className="text-2xl font-bold">{data.fertilisants.length}</p>
-                <p className="text-sm text-muted-foreground">produits</p>
+                <p className="text-sm text-muted-foreground">{libelleProduits(data.fertilisants.length)}</p>
               </CardContent>
             </Card>
             <Card>
@@ -654,7 +662,7 @@ function StocksPageContent() {
               </CardHeader>
               <CardContent>
                 <p className="text-2xl font-bold">{data.recoltes.length}</p>
-                <p className="text-sm text-muted-foreground">espèces en stock</p>
+                <p className="text-sm text-muted-foreground">{libelleEspecesEnStock(data.recoltes.length)}</p>
               </CardContent>
             </Card>
           </div>
