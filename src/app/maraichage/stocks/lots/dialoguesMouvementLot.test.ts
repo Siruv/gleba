@@ -39,7 +39,7 @@ function lot(patch: Partial<LotListe> = {}): LotListe {
 const saisieAjustement = (patch: Partial<SaisieAjustement> = {}): SaisieAjustement => ({
   nouvelleQuantite: "",
   date: "20/12/2026",
-  motif: "recomptage",
+  cause: "recomptage",
   precision: "",
   ...patch,
 })
@@ -91,10 +91,14 @@ describe("champs « Ajuster le stock »", () => {
     expect(sans).not.toContain("≈")
     expect(ajuster()).not.toContain("≈")
   })
-  it("motif : liste des cinq motifs et zone de texte facultative", () => {
+  it("cause : liste des huit causes, Recomptage par défaut, précision en zone de texte facultative", () => {
     const h = ajuster()
-    expect(h).toContain(">Motif</label>")
-    for (const m of ["Recomptage", "Perte ou moisissure", "Germination ratée", "Erreur de saisie", "Autre"]) expect(h).toContain(`>${m}</option>`)
+    expect(h).toContain(">Cause</label>")
+    expect(h).not.toContain(">Motif</label>")
+    for (const c of ["Recomptage", "Moisissure ou humidité", "Germination ratée", "Ravageur (souris, insectes)", "Périmé (viabilité dépassée)", "Semé sans passer par Gleba", "Erreur de saisie", "Autre"]) {
+      expect(h).toContain(`>${c}</option>`)
+    }
+    expect(h).toMatch(/<option value="recomptage" selected="">Recomptage<\/option>/)
     expect(h).toContain("Précision (facultatif)")
     expect(h).toContain("<textarea")
   })
@@ -114,6 +118,7 @@ const saisieSortie = (patch: Partial<SaisieSortie> = {}): SaisieSortie => ({
   type: "perte",
   quantite: "",
   date: "20/12/2026",
+  cause: "moisissure_humidite",
   motif: "",
   ...patch,
 })
@@ -144,6 +149,27 @@ describe("champs « Sortir des graines »", () => {
     expect(sortir()).not.toContain("dépasse")
     expect(sortir({ quantite: "100" })).not.toContain("dépasse")
     expect(sortir()).not.toContain('role="alert"')
+  })
+  it("perte : cause (Moisissure ou humidité par défaut, sans Recomptage ni Erreur de saisie), ligne libre en précision", () => {
+    const h = sortir()
+    expect(h).toContain(">Cause</label>")
+    expect(h).toMatch(/<option value="moisissure_humidite" selected="">Moisissure ou humidité<\/option>/)
+    for (const c of ["Germination ratée", "Ravageur (souris, insectes)", "Périmé (viabilité dépassée)", "Semé sans passer par Gleba", "Autre"]) {
+      expect(h).toContain(`>${c}</option>`)
+    }
+    expect(h).not.toContain(">Recomptage</option>")
+    expect(h).not.toContain(">Erreur de saisie</option>")
+    expect(h).toContain("Précision (facultatif)")
+    expect(h).not.toContain("À qui, pourquoi ?")
+    expect(h).toContain("h-11")
+  })
+  it("don, vente, échange : pas de cause, la ligne « À qui, pourquoi ? » reste telle quelle", () => {
+    for (const type of ["don", "vente", "echange"] as const) {
+      const h = sortir({ type })
+      expect(h).not.toContain(">Cause</label>")
+      expect(h).not.toContain("<select")
+      expect(h).toContain("À qui, pourquoi ? (facultatif)")
+    }
   })
   it("date et ligne « À qui, pourquoi ? » facultative", () => {
     const h = sortir({ type: "don" })

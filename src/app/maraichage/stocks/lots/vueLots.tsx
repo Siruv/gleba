@@ -121,7 +121,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
   const supprimer = async (): Promise<boolean> => {
     if (!lotASupprimer) return false
     const lot = lotASupprimer
-    const resultat = await supprimerLotApi(lot.id, { avecHistorique: parametresSuppression(lot, null).avecHistorique })
+    const resultat = await supprimerLotApi(lot.id)
     if (!resultat.ok) {
       setErreurSuppression(resultat.error)
       return false

@@ -18,7 +18,7 @@ vi.mock('@/lib/semences/mouvements', async (importOriginal) => ({
 
 import { GET, POST } from './route'
 
-const sortie = { type: 'perte', lotId: 'lot-1', quantite: 30, date: '2026-12-20', motif: 'Moisissure', notes: 'Sachet humide', cle: 'abc' }
+const sortie = { type: 'perte', lotId: 'lot-1', quantite: 30, date: '2026-12-20', cause: 'moisissure_humidite', motif: 'Sachet humide', notes: 'Étiquette', cle: 'abc' }
 const ecriture = (extra: object = {}) => ({
   ok: true,
   mouvement: { id: 'm1', variation: -30, resteApres: 70 },
@@ -27,6 +27,11 @@ const ecriture = (extra: object = {}) => ({
   dejaEnregistre: false,
   ...extra,
 })
+
+const MESSAGE_CAUSE =
+  'Choisissez la cause : recomptage, moisissure, germination ratée, ravageur, périmé, semé sans passer par Gleba, erreur de saisie ou autre.'
+const MESSAGE_CAUSE_REFUSEE =
+  "Une cause ne s'applique qu'aux pertes et aux ajustements : retirez-la pour un don, une vente ou un échange."
 
 const post = (corps: unknown) =>
   POST(
@@ -76,6 +81,18 @@ describe('GET /api/semences/mouvements', () => {
     })
   })
 
+  it('filtre par cause : transmis au service', async () => {
+    await get('?type=perte&cause=ravageur')
+    expect(mocks.listerMouvements).toHaveBeenCalledWith('user-1', { type: 'perte', cause: 'ravageur' })
+  })
+
+  it('cause inconnue : 400 avec le message du POST, rien n\'est lu', async () => {
+    const r = await get('?cause=Ravageur')
+    expect(r.status).toBe(400)
+    expect(await r.json()).toEqual({ error: MESSAGE_CAUSE })
+    expect(mocks.listerMouvements).not.toHaveBeenCalled()
+  })
+
   it('ignore les filtres vides', async () => {
     await get('?varieteId=')
     expect(mocks.listerMouvements).toHaveBeenCalledWith('user-1', {})
@@ -112,8 +129,9 @@ describe('POST /api/semences/mouvements', () => {
       lotId: 'lot-1',
       quantite: 30,
       date: new Date('2026-12-20T00:00:00.000Z'),
-      motif: 'Moisissure',
-      notes: 'Sachet humide',
+      cause: 'moisissure_humidite',
+      motif: 'Sachet humide',
+      notes: 'Étiquette',
       cle: 'abc',
     })
     const { data, success } = await r.json()
@@ -126,14 +144,14 @@ describe('POST /api/semences/mouvements', () => {
   })
 
   it.each(['perte', 'don', 'vente', 'echange'])('le type %s passe par le service des sorties', async (type) => {
-    await post({ ...sortie, type })
+    await post({ ...sortie, type, cause: type === 'perte' ? 'perime' : undefined })
     expect(mocks.enregistrerSortie.mock.calls[0][1].type).toBe(type)
   })
 
   it('ajustement : passe par le recomptage avec nouvelleQuantite', async () => {
-    const r = await post({ type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 140, motif: 'Recomptage' })
+    const r = await post({ type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 140, cause: 'recomptage', motif: 'Sachet recompté' })
     expect(r.status).toBe(201)
-    expect(mocks.ajusterLot).toHaveBeenCalledWith('user-1', { type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 140, motif: 'Recomptage' })
+    expect(mocks.ajusterLot).toHaveBeenCalledWith('user-1', { type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 140, cause: 'recomptage', motif: 'Sachet recompté' })
     expect(mocks.enregistrerSortie).not.toHaveBeenCalled()
   })
 
@@ -153,7 +171,7 @@ describe('POST /api/semences/mouvements', () => {
 
   it('un ajustement nul refusé par le service : 400 avec son message', async () => {
     mocks.ajusterLot.mockResolvedValue({ ok: false, status: 400, error: "Le lot contient déjà 100 graines : il n'y a rien à ajuster." })
-    const r = await post({ type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 100 })
+    const r = await post({ type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 100, cause: 'recomptage' })
     expect(r.status).toBe(400)
     expect((await r.json()).error).toBe("Le lot contient déjà 100 graines : il n'y a rien à ajuster.")
   })
@@ -169,6 +187,13 @@ describe('POST /api/semences/mouvements', () => {
     ['quantité en texte', { ...sortie, quantite: '3' }, 'Indiquez une quantité sous forme de nombre.'],
     ['nouvelle quantité négative', { type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: -1 }, 'La nouvelle quantité ne peut pas être négative.'],
     ['nouvelle quantité décimale', { type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 1.5 }, 'La nouvelle quantité doit être un nombre entier de graines.'],
+    ['perte sans cause', { ...sortie, cause: undefined }, MESSAGE_CAUSE],
+    ['perte avec une cause inconnue', { ...sortie, cause: 'sourisss' }, MESSAGE_CAUSE],
+    ['ajustement sans cause', { type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 5 }, MESSAGE_CAUSE],
+    ['ajustement avec une cause vide', { type: 'ajustement', lotId: 'lot-1', nouvelleQuantite: 5, cause: '  ' }, MESSAGE_CAUSE],
+    ['don avec une cause', { ...sortie, type: 'don' }, MESSAGE_CAUSE_REFUSEE],
+    ['vente avec une cause', { ...sortie, type: 'vente' }, MESSAGE_CAUSE_REFUSEE],
+    ['échange avec une cause', { ...sortie, type: 'echange' }, MESSAGE_CAUSE_REFUSEE],
     ['date impossible', { ...sortie, date: '2026-02-31' }, 'Indiquez une date valide (AAAA-MM-JJ).'],
   ])('%s : 400 avec un message français et rien d\'écrit', async (_nom, corps, message) => {
     const r = await post(corps)

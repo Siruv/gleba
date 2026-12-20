@@ -20,7 +20,7 @@ type Fetch = typeof fetch
 
 export type ResultatModification = { ok: true } | { ok: false; error: string }
 export type ResultatSuppression =
-  | { ok: true; message: string | null; stockNbGraines: number | null; mouvementsEfface: number }
+  | { ok: true; message: string | null; stockNbGraines: number | null }
   | { ok: false; error: string }
 
 export type CorpsMouvement = CorpsAjustement | CorpsSortie
@@ -67,18 +67,13 @@ export async function modifierLotApi(id: string, corps: CorpsModificationLot, ap
 }
 
 /**
- * Un seul DELETE (`avecHistorique` : `?avecHistorique=1`). Rend le message du
- * service (« Plus aucun lot… »), le nouveau nombre de graines et le nombre de
- * mouvements effacés.
+ * Un seul DELETE. Rend le message du service (« Plus aucun lot… ») et le nouveau
+ * nombre de graines ; les mouvements du lot restent dans l'historique de la variété.
  */
-export async function supprimerLotApi(
-  id: string,
-  { avecHistorique = false }: { avecHistorique?: boolean } = {},
-  appel: Fetch = fetch,
-): Promise<ResultatSuppression> {
+export async function supprimerLotApi(id: string, appel: Fetch = fetch): Promise<ResultatSuppression> {
   let reponse: Response
   try {
-    reponse = await appel(`${lienLot(id)}${avecHistorique ? "?avecHistorique=1" : ""}`, { method: "DELETE" })
+    reponse = await appel(lienLot(id), { method: "DELETE" })
   } catch {
     return { ok: false, error: ERREUR_SUPPRESSION }
   }
@@ -89,7 +84,6 @@ export async function supprimerLotApi(
     ok: true,
     message: typeof stock?.message === "string" ? stock.message : null,
     stockNbGraines: typeof stock?.stockNbGraines === "number" ? stock.stockNbGraines : null,
-    mouvementsEfface: typeof json?.data?.mouvementsEfface === "number" ? json.data.mouvementsEfface : 0,
   }
 }
 

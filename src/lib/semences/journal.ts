@@ -90,9 +90,6 @@ export interface SynchroStock {
 
 export type ResultatJournal<T> = ({ ok: true } & T) | { ok: false; status: number; error: string }
 
-export const MESSAGE_LOT_EPUISE_AVEC_HISTORIQUE =
-  'Ce lot est épuisé et a un historique : il est masqué de la liste. Vous pouvez aussi le supprimer avec son historique.'
-
 /** Lot qui contient encore des graines et a un historique : refus, avec le reste et le chemin à suivre. */
 export function messageLotAvecHistoriqueEtReste(reste: number): string {
   const suite = reste === 1 ? "sortez-la ou ajustez le stock à zéro d'abord." : "sortez-les ou ajustez le stock à zéro d'abord."
@@ -381,30 +378,30 @@ export async function modifierLot(userId: string, id: string, modif: Modificatio
 }
 
 /**
- * Supprime physiquement un lot et resynchronise le stock de sa variété dans la
- * même transaction. Un lot sans mouvement se supprime toujours. Un lot qui a un
- * historique et des graines est refusé (409). Un lot épuisé qui a un historique
- * est refusé (409) sauf `avecHistorique` : ses mouvements sont alors effacés
- * avec lui, dans la même transaction (`mouvementsEfface` en donne le nombre).
+ * Supprime un lot et resynchronise le stock de sa variété dans la même transaction.
+ * Sans mouvement hors entrée, le lot se supprime toujours, même avec des graines :
+ * sa ligne d'entrée part avec lui (il n'a jamais vraiment existé). Avec des mouvements,
+ * il faut qu'il soit épuisé (409 sinon) ; ses mouvements sont CONSERVÉS : la clé
+ * étrangère les détache (`lot_id` NULL, SET NULL) et ils gardent le numéro du lot,
+ * recopié ici à sa valeur du moment.
  */
-export async function supprimerLot(userId: string, id: string, options: { avecHistorique?: boolean } = {}) {
+export async function supprimerLot(userId: string, id: string) {
   try {
-    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock; mouvementsEfface: number }>> => {
+    return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock }>> => {
       const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
       if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
-      // L'entrée initiale n'est pas un historique : seuls les autres mouvements bloquent.
-      const mouvementsEfface = await tx.mouvementSemences.count({ where: { lotId: id, ...HORS_ENTREE } })
-      if (mouvementsEfface > 0) {
-        if (existant.quantiteRestante > 0) {
-          throw new ErreurJournal(409, messageLotAvecHistoriqueEtReste(existant.quantiteRestante))
-        }
-        if (!options.avecHistorique) throw new ErreurJournal(409, MESSAGE_LOT_EPUISE_AVEC_HISTORIQUE)
+      // L'entrée initiale n'est pas un historique : seuls les autres mouvements comptent.
+      const nbMouvements = await tx.mouvementSemences.count({ where: { lotId: id, ...HORS_ENTREE } })
+      if (nbMouvements > 0 && existant.quantiteRestante > 0) {
+        throw new ErreurJournal(409, messageLotAvecHistoriqueEtReste(existant.quantiteRestante))
       }
-      // Tout ce qui référence le lot part avec lui (clé Restrict) : l'entrée, et l'historique s'il est autorisé.
-      await tx.mouvementSemences.deleteMany({ where: { lotId: id } })
+      if (nbMouvements > 0) {
+        await tx.mouvementSemences.updateMany({ where: { lotId: id }, data: { lotNumero: existant.numeroLot } })
+      }
+      await tx.mouvementSemences.deleteMany({ where: { lotId: id, type: TYPE_ENTREE } })
       await tx.lotSemences.delete({ where: { id } })
       const stock = await synchroniserStockVariete(tx, userId, existant.varieteId)
-      return { ok: true, stock, mouvementsEfface }
+      return { ok: true, stock }
     })
   } catch (e) {
     if (e instanceof ErreurJournal) return echec(e)

@@ -5,28 +5,24 @@
  * Ce module ne dépend pas de `mouvements.ts` (service serveur, Prisma) : le
  * corps du POST est contrôlé par les tests avec le schéma du serveur.
  */
+import type { CodeCause } from './causes'
 import { formaterReste, libelleNumeroLot } from './liste-lots'
 import { dateDuJourFrancaise, lireDateFrancaise, MESSAGE_DATE_INVALIDE } from './saisie-lots'
 
 export const MESSAGE_DATE_FUTURE = 'La date ne peut pas être dans le futur.'
 export const TEXTE_RIEN_A_AJUSTER = 'Rien à ajuster.'
 
-export type MotifAjustement = 'recomptage' | 'perte_moisissure' | 'germination_ratee' | 'erreur_saisie' | 'autre'
-
-export const MOTIFS_AJUSTEMENT: ReadonlyArray<{ valeur: MotifAjustement; libelle: string }> = [
-  { valeur: 'recomptage', libelle: 'Recomptage' },
-  { valeur: 'perte_moisissure', libelle: 'Perte ou moisissure' },
-  { valeur: 'germination_ratee', libelle: 'Germination ratée' },
-  { valeur: 'erreur_saisie', libelle: 'Erreur de saisie' },
-  { valeur: 'autre', libelle: 'Autre' },
-]
+/** Cause proposée d'abord : un recomptage pour « Ajuster le stock », la moisissure pour une perte. */
+export const CAUSE_PAR_DEFAUT_AJUSTEMENT: CodeCause = 'recomptage'
+export const CAUSE_PAR_DEFAUT_PERTE: CodeCause = 'moisissure_humidite'
 
 /** Saisie du dialogue « Ajuster le stock », en texte comme les champs. */
 export interface SaisieAjustement {
   nouvelleQuantite: string
   /** JJ/MM/AAAA */
   date: string
-  motif: MotifAjustement
+  cause: CodeCause
+  /** Complément libre, facultatif : part dans `motif`. */
   precision: string
 }
 
@@ -39,8 +35,8 @@ export interface CorpsAjustement {
   lotId: string
   nouvelleQuantite: number
   date: string
-  motif: string
-  notes?: string
+  cause: CodeCause
+  motif?: string
   cle: string
 }
 
@@ -59,7 +55,9 @@ export interface SaisieSortie {
   quantite: string
   /** JJ/MM/AAAA */
   date: string
-  /** « À qui, pourquoi ? » : une ligne libre, facultative. */
+  /** Cause d'une perte ; sans effet pour un don, une vente ou un échange. */
+  cause: CodeCause
+  /** « À qui, pourquoi ? » (« Précision » pour une perte) : une ligne libre, facultative. */
   motif: string
 }
 
@@ -71,6 +69,8 @@ export interface CorpsSortie {
   lotId: string
   quantite: number
   date: string
+  /** Seulement pour une perte. */
+  cause?: CodeCause
   motif?: string
   cle: string
 }
@@ -118,24 +118,23 @@ export function lireDateMouvement(
   return { ok: true, iso }
 }
 
-/** Le motif choisi en toutes lettres ; la précision libre va dans les notes. */
+/** La cause en code ; la précision libre va dans `motif`. */
 export function corpsAjustement(entree: {
   lotId: string
   nouvelleQuantite: number
   date: string
-  motif: MotifAjustement
+  cause: CodeCause
   precision: string
   cle: string
 }): CorpsAjustement {
-  const libelle = MOTIFS_AJUSTEMENT.find((m) => m.valeur === entree.motif)?.libelle ?? entree.motif
-  const notes = texteOuUndefined(entree.precision)
+  const motif = texteOuUndefined(entree.precision)
   return {
     type: 'ajustement',
     lotId: entree.lotId,
     nouvelleQuantite: entree.nouvelleQuantite,
     date: entree.date,
-    motif: libelle,
-    ...(notes ? { notes } : {}),
+    cause: entree.cause,
+    ...(motif ? { motif } : {}),
     cle: entree.cle,
   }
 }
@@ -157,6 +156,7 @@ export function corpsSortie(entree: {
   type: TypeSortieLot
   quantite: number
   date: string
+  cause: CodeCause
   motif: string
   cle: string
 }): CorpsSortie {
@@ -166,6 +166,8 @@ export function corpsSortie(entree: {
     lotId: entree.lotId,
     quantite: entree.quantite,
     date: entree.date,
+    // La cause ne concerne que la perte : le serveur la refuse pour un don, une vente ou un échange.
+    ...(entree.type === 'perte' ? { cause: entree.cause } : {}),
     ...(motif ? { motif } : {}),
     cle: entree.cle,
   }

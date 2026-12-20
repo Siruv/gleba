@@ -112,11 +112,6 @@ export const filtresLotsSchema = z.object({
   epuises: indicateur("epuises"),
 })
 
-/** Paramètres de `DELETE /api/semences/lots/[id]`. */
-export const suppressionLotSchema = z.object({
-  avecHistorique: indicateur("avecHistorique"),
-})
-
 export type LigneLotSaisieApi = z.infer<typeof ligneLotSchema>
 export type CreerLotsSaisie = z.infer<typeof creerLotsSchema>
 export type ModifierLotSaisie = z.infer<typeof modifierLotSchema>

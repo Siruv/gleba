@@ -1,8 +1,10 @@
 /**
  * API des mouvements de stock de semences (journal, brique B).
- * GET  /api/semences/mouvements - Historique (filtres : variété, lot, type, du, au, limite)
+ * GET  /api/semences/mouvements - Historique (filtres : variété, lot, type, cause, du, au, limite ;
+ *   la lecture d'une variété rend aussi les mouvements dont le lot a été supprimé, `lot` NULL)
  * POST /api/semences/mouvements - Sortie (perte, don, vente, échange : `quantite`) ou
- *   recomptage (`ajustement` : `nouvelleQuantite`). La réponse porte le mouvement, le lot
+ *   recomptage (`ajustement` : `nouvelleQuantite`). Une perte et un ajustement exigent une `cause`
+ *   (codes de `causes.ts`), les autres types la refusent. La réponse porte le mouvement, le lot
  *   avec son reste et le nouveau total de la variété (`stock.stockNbGraines`).
  *   Une `cle` déjà connue rend le mouvement d'origine (200) sans rien écrire.
  *
@@ -26,7 +28,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const brut: Record<string, string> = {}
-    for (const cle of ['varieteId', 'lotId', 'type', 'du', 'au', 'limite']) {
+    for (const cle of ['varieteId', 'lotId', 'type', 'cause', 'du', 'au', 'limite']) {
       const valeur = searchParams.get(cle)
       if (valeur) brut[cle] = valeur
     }

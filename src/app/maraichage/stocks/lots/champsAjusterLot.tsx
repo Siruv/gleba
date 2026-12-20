@@ -2,7 +2,7 @@
 
 /**
  * Champs du dialogue « Ajuster le stock » (recomptage, comme Heirloom) : reste
- * actuel, nouvelle quantité, écart calculé, date et motif. Rien n'est signalé
+ * actuel, nouvelle quantité, écart calculé, date, cause et précision. Rien n'est signalé
  * avant la première saisie ; à zéro d'écart, le texte « Rien à ajuster. » dit
  * pourquoi le bouton reste grisé.
  */
@@ -11,15 +11,14 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SelectNatif } from "@/components/ui/select-natif"
 import { Textarea } from "@/components/ui/textarea"
+import { CAUSES_MOUVEMENT, type CodeCause } from "@/lib/semences/causes"
 import { formaterReste, resteEnGrammes, type LotListe } from "@/lib/semences/liste-lots"
 import {
   calculerEcart,
   etatAjustement,
   lectureEcart,
   lireQuantite,
-  MOTIFS_AJUSTEMENT,
   TEXTE_RIEN_A_AJUSTER,
-  type MotifAjustement,
   type SaisieAjustement,
   type TonEcart,
 } from "@/lib/semences/mouvement-lot"
@@ -86,16 +85,16 @@ export function ChampsAjusterLot({ lot, saisie, onChange }: PropsChampsAjusterLo
       <ChampDateMouvement id="ajuster-date" value={saisie.date} onChange={(date) => onChange({ date })} />
 
       <div className="min-w-0 space-y-1.5">
-        <Label htmlFor="ajuster-motif">Motif</Label>
+        <Label htmlFor="ajuster-cause">Cause</Label>
         <SelectNatif
-          id="ajuster-motif"
+          id="ajuster-cause"
           className="h-11 sm:h-9"
-          value={saisie.motif}
-          onChange={(e) => onChange({ motif: e.target.value as MotifAjustement })}
+          value={saisie.cause}
+          onChange={(e) => onChange({ cause: e.target.value as CodeCause })}
         >
-          {MOTIFS_AJUSTEMENT.map((motif) => (
-            <option key={motif.valeur} value={motif.valeur}>
-              {motif.libelle}
+          {CAUSES_MOUVEMENT.map((cause) => (
+            <option key={cause.code} value={cause.code}>
+              {cause.libelle}
             </option>
           ))}
         </SelectNatif>
