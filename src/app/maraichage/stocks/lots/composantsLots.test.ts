@@ -195,6 +195,12 @@ describe("champs du dialogue de modification", () => {
         onChange: rien,
       }),
     )
+  it("l'aide Bio / Non traité / Enrobé est visible sous les cases", () => {
+    const h = rendre()
+    expect(h).toContain("Bio : semences issues d&#x27;un circuit bio ou paysan, cochez Non traité si aucun traitement n&#x27;a été fait.")
+    expect(h).toContain("Enrobé : graines enrobées (argile, pelliculage) pour faciliter le semis.")
+    expect(h.indexOf("Bio : semences")).toBeGreaterThan(h.indexOf('for="lot-enrobe"'))
+  })
   it("tous les champs demandés, avec le libellé et l'aide de la page d'ajout pour le prix", () => {
     const h = rendre()
     for (const libelle of ["Fournisseur", "N° de lot", "Référence", "Date d&#x27;entrée", "Viabilité (mois)", "Prix du lot (euro)", "Bio", "Non traité", "Enrobé", "Notes"]) {

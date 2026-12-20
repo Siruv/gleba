@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { SelectNatif } from "@/components/ui/select-natif"
 import { Textarea } from "@/components/ui/textarea"
+import { AIDE_OPTIONS_TRAITEMENT, changerOptionTraitement } from "@/lib/semences/options-traitement"
 import { dateLimiteCalculee, type FormulaireLot } from "@/lib/semences/edition-lot"
 import { formaterReste, type LotListe } from "@/lib/semences/liste-lots"
 import { fournisseurVisible } from "@/lib/semences/saisie-lots"
@@ -130,27 +131,28 @@ export function ChampsLot({ lot, formulaire, fournisseurs, onChange }: PropsCham
         </p>
       </div>
 
-      <div className="flex flex-wrap gap-x-5 gap-y-2 sm:col-span-2">
-        {(
-          [
-            ["bio", "Bio"],
-            ["nonTraite", "Non traité"],
-            ["enrobe", "Enrobé"],
-          ] as const
-        ).map(([champ, libelle]) => (
-          <div key={champ} className="flex items-center gap-2">
-            <Checkbox
-              id={`lot-${champ}`}
-              checked={formulaire[champ]}
-              onCheckedChange={(coche) =>
-                onChange(champ === "bio" ? { bio: coche === true } : champ === "nonTraite" ? { nonTraite: coche === true } : { enrobe: coche === true })
-              }
-            />
-            <Label htmlFor={`lot-${champ}`} className="font-normal">
-              {libelle}
-            </Label>
-          </div>
-        ))}
+      <div className="min-w-0 space-y-2 sm:col-span-2">
+        <div className="flex flex-wrap gap-x-5 gap-y-2">
+          {(
+            [
+              ["bio", "Bio"],
+              ["nonTraite", "Non traité"],
+              ["enrobe", "Enrobé"],
+            ] as const
+          ).map(([champ, libelle]) => (
+            <div key={champ} className="flex min-h-11 items-center gap-2 sm:min-h-0">
+              <Checkbox
+                id={`lot-${champ}`}
+                checked={formulaire[champ]}
+                onCheckedChange={(coche) => onChange(changerOptionTraitement(formulaire, champ, coche === true))}
+              />
+              <Label htmlFor={`lot-${champ}`} className="font-normal">
+                {libelle}
+              </Label>
+            </div>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">{AIDE_OPTIONS_TRAITEMENT}</p>
       </div>
 
       {!formulaire.nonTraite && (
