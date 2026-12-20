@@ -65,6 +65,8 @@ interface Props {
   message?: string
   /** Libellé du bouton de confirmation (par défaut : « Supprimer définitivement ») */
   confirmLabel?: string
+  /** Désactive le bouton de confirmation (la suppression est connue d'avance comme refusée) */
+  confirmDisabled?: boolean
   /** Callback appelé quand l'utilisateur confirme */
   onConfirm: () => Promise<void | boolean> | void | boolean
   /**
@@ -85,6 +87,7 @@ export function DeleteConfirmDialog({
   warning,
   message,
   confirmLabel,
+  confirmDisabled = false,
   onConfirm,
   onArchive,
   archiveLabel,
@@ -193,7 +196,7 @@ export function DeleteConfirmDialog({
           <Button
             variant="destructive"
             onClick={handleConfirm}
-            disabled={loading || archiving}
+            disabled={loading || archiving || confirmDisabled}
           >
             {loading ? (
               <>

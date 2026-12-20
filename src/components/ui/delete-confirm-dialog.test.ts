@@ -10,7 +10,7 @@ vi.mock("@/components/ui/dialog", () => {
 
 import { DeleteConfirmDialog } from "./delete-confirm-dialog"
 
-const rendre = (extra: { message?: string } = {}) =>
+const rendre = (extra: { message?: string; confirmDisabled?: boolean } = {}) =>
   renderToStaticMarkup(
     createElement(DeleteConfirmDialog, { open: true, onOpenChange: () => {}, entityLabel: "le lot #A1", onConfirm: () => {}, ...extra }),
   )
@@ -27,5 +27,13 @@ describe("DeleteConfirmDialog", () => {
     expect(h).toContain(message)
     expect(h).not.toContain("Vous êtes sur le point de supprimer")
     expect(h).toContain(">Supprimer définitivement<")
+  })
+  it("confirmDisabled : le bouton de confirmation est désactivé, Annuler reste actif", () => {
+    const h = rendre({ confirmDisabled: true })
+    expect(h).toMatch(/<button[^>]*disabled=""[^>]*>Supprimer définitivement<\/button>/)
+    expect(h).toMatch(/<button(?![^>]*\sdisabled="")[^>]*>Annuler<\/button>/)
+  })
+  it("par défaut : le bouton de confirmation est actif", () => {
+    expect(rendre()).toMatch(/<button(?![^>]*\sdisabled="")[^>]*>Supprimer définitivement<\/button>/)
   })
 })
