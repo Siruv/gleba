@@ -90,7 +90,7 @@ import {
   type UniteQuantite,
 } from "@/lib/recolte/projection"
 import { formatQuantite, formatQuantiteParUnite } from "@/lib/recolte/quantites"
-import { formaterStockGrainesVariete } from "@/lib/stocks/affichage-stock-variete"
+import { CelluleStockGraines } from "./celluleStockGraines"
 import { StarRating } from "@/components/avis/StarRating"
 import { AvisDialog } from "@/components/avis/AvisDialog"
 import type { AvisStatsListe } from "@/lib/avis/types"
@@ -1794,7 +1794,9 @@ export default function EditEspecePage() {
                                   signalerRefType="VARIETE"
                                 />
                               </TableCell>
-                              <TableCell className="text-right">{formaterStockGrainesVariete(v.userStockGraines, v.userStockNbGraines)}</TableCell>
+                              <TableCell className="text-right">
+                                <CelluleStockGraines poidsG={v.userStockGraines} nbGraines={v.userStockNbGraines} nbGrainesG={v.nbGrainesG} />
+                              </TableCell>
                               <TableCell className="text-right">{v.userStockPlants ?? "-"}</TableCell>
                               <TableCell className="text-right">
                                 <div className="flex justify-end gap-1">
