@@ -61,7 +61,7 @@ import {
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
 import { BoutonsAjoutSemences } from "./boutonsAjoutSemences"
-import { EquivalentGrammes } from "./equivalentGrammes"
+import { AideGrainesParGramme, EquivalentGrammes } from "./equivalentGrammes"
 import { ChoixSegmente } from "./lots/nouveau/choixSegmente"
 import { VueLots } from "./lots/vueLots"
 
@@ -751,6 +751,7 @@ function StocksPageContent() {
                   value={searches.graines}
                   onChange={(value) => updateSearch("graines", value)}
                 />
+                <AideGrainesParGramme />
                 <Table>
                   <TableHeader>
                     <TableRow>
