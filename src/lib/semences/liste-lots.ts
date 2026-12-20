@@ -173,7 +173,7 @@ export function texteLotsEpuisesMasques(nombre: number): string | null {
 
 /** Encadré de la confirmation d'un lot épuisé qui a un historique. */
 export function texteHistoriqueLot(nbMouvements: number): string {
-  return `Ce lot a un historique de ${nbMouvements} ${nbMouvements === 1 ? 'mouvement' : 'mouvements'}. Il reste visible dans l'historique de la variété.`
+  return `Ce lot a un historique de ${nbMouvements} ${nbMouvements === 1 ? 'mouvement' : 'mouvements'}. Il reste visible dans l'historique de la variété, avec son entrée initiale.`
 }
 
 /** Encadré de la confirmation d'un lot sans mouvement qui contient encore des graines. */

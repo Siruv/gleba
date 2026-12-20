@@ -381,9 +381,9 @@ export async function modifierLot(userId: string, id: string, modif: Modificatio
  * Supprime un lot et resynchronise le stock de sa variété dans la même transaction.
  * Sans mouvement hors entrée, le lot se supprime toujours, même avec des graines :
  * sa ligne d'entrée part avec lui (il n'a jamais vraiment existé). Avec des mouvements,
- * il faut qu'il soit épuisé (409 sinon) ; ses mouvements sont CONSERVÉS : la clé
- * étrangère les détache (`lot_id` NULL, SET NULL) et ils gardent le numéro du lot,
- * recopié ici à sa valeur du moment.
+ * il faut qu'il soit épuisé (409 sinon) ; ses mouvements, ENTRÉE INITIALE COMPRISE,
+ * sont CONSERVÉS : la clé étrangère les détache (`lot_id` NULL, SET NULL) et ils gardent
+ * le numéro du lot, recopié ici à sa valeur du moment.
  */
 export async function supprimerLot(userId: string, id: string) {
   try {
@@ -396,9 +396,12 @@ export async function supprimerLot(userId: string, id: string) {
         throw new ErreurJournal(409, messageLotAvecHistoriqueEtReste(existant.quantiteRestante))
       }
       if (nbMouvements > 0) {
+        // Entrée initiale comprise : elle garde l'origine des graines qui explique le reste affiché.
         await tx.mouvementSemences.updateMany({ where: { lotId: id }, data: { lotNumero: existant.numeroLot } })
+      } else {
+        // « Lot créé par erreur » : jamais de vrai mouvement, l'entrée part avec le lot.
+        await tx.mouvementSemences.deleteMany({ where: { lotId: id, type: TYPE_ENTREE } })
       }
-      await tx.mouvementSemences.deleteMany({ where: { lotId: id, type: TYPE_ENTREE } })
       await tx.lotSemences.delete({ where: { id } })
       const stock = await synchroniserStockVariete(tx, userId, existant.varieteId)
       return { ok: true, stock }

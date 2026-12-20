@@ -199,8 +199,8 @@ describe('lots épuisés', () => {
   })
 
   it('texte de l\'historique conservé après la suppression du lot', () => {
-    expect(texteHistoriqueLot(4)).toBe("Ce lot a un historique de 4 mouvements. Il reste visible dans l'historique de la variété.")
-    expect(texteHistoriqueLot(1)).toBe("Ce lot a un historique de 1 mouvement. Il reste visible dans l'historique de la variété.")
+    expect(texteHistoriqueLot(4)).toBe("Ce lot a un historique de 4 mouvements. Il reste visible dans l'historique de la variété, avec son entrée initiale.")
+    expect(texteHistoriqueLot(1)).toBe("Ce lot a un historique de 1 mouvement. Il reste visible dans l'historique de la variété, avec son entrée initiale.")
   })
 
   it('encadré des graines restantes, singulier et pluriel', () => {
@@ -228,7 +228,7 @@ describe('lots épuisés', () => {
 
   it('suppression : lot épuisé avec historique, encadré ambre et bouton dédié', () => {
     expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 3 }), null)).toEqual({
-      warning: "Ce lot a un historique de 3 mouvements. Il reste visible dans l'historique de la variété.",
+      warning: "Ce lot a un historique de 3 mouvements. Il reste visible dans l'historique de la variété, avec son entrée initiale.",
       libelleConfirmation: 'Supprimer le lot',
     })
   })
