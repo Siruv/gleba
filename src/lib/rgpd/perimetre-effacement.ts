@@ -380,6 +380,7 @@ export const PERIMETRE_EFFACEMENT = {
   // Stocks
   UserStockVariete: effacer('stocks', 'Stock de semences et plants.'),
   LotSemences: effacer('stocks', 'Lots de semences entrés en stock (journal de semences).'),
+  MouvementSemences: effacer('stocks', 'Mouvements de stock de semences : pertes, dons, ventes, échanges et recomptages (journal de semences).'),
   UserStockFertilisant: effacer('stocks', 'Stock de fertilisants.'),
   UserStockAliment: effacer('stocks', 'Stock d’aliments.'),
   UserStockEspece: effacer('stocks', 'Stock de récoltes par espèce.'),
