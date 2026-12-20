@@ -53,6 +53,15 @@ function rendu(patch: Record<string, unknown> = {}) {
   )
 }
 
+describe("historique : aide du filtre Ajustements", () => {
+  const AIDE = "Un ajustement corrige le stock après un recomptage, une perte ou une erreur de saisie."
+  it("visible seulement quand le filtre Ajustements est actif", () => {
+    expect(rendu({ filtre: "ajustement" })).toContain(AIDE)
+    expect(rendu({ filtre: "tous" })).not.toContain(AIDE)
+    expect(rendu({ filtre: "don" })).not.toContain(AIDE)
+  })
+})
+
 describe("historique : état vide", () => {
   it("lot sans mouvement : texte visible, pas de puces", () => {
     const h = rendu({ mouvements: [] })

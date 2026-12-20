@@ -39,6 +39,9 @@ interface PropsChampsAjusterLot {
   onChange: (patch: Partial<SaisieAjustement>) => void
 }
 
+export const AIDE_AJUSTER_LOT =
+  "À utiliser quand le stock réel ne correspond plus à ce que Gleba affiche : recomptage, perte, moisissure, germination ratée, erreur de saisie. Pour un don, une vente ou un échange, utilisez Sortir des graines."
+
 export function ChampsAjusterLot({ lot, saisie, onChange }: PropsChampsAjusterLot) {
   const reste = formaterReste(lot.quantiteRestante)
   const quantite = lireQuantite(saisie.nouvelleQuantite)
@@ -47,6 +50,7 @@ export function ChampsAjusterLot({ lot, saisie, onChange }: PropsChampsAjusterLo
   const etat = etatAjustement(lot.quantiteRestante, saisie.nouvelleQuantite)
   return (
     <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{AIDE_AJUSTER_LOT}</p>
       <p className="text-sm">
         {`Reste actuel : `}
         <strong>{`${reste.nombre} ${reste.unite}`}</strong>

@@ -46,6 +46,19 @@ const saisieAjustement = (patch: Partial<SaisieAjustement> = {}): SaisieAjusteme
 const ajuster = (patch: Partial<SaisieAjustement> = {}, lotAffiche = lot()) =>
   renderToStaticMarkup(createElement(ChampsAjusterLot, { lot: lotAffiche, saisie: saisieAjustement(patch), onChange: rien }))
 
+describe("aide visible des dialogues de mouvement", () => {
+  it("Ajuster le stock : quand l'utiliser, renvoi vers Sortir des graines", () => {
+    expect(ajuster()).toContain(
+      "À utiliser quand le stock réel ne correspond plus à ce que Gleba affiche : recomptage, perte, moisissure, germination ratée, erreur de saisie. Pour un don, une vente ou un échange, utilisez Sortir des graines.",
+    )
+  })
+  it("Sortir des graines : quand l'utiliser, renvoi vers Ajuster le stock", () => {
+    expect(sortir()).toContain(
+      "Pour un don, une vente, un échange ou une perte dont vous connaissez la quantité. Pour corriger un stock après un recomptage, utilisez Ajuster le stock.",
+    )
+  })
+})
+
 describe("champs « Ajuster le stock »", () => {
   it("avant saisie : reste actuel, champ, aide et date du jour, aucun écart ni erreur", () => {
     const h = ajuster()

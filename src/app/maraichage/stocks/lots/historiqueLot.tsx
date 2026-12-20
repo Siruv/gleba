@@ -68,6 +68,8 @@ interface PropsContenu {
   onConfirmer: (mouvement: MouvementHistorique) => void
 }
 
+export const AIDE_FILTRE_AJUSTEMENTS = "Un ajustement corrige le stock après un recomptage, une perte ou une erreur de saisie."
+
 function Puces({ filtre, onFiltre }: Pick<PropsContenu, "filtre" | "onFiltre">) {
   return (
     <div role="group" aria-label="Filtrer par type" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1 sm:flex-wrap sm:overflow-visible">
@@ -100,6 +102,7 @@ export function ContenuHistorique(props: PropsContenu) {
         </p>
       ) : (
         <>
+          {filtre === "ajustement" && <p className="text-sm text-muted-foreground">{AIDE_FILTRE_AJUSTEMENTS}</p>}
           <Puces filtre={filtre} onFiltre={props.onFiltre} />
           {affiches.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">Aucun mouvement de ce type.</p>
