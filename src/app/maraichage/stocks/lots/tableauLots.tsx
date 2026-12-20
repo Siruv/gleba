@@ -5,11 +5,11 @@
  * de graines en gras, unité en gris, équivalent en grammes en dessous quand les
  * graines par gramme de la variété sont connues. La date limite porte une
  * pastille « Bientôt » ou « Dépassée » (le texte dit l'état, la couleur
- * l'appuie). Un seul menu « ⋯ » par ligne : Modifier, Ajuster le stock, Sortir des graines, Supprimer.
+ * l'appuie). Un seul menu « ⋯ » par ligne : Modifier, Ajuster le stock, Sortir des graines, Historique, Supprimer.
  */
 
 import { Fragment } from "react"
-import { MoreHorizontal, Package, Pencil, Scale, Trash2, type LucideIcon } from "lucide-react"
+import { History, MoreHorizontal, Package, Pencil, Scale, Trash2, type LucideIcon } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -43,6 +43,7 @@ const ICONES_ACTION: Record<ActionLot, LucideIcon> = {
   modifier: Pencil,
   ajuster: Scale,
   sortir: Package,
+  historique: History,
   supprimer: Trash2,
 }
 
@@ -54,12 +55,13 @@ interface PropsTableauLots {
   onModifier: (lot: LotListe) => void
   onAjuster: (lot: LotListe) => void
   onSortir: (lot: LotListe) => void
+  onHistorique: (lot: LotListe) => void
   onSupprimer: (lot: LotListe) => void
 }
 
 const cellule = "py-4 align-top"
 
-export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifier, onAjuster, onSortir, onSupprimer }: PropsTableauLots) {
+export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifier, onAjuster, onSortir, onHistorique, onSupprimer }: PropsTableauLots) {
   return (
     <Table>
       <TableHeader>
@@ -84,6 +86,7 @@ export function TableauLots({ lots, nomEspece, aujourdhui = new Date(), onModifi
             modifier: onModifier,
             ajuster: onAjuster,
             sortir: onSortir,
+            historique: onHistorique,
             supprimer: onSupprimer,
           }
           const nomVariete = lot.variete.nom ?? lot.variete.id

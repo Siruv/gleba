@@ -1,0 +1,148 @@
+/**
+ * Historique d'un lot : libellés de type, variation signée et sa couleur, filtre
+ * par type, ligne de détail, règle du dernier mouvement (celle de
+ * `annulerMouvement`) et textes d'annulation.
+ */
+import { describe, expect, it } from 'vitest'
+import {
+  FILTRES_HISTORIQUE,
+  derniersMouvementsParLot,
+  filtrerMouvements,
+  libelleType,
+  lectureVariation,
+  lienMouvements,
+  messageAnnulation,
+  messageConfirmationAnnulation,
+  texteDetail,
+  titreHistorique,
+  type MouvementHistorique,
+} from '../historique'
+
+function mouvement(patch: Partial<MouvementHistorique> = {}): MouvementHistorique {
+  return {
+    id: 'm1',
+    lotId: 'l1',
+    varieteId: 'v1',
+    date: '2026-03-10T00:00:00.000Z',
+    type: 'perte',
+    variation: -10,
+    resteApres: 90,
+    motif: null,
+    notes: null,
+    createdAt: '2026-03-10T08:00:00.000Z',
+    lot: { id: 'l1', numeroLot: 'MR-22', reference: null, variete: { id: 'v1', nom: 'Marmande' } },
+    ...patch,
+  }
+}
+
+describe('libellé de type', () => {
+  it('types connus en français', () => {
+    expect(libelleType('entree')).toBe('Entrée initiale')
+    expect(libelleType('perte')).toBe('Perte')
+    expect(libelleType('don')).toBe('Don')
+    expect(libelleType('vente')).toBe('Vente')
+    expect(libelleType('echange')).toBe('Échange')
+    expect(libelleType('ajustement')).toBe('Ajustement')
+  })
+  it('type inconnu : rendu tel quel, jamais vide', () => {
+    expect(libelleType('semis')).toBe('semis')
+  })
+})
+
+describe('variation signée', () => {
+  it('positive : plus, vert', () => {
+    expect(lectureVariation(35)).toEqual({ texte: '+35 graines', ton: 'positif' })
+  })
+  it('négative : moins typographique, rouge', () => {
+    expect(lectureVariation(-10)).toEqual({ texte: '\u221210 graines', ton: 'negatif' })
+    expect(lectureVariation(-1)).toEqual({ texte: '\u22121 graine', ton: 'negatif' })
+  })
+  it('zéro : gris, sans signe', () => {
+    expect(lectureVariation(0)).toEqual({ texte: '0 graine', ton: 'nul' })
+  })
+  it('milliers à la française', () => {
+    expect(lectureVariation(1500).texte).toBe('+1\u202f500 graines')
+  })
+})
+
+describe('puces de filtre', () => {
+  it('Tous, Pertes, Dons, Ventes, Échanges, Ajustements', () => {
+    expect(FILTRES_HISTORIQUE.map((f) => f.libelle)).toEqual(['Tous', 'Pertes', 'Dons', 'Ventes', 'Échanges', 'Ajustements'])
+  })
+  const liste = [
+    mouvement({ id: 'a', type: 'perte' }),
+    mouvement({ id: 'b', type: 'don' }),
+    mouvement({ id: 'c', type: 'ajustement', variation: 5 }),
+    mouvement({ id: 'd', type: 'entree', variation: 100 }),
+  ]
+  it('Tous garde tout, y compris l\'entrée initiale', () => {
+    expect(filtrerMouvements(liste, 'tous').map((m) => m.id)).toEqual(['a', 'b', 'c', 'd'])
+  })
+  it('un type ne garde que ce type', () => {
+    expect(filtrerMouvements(liste, 'perte').map((m) => m.id)).toEqual(['a'])
+    expect(filtrerMouvements(liste, 'ajustement').map((m) => m.id)).toEqual(['c'])
+    expect(filtrerMouvements(liste, 'vente')).toEqual([])
+  })
+})
+
+describe('ligne de détail', () => {
+  it('motif seul, notes seules, les deux, aucun', () => {
+    expect(texteDetail(mouvement({ motif: 'Moisissure' }))).toBe('Moisissure')
+    expect(texteDetail(mouvement({ notes: 'Sachet humide' }))).toBe('Sachet humide')
+    expect(texteDetail(mouvement({ motif: 'Moisissure', notes: 'Sachet humide' }))).toBe('Moisissure \u00b7 Sachet humide')
+    expect(texteDetail(mouvement())).toBeNull()
+    expect(texteDetail(mouvement({ motif: '  ', notes: '' }))).toBeNull()
+  })
+})
+
+describe('règle du dernier mouvement (celle de annulerMouvement)', () => {
+  it('le dernier est le plus récemment CRÉÉ du lot, pas le plus récent par date', () => {
+    const liste = [
+      mouvement({ id: 'm1', date: '2026-03-12T00:00:00.000Z', createdAt: '2026-03-12T08:00:00.000Z' }),
+      // saisi après, mais daté plus tôt : c'est lui le dernier
+      mouvement({ id: 'm2', date: '2026-03-01T00:00:00.000Z', createdAt: '2026-03-13T08:00:00.000Z' }),
+    ]
+    expect([...derniersMouvementsParLot(liste)]).toEqual(['m2'])
+  })
+  it('à création égale, l\'identifiant le plus grand l\'emporte', () => {
+    const liste = [mouvement({ id: 'a' }), mouvement({ id: 'b' })]
+    expect([...derniersMouvementsParLot(liste)]).toEqual(['b'])
+  })
+  it('un dernier par lot', () => {
+    const liste = [
+      mouvement({ id: 'a', lotId: 'l1', createdAt: '2026-03-10T08:00:00.000Z' }),
+      mouvement({ id: 'b', lotId: 'l1', createdAt: '2026-03-11T08:00:00.000Z' }),
+      mouvement({ id: 'c', lotId: 'l2', createdAt: '2026-03-09T08:00:00.000Z' }),
+    ]
+    expect([...derniersMouvementsParLot(liste)].sort()).toEqual(['b', 'c'])
+  })
+  it('liste vide : aucun', () => {
+    expect(derniersMouvementsParLot([]).size).toBe(0)
+  })
+})
+
+describe('textes', () => {
+  it('titre : variété et n° de lot, ou la variété seule', () => {
+    expect(titreHistorique('Marmande', 'MR-22')).toBe('Historique : Marmande #MR-22')
+    expect(titreHistorique('Marmande', null)).toBe('Historique : Marmande')
+  })
+  it('confirmation : une sortie rend les graines, un ajout positif les retire', () => {
+    expect(messageConfirmationAnnulation(-10)).toBe('Le mouvement sera annulé et les 10 graines reviendront dans le lot.')
+    expect(messageConfirmationAnnulation(-1)).toBe('Le mouvement sera annulé et la graine reviendra dans le lot.')
+    expect(messageConfirmationAnnulation(35)).toBe('Le mouvement sera annulé et les 35 graines seront retirées du lot.')
+    expect(messageConfirmationAnnulation(1)).toBe('Le mouvement sera annulé et la graine sera retirée du lot.')
+    expect(messageConfirmationAnnulation(0)).toBe('Le mouvement sera annulé : le reste du lot ne change pas.')
+  })
+  it('succès : reste du lot', () => {
+    expect(messageAnnulation(100)).toBe('Mouvement annulé. Reste du lot : 100 graines.')
+    expect(messageAnnulation(1)).toBe('Mouvement annulé. Reste du lot : 1 graine.')
+    expect(messageAnnulation(0)).toBe('Mouvement annulé. Reste du lot : 0 graine.')
+  })
+})
+
+describe('lien de lecture', () => {
+  it('un lot ou une variété, au plus de mouvements permis, encodés', () => {
+    expect(lienMouvements({ lotId: 'a b' })).toBe('/api/semences/mouvements?lotId=a%20b&limite=500')
+    expect(lienMouvements({ varieteId: 'v1' })).toBe('/api/semences/mouvements?varieteId=v1&limite=500')
+  })
+})

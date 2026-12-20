@@ -191,16 +191,17 @@ describe("clé d'idempotence", () => {
 })
 
 describe('entrées du menu « Actions du lot »', () => {
-  it('ordre : Modifier, Ajuster le stock, Sortir des graines, Supprimer', () => {
+  it('ordre : Modifier, Ajuster le stock, Sortir des graines, Historique, Supprimer', () => {
     const entrees = entreesActionsLot({ quantiteRestante: 100 })
-    expect(entrees.map((e) => e.libelle)).toEqual(['Modifier', 'Ajuster le stock', 'Sortir des graines', 'Supprimer'])
-    expect(entrees.map((e) => e.action)).toEqual(['modifier', 'ajuster', 'sortir', 'supprimer'])
+    expect(entrees.map((e) => e.libelle)).toEqual(['Modifier', 'Ajuster le stock', 'Sortir des graines', 'Historique', 'Supprimer'])
+    expect(entrees.map((e) => e.action)).toEqual(['modifier', 'ajuster', 'sortir', 'historique', 'supprimer'])
     expect(entrees.every((e) => !e.desactive && !e.aide)).toBe(true)
   })
   it('lot vide : Ajuster reste ouvert (pour recompter), Sortir est grisé avec son texte', () => {
     const entrees = entreesActionsLot({ quantiteRestante: 0 })
     expect(entrees.find((e) => e.action === 'ajuster')?.desactive).toBeFalsy()
     expect(entrees.find((e) => e.action === 'sortir')).toMatchObject({ desactive: true, aide: 'Ce lot est vide.' })
+    expect(entrees.find((e) => e.action === 'historique')?.desactive).toBeFalsy()
     expect(entrees.find((e) => e.action === 'supprimer')?.desactive).toBeFalsy()
   })
 })

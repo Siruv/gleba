@@ -203,7 +203,7 @@ export function creerCle(generateur: () => string = () => globalThis.crypto.rand
   return generateur()
 }
 
-export type ActionLot = 'modifier' | 'ajuster' | 'sortir' | 'supprimer'
+export type ActionLot = 'modifier' | 'ajuster' | 'sortir' | 'historique' | 'supprimer'
 
 export interface EntreeActionLot {
   action: ActionLot
@@ -227,6 +227,7 @@ export function entreesActionsLot(lot: { quantiteRestante: number }): EntreeActi
     { action: 'modifier', libelle: 'Modifier' },
     { action: 'ajuster', libelle: 'Ajuster le stock' },
     { action: 'sortir', libelle: 'Sortir des graines', ...(vide ? { desactive: true, aide: TEXTE_LOT_VIDE } : {}) },
+    { action: 'historique', libelle: 'Historique' },
     { action: 'supprimer', libelle: 'Supprimer' },
   ]
 }
