@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => {
       count: vi.fn(),
     },
     userStockVariete: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    mouvementSemences: { count: vi.fn() },
   }
   return { tx, transaction: vi.fn() }
 })
@@ -64,6 +65,7 @@ beforeEach(() => {
   mocks.tx.lotSemences.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 'lot-1', ...data }))
   mocks.tx.lotSemences.findMany.mockResolvedValue([{ quantiteRestante: 100 }])
   mocks.tx.lotSemences.count.mockResolvedValue(0)
+  mocks.tx.mouvementSemences.count.mockResolvedValue(0)
   mocks.tx.userStockVariete.findUnique.mockResolvedValue(null)
   mocks.tx.userStockVariete.create.mockImplementation(async ({ data }: { data: object }) => ({ id: 1, ...data }))
   mocks.tx.userStockVariete.update.mockImplementation(async ({ data }: { data: object }) => ({ id: 1, ...data }))
@@ -341,13 +343,15 @@ describe('modifierLot', () => {
     expect(mocks.tx.lotSemences.update.mock.calls[0][0].data.dateLimite).toEqual(jour('2027-01-31'))
   })
 
-  it('ne touche jamais aux quantités', async () => {
-    mocks.tx.lotSemences.findFirst.mockResolvedValue(existant)
-    mocks.tx.lotSemences.update.mockImplementation(async ({ data }: { data: object }) => data)
-    await modifierLot('u1', 'lot-1', { notes: 'x', quantiteRestante: 9999, quantiteInitiale: 9999 } as never)
-    const { data } = mocks.tx.lotSemences.update.mock.calls[0][0]
-    expect(data).not.toHaveProperty('quantiteRestante')
-    expect(data).not.toHaveProperty('quantiteInitiale')
+  it('refuse (400) une quantité différente sans rien écrire, même sans mouvement : la quantité passe par un ajustement', async () => {
+    mocks.tx.lotSemences.findFirst.mockResolvedValue({ ...existant, quantiteInitiale: 100, quantiteRestante: 100 })
+    const r = await modifierLot('u1', 'lot-1', { notes: 'x', quantiteRestante: 9999, quantiteInitiale: 9999 })
+    expect(r).toEqual({
+      ok: false,
+      status: 400,
+      error: "La quantité d'un lot ne se modifie pas ici : elle se corrige par un ajustement du stock.",
+    })
+    expect(mocks.tx.lotSemences.update).not.toHaveBeenCalled()
   })
 
   it('lot d\'un autre compte ou inconnu : 404', async () => {

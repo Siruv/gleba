@@ -9,8 +9,8 @@
  * le reprend d'abord dans un lot d'origine `reprise`, comme la migration.
  * Le poids mesuré (`stockGraines`) n'est jamais touché par les lots.
  *
- * La quantité d'un lot ne se modifie pas ici : la brique B la corrigera par des
- * mouvements. Aucune écriture comptable : le lot garde fournisseur, date,
+ * La quantité d'un lot ne se modifie pas ici : elle se corrige par des
+ * mouvements (`mouvements.ts`, brique B). Aucune écriture comptable : le lot garde fournisseur, date,
  * référence et prix total, rien de plus.
  */
 import type { Prisma, PrismaClient } from '@prisma/client'
@@ -68,6 +68,9 @@ export interface ModificationLot {
   traitement?: string | null
   notes?: string | null
   prixTotal?: number | null
+  /** Jamais modifiables ici : présents pour être refusés (400, ou 409 si le lot a des mouvements). */
+  quantiteInitiale?: number
+  quantiteRestante?: number
 }
 
 export interface SynchroStock {
@@ -81,6 +84,15 @@ export interface SynchroStock {
 
 export type ResultatJournal<T> = ({ ok: true } & T) | { ok: false; status: number; error: string }
 
+export const MESSAGE_LOT_AVEC_MOUVEMENTS =
+  'Ce lot a des mouvements : soldez-le par un ajustement à zéro ou annulez ses mouvements.'
+
+export const MESSAGE_QUANTITE_LOT_AVEC_MOUVEMENTS =
+  "Ce lot a des mouvements : sa quantité ne se change plus ici, ajustez le stock ou annulez ses mouvements."
+
+export const MESSAGE_QUANTITE_LOT_FIGEE =
+  "La quantité d'un lot ne se modifie pas ici : elle se corrige par un ajustement du stock."
+
 export const MESSAGE_PLUS_AUCUN_LOT =
   "Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main."
 
@@ -93,13 +105,13 @@ const INCLUDE_LOT = {
 } as const
 
 /** Échec métier levé dans une transaction pour l'annuler, rendu tel quel à l'appelant. */
-class ErreurJournal extends Error {
+export class ErreurJournal extends Error {
   constructor(readonly status: number, message: string) {
     super(message)
   }
 }
 
-const echec = (e: ErreurJournal) => ({ ok: false as const, status: e.status, error: e.message })
+export const echec = (e: ErreurJournal) => ({ ok: false as const, status: e.status, error: e.message })
 
 /** Texte vide ou absent → null. */
 function versNull(valeur: string | null | undefined): string | null {
@@ -108,7 +120,7 @@ function versNull(valeur: string | null | undefined): string | null {
 }
 
 /** Minuit UTC du jour : les dates d'un lot sont des jours sans heure. */
-function jourUtc(date: Date): Date {
+export function jourUtc(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()))
 }
 
@@ -283,14 +295,23 @@ export async function lireLot(userId: string, id: string) {
 }
 
 /**
- * Modifie les métadonnées d'un lot. La quantité n'est jamais modifiée ici. La
- * date limite est recalculée quand la date d'entrée ou la viabilité change.
+ * Modifie les métadonnées d'un lot. La quantité n'est jamais modifiée ici : une
+ * quantité (initiale ou restante) différente de celle du lot est refusée, en 409
+ * si le lot a des mouvements, en 400 sinon. La date limite est recalculée quand
+ * la date d'entrée ou la viabilité change.
  */
 export async function modifierLot(userId: string, id: string, modif: ModificationLot) {
   try {
     return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ lot: Awaited<ReturnType<typeof lireLot>> }>> => {
       const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
       if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
+      const changeQuantite =
+        (modif.quantiteInitiale !== undefined && modif.quantiteInitiale !== existant.quantiteInitiale) ||
+        (modif.quantiteRestante !== undefined && modif.quantiteRestante !== existant.quantiteRestante)
+      if (changeQuantite) {
+        const nbMouvements = await tx.mouvementSemences.count({ where: { lotId: id } })
+        throw new ErreurJournal(nbMouvements > 0 ? 409 : 400, nbMouvements > 0 ? MESSAGE_QUANTITE_LOT_AVEC_MOUVEMENTS : MESSAGE_QUANTITE_LOT_FIGEE)
+      }
       const data: Prisma.LotSemencesUncheckedUpdateInput = {}
       if (modif.fournisseurId !== undefined) {
         const fournisseurId = versNull(modif.fournisseurId)
@@ -322,14 +343,18 @@ export async function modifierLot(userId: string, id: string, modif: Modificatio
 }
 
 /**
- * Supprime physiquement un lot (pour l'instant : la brique B gardera
- * l'historique) et resynchronise le stock de sa variété dans la même transaction.
+ * Supprime physiquement un lot sans mouvement et resynchronise le stock de sa
+ * variété dans la même transaction. Un lot qui a des mouvements est refusé
+ * (409) : l'historique est gardé, le lot se solde par un ajustement à zéro.
  */
 export async function supprimerLot(userId: string, id: string) {
   try {
     return await prisma.$transaction(async (tx): Promise<ResultatJournal<{ stock: SynchroStock }>> => {
       const existant = await tx.lotSemences.findFirst({ where: { id, userId } })
       if (!existant) throw new ErreurJournal(404, 'Lot introuvable.')
+      if ((await tx.mouvementSemences.count({ where: { lotId: id } })) > 0) {
+        throw new ErreurJournal(409, MESSAGE_LOT_AVEC_MOUVEMENTS)
+      }
       await tx.lotSemences.delete({ where: { id } })
       const stock = await synchroniserStockVariete(tx, userId, existant.varieteId)
       return { ok: true, stock }

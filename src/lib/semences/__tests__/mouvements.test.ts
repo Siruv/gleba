@@ -1,0 +1,412 @@
+/**
+ * Journal de semences, brique B : mouvements de stock, avec une base simulée
+ * en mémoire (lots, mouvements, stock affiché). La base réelle est couverte par
+ * `mouvements.integration.test.ts`.
+ */
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+type Lot = { id: string; userId: string; varieteId: string; numeroLot: string | null; quantiteInitiale: number; quantiteRestante: number }
+type Mouvement = {
+  id: string
+  userId: string
+  lotId: string
+  varieteId: string
+  date: Date
+  type: string
+  variation: number
+  resteApres: number
+  motif: string | null
+  notes: string | null
+  cle: string | null
+  createdAt: Date
+  seq: number
+}
+
+const base = vi.hoisted(() => {
+  const etat = {
+    lots: [] as Lot[],
+    mouvements: [] as Mouvement[],
+    stock: new Map<string, number | null>(),
+    seq: 0,
+    listage: null as null | Record<string, unknown>,
+    ecritures: 0,
+  }
+  const tx = {
+    lotSemences: {
+      findFirst: async ({ where }: { where: { id: string; userId: string } }) =>
+        etat.lots.find((l) => l.id === where.id && l.userId === where.userId) ?? null,
+      findMany: async ({ where }: { where: { userId: string; varieteId: string } }) =>
+        etat.lots.filter((l) => l.userId === where.userId && l.varieteId === where.varieteId),
+      updateMany: async ({ where, data }: { where: { id: string; userId: string; quantiteRestante: number }; data: { quantiteRestante: number } }) => {
+        const lot = etat.lots.find((l) => l.id === where.id && l.userId === where.userId && l.quantiteRestante === where.quantiteRestante)
+        if (!lot) return { count: 0 }
+        lot.quantiteRestante = data.quantiteRestante
+        etat.ecritures++
+        return { count: 1 }
+      },
+      delete: async ({ where }: { where: { id: string } }) => {
+        etat.lots = etat.lots.filter((l) => l.id !== where.id)
+      },
+      update: vi.fn(),
+    },
+    mouvementSemences: {
+      findUnique: async ({ where }: { where: { userId_cle: { userId: string; cle: string } } }) =>
+        etat.mouvements.find((m) => m.userId === where.userId_cle.userId && m.cle === where.userId_cle.cle) ?? null,
+      findFirst: async ({ where }: { where: { id?: string; userId?: string; lotId?: string } }) => {
+        const liste = etat.mouvements.filter(
+          (m) => (!where.id || m.id === where.id) && (!where.userId || m.userId === where.userId) && (!where.lotId || m.lotId === where.lotId),
+        )
+        return [...liste].sort((a, b) => b.seq - a.seq)[0] ?? null
+      },
+      create: async ({ data }: { data: Partial<Mouvement> }) => {
+        etat.seq++
+        etat.ecritures++
+        const m = { motif: null, notes: null, cle: null, ...data, id: `m${etat.seq}`, seq: etat.seq, createdAt: new Date(2026, 11, 20, 8, 0, etat.seq) } as Mouvement
+        etat.mouvements.push(m)
+        return m
+      },
+      delete: async ({ where }: { where: { id: string } }) => {
+        etat.ecritures++
+        etat.mouvements = etat.mouvements.filter((m) => m.id !== where.id)
+      },
+      count: async ({ where }: { where: { lotId: string } }) => etat.mouvements.filter((m) => m.lotId === where.lotId).length,
+      findMany: async (args: Record<string, unknown>) => {
+        etat.listage = args
+        return []
+      },
+    },
+    userStockVariete: {
+      findUnique: async ({ where }: { where: { userId_varieteId: { varieteId: string } } }) => {
+        const v = where.userId_varieteId.varieteId
+        return etat.stock.has(v) ? { stockNbGraines: etat.stock.get(v), stockGraines: null, stockPlants: null } : null
+      },
+      create: async ({ data }: { data: { varieteId: string; stockNbGraines: number } }) => {
+        etat.stock.set(data.varieteId, data.stockNbGraines)
+        return data
+      },
+      update: async ({ where, data }: { where: { userId_varieteId: { varieteId: string } }; data: { stockNbGraines: number } }) => {
+        etat.stock.set(where.userId_varieteId.varieteId, data.stockNbGraines)
+        return data
+      },
+    },
+  }
+  return { etat, tx, transaction: vi.fn() }
+})
+
+vi.mock('@/lib/prisma', () => ({ default: { ...base.tx, $transaction: base.transaction } }))
+
+import { annulerMouvement, ajusterLot, enregistrerSortie, listerMouvements, TYPES_SORTIE } from '../mouvements'
+import { modifierLot, supprimerLot } from '../journal'
+
+const jour = (iso: string) => new Date(`${iso}T00:00:00.000Z`)
+const totalAffiche = (varieteId: string) => base.etat.stock.get(varieteId)
+const sommeDesRestes = (varieteId: string) =>
+  base.etat.lots.filter((l) => l.userId === 'u1' && l.varieteId === varieteId).reduce((s, l) => s + l.quantiteRestante, 0)
+const sortie = (extra: object = {}) => ({ lotId: 'lot-1', type: 'perte' as const, quantite: 30, date: jour('2026-12-20'), ...extra })
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  Object.assign(base.etat, { lots: [], mouvements: [], stock: new Map(), seq: 0, listage: null, ecritures: 0 })
+  base.etat.lots.push(
+    { id: 'lot-1', userId: 'u1', varieteId: 'tomate-a', numeroLot: 'L1', quantiteInitiale: 100, quantiteRestante: 100 },
+    { id: 'lot-2', userId: 'u1', varieteId: 'tomate-a', numeroLot: 'L2', quantiteInitiale: 50, quantiteRestante: 50 },
+    { id: 'lot-autre', userId: 'u2', varieteId: 'tomate-a', numeroLot: null, quantiteInitiale: 10, quantiteRestante: 10 },
+  )
+  base.transaction.mockImplementation(async (cb: (tx: unknown) => unknown) => cb(base.tx))
+})
+
+describe('enregistrerSortie', () => {
+  it('retire la quantité du lot, écrit un mouvement négatif avec le reste après, et resynchronise le total', async () => {
+    const r = await enregistrerSortie('u1', sortie({ motif: 'Moisissure', notes: 'Sachet humide' }))
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.mouvement).toMatchObject({
+      userId: 'u1',
+      lotId: 'lot-1',
+      varieteId: 'tomate-a',
+      type: 'perte',
+      variation: -30,
+      resteApres: 70,
+      motif: 'Moisissure',
+      notes: 'Sachet humide',
+      date: jour('2026-12-20'),
+    })
+    expect(r.lot.quantiteRestante).toBe(70)
+    expect(r.stock.stockNbGraines).toBe(120)
+    expect(totalAffiche('tomate-a')).toBe(120)
+    expect(base.transaction).toHaveBeenCalledTimes(1)
+  })
+
+  it('accepte de vider exactement le lot', async () => {
+    const r = await enregistrerSortie('u1', sortie({ quantite: 100, type: 'don' }))
+    expect(r.ok).toBe(true)
+    expect(sommeDesRestes('tomate-a')).toBe(50)
+    expect(base.etat.lots[0].quantiteRestante).toBe(0)
+  })
+
+  it('refuse une sortie plus grande que le reste (409) et n\'écrit rien', async () => {
+    const r = await enregistrerSortie('u1', sortie({ quantite: 101 }))
+    expect(r).toEqual({ ok: false, status: 409, error: 'Il ne reste que 100 graines dans ce lot.' })
+    expect(base.etat.ecritures).toBe(0)
+    expect(base.etat.mouvements).toHaveLength(0)
+    expect(base.etat.lots[0].quantiteRestante).toBe(100)
+  })
+
+  it('dit « aucune » ou « une » graine selon le reste', async () => {
+    base.etat.lots[0].quantiteRestante = 0
+    expect(await enregistrerSortie('u1', sortie({ quantite: 1 }))).toMatchObject({ status: 409, error: 'Il ne reste aucune graine dans ce lot.' })
+    base.etat.lots[0].quantiteRestante = 1
+    expect(await enregistrerSortie('u1', sortie({ quantite: 2 }))).toMatchObject({ status: 409, error: 'Il ne reste qu\'une graine dans ce lot.' })
+  })
+
+  it.each([0, -5, 1.5, Number.NaN])('refuse la quantité %s (400)', async (quantite) => {
+    const r = await enregistrerSortie('u1', sortie({ quantite }))
+    expect(r).toEqual({ ok: false, status: 400, error: 'La quantité doit être un nombre entier supérieur à zéro.' })
+    expect(base.etat.ecritures).toBe(0)
+  })
+
+  it('refuse un type qui n\'est pas une sortie (ajustement, semis)', async () => {
+    for (const type of ['ajustement', 'semis', 'n_importe_quoi']) {
+      const r = await enregistrerSortie('u1', sortie({ type }) as never)
+      expect(r).toMatchObject({ ok: false, status: 400 })
+    }
+    expect(TYPES_SORTIE).toEqual(['perte', 'don', 'vente', 'echange'])
+  })
+
+  it('un lot d\'un autre compte est introuvable (404)', async () => {
+    const r = await enregistrerSortie('u1', sortie({ lotId: 'lot-autre' }))
+    expect(r).toEqual({ ok: false, status: 404, error: 'Lot introuvable.' })
+    expect(base.etat.ecritures).toBe(0)
+  })
+
+  it('perte du reste concurrente : le lot a changé entre la lecture et l\'écriture (409)', async () => {
+    const original = base.tx.lotSemences.updateMany
+    base.tx.lotSemences.updateMany = async () => ({ count: 0 })
+    const r = await enregistrerSortie('u1', sortie())
+    base.tx.lotSemences.updateMany = original
+    expect(r).toEqual({ ok: false, status: 409, error: 'Le lot vient d\'être modifié : rechargez et recommencez.' })
+  })
+
+  it('sans date : le jour courant', async () => {
+    const r = await enregistrerSortie('u1', { lotId: 'lot-1', type: 'vente', quantite: 1 })
+    const n = new Date()
+    expect(r.ok && r.mouvement.date).toEqual(new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth(), n.getUTCDate())))
+  })
+})
+
+describe('ajusterLot', () => {
+  it('la variation est la nouvelle quantité moins le reste actuel (baisse)', async () => {
+    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 82, date: jour('2026-12-20'), motif: 'Recomptage' })
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.mouvement).toMatchObject({ type: 'ajustement', variation: -18, resteApres: 82, motif: 'Recomptage' })
+    expect(r.lot.quantiteRestante).toBe(82)
+    expect(totalAffiche('tomate-a')).toBe(132)
+  })
+
+  it('la variation est positive quand on retrouve des graines, et peut dépasser la quantité initiale', async () => {
+    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 140 })
+    expect(r.ok && r.mouvement.variation).toBe(40)
+    expect(totalAffiche('tomate-a')).toBe(190)
+  })
+
+  it('un lot soldé à zéro est permis', async () => {
+    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 0 })
+    expect(r.ok && r.mouvement).toMatchObject({ variation: -100, resteApres: 0 })
+  })
+
+  it('un ajustement nul est refusé (400) : rien à ajuster', async () => {
+    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 100 })
+    expect(r).toEqual({ ok: false, status: 400, error: 'Le lot contient déjà 100 graines : il n\'y a rien à ajuster.' })
+    expect(base.etat.ecritures).toBe(0)
+  })
+
+  it.each([-1, 2.5, Number.NaN])('refuse la nouvelle quantité %s (400)', async (nouvelleQuantite) => {
+    const r = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite })
+    expect(r).toEqual({ ok: false, status: 400, error: 'La nouvelle quantité doit être un nombre entier, zéro ou plus.' })
+  })
+})
+
+describe('idempotence par clé', () => {
+  it('rejouer la même clé renvoie le mouvement existant sans rien réécrire ni décompter deux fois', async () => {
+    const premier = await enregistrerSortie('u1', sortie({ cle: 'cle-1' }))
+    expect(premier.ok && premier.dejaEnregistre).toBe(false)
+    const ecritures = base.etat.ecritures
+    const second = await enregistrerSortie('u1', sortie({ cle: 'cle-1', quantite: 99 }))
+    expect(second.ok).toBe(true)
+    if (!second.ok || !premier.ok) return
+    expect(second.dejaEnregistre).toBe(true)
+    expect(second.mouvement.id).toBe(premier.mouvement.id)
+    expect(second.lot.quantiteRestante).toBe(70)
+    expect(second.stock.stockNbGraines).toBe(120)
+    expect(base.etat.ecritures).toBe(ecritures)
+    expect(base.etat.mouvements).toHaveLength(1)
+    expect(base.etat.lots[0].quantiteRestante).toBe(70)
+  })
+
+  it('vaut aussi pour un ajustement, et deux utilisateurs peuvent partager une clé', async () => {
+    await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 90, cle: 'k' })
+    const rejeu = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 10, cle: 'k' })
+    expect(rejeu.ok && rejeu.dejaEnregistre).toBe(true)
+    expect(base.etat.lots[0].quantiteRestante).toBe(90)
+    const autre = await ajusterLot('u2', { lotId: 'lot-autre', nouvelleQuantite: 5, cle: 'k' })
+    expect(autre.ok && autre.dejaEnregistre).toBe(false)
+  })
+
+  it('une collision de clé en base (course entre deux requêtes) rend le mouvement du gagnant', async () => {
+    // Entre notre lecture (clé inconnue) et notre écriture, l'autre requête valide.
+    base.transaction.mockImplementationOnce(async () => {
+      base.etat.mouvements.push({
+        id: 'm-gagnant', userId: 'u1', lotId: 'lot-1', varieteId: 'tomate-a', date: jour('2026-12-20'), type: 'perte',
+        variation: -30, resteApres: 70, motif: null, notes: null, cle: 'c', createdAt: new Date(), seq: 99,
+      })
+      base.etat.lots[0].quantiteRestante = 70
+      throw Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+    })
+    const r = await enregistrerSortie('u1', sortie({ cle: 'c' }))
+    expect(r.ok && r.dejaEnregistre).toBe(true)
+    expect(r.ok && r.mouvement.id).toBe('m-gagnant')
+  })
+})
+
+describe('annulerMouvement', () => {
+  it('annule le dernier mouvement du lot, restitue la variation et resynchronise le total', async () => {
+    await enregistrerSortie('u1', sortie({ quantite: 30 }))
+    const dernier = await enregistrerSortie('u1', sortie({ quantite: 20, type: 'don' }))
+    expect(base.etat.lots[0].quantiteRestante).toBe(50)
+    if (!dernier.ok) throw new Error('préparation')
+    const r = await annulerMouvement('u1', dernier.mouvement.id)
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    expect(r.lot.quantiteRestante).toBe(70)
+    expect(r.stock.stockNbGraines).toBe(120)
+    expect(base.etat.mouvements).toHaveLength(1)
+    expect(totalAffiche('tomate-a')).toBe(sommeDesRestes('tomate-a'))
+  })
+
+  it('restitue aussi un ajustement à la hausse (retire les graines retrouvées)', async () => {
+    const aj = await ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 140 })
+    if (!aj.ok) throw new Error('préparation')
+    const r = await annulerMouvement('u1', aj.mouvement.id)
+    expect(r.ok && r.lot.quantiteRestante).toBe(100)
+  })
+
+  it('refuse d\'annuler un mouvement qui n\'est pas le dernier de son lot (409)', async () => {
+    const ancien = await enregistrerSortie('u1', sortie({ quantite: 30 }))
+    await enregistrerSortie('u1', sortie({ quantite: 20 }))
+    if (!ancien.ok) throw new Error('préparation')
+    const r = await annulerMouvement('u1', ancien.mouvement.id)
+    expect(r).toEqual({
+      ok: false,
+      status: 409,
+      error: 'Ce mouvement n\'est pas le dernier de son lot : annulez d\'abord les mouvements plus récents.',
+    })
+    expect(base.etat.mouvements).toHaveLength(2)
+    expect(base.etat.lots[0].quantiteRestante).toBe(50)
+  })
+
+  it('un mouvement d\'un autre lot ne gêne pas : le « dernier » se juge par lot', async () => {
+    const sur1 = await enregistrerSortie('u1', sortie({ lotId: 'lot-1', quantite: 10 }))
+    await enregistrerSortie('u1', sortie({ lotId: 'lot-2', quantite: 10 }))
+    if (!sur1.ok) throw new Error('préparation')
+    expect((await annulerMouvement('u1', sur1.mouvement.id)).ok).toBe(true)
+  })
+
+  it('un mouvement d\'un autre compte est introuvable (404)', async () => {
+    const mine = await enregistrerSortie('u1', sortie())
+    if (!mine.ok) throw new Error('préparation')
+    expect(await annulerMouvement('u2', mine.mouvement.id)).toEqual({ ok: false, status: 404, error: 'Mouvement introuvable.' })
+    expect(base.etat.mouvements).toHaveLength(1)
+  })
+})
+
+describe('lot avec mouvements', () => {
+  it('supprimerLot refuse (409) un lot qui a au moins un mouvement', async () => {
+    await enregistrerSortie('u1', sortie())
+    const r = await supprimerLot('u1', 'lot-1')
+    expect(r).toEqual({
+      ok: false,
+      status: 409,
+      error: 'Ce lot a des mouvements : soldez-le par un ajustement à zéro ou annulez ses mouvements.',
+    })
+    expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(true)
+  })
+
+  it('supprimerLot garde son comportement pour un lot sans mouvement', async () => {
+    const r = await supprimerLot('u1', 'lot-1')
+    expect(r.ok).toBe(true)
+    expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
+    expect(totalAffiche('tomate-a')).toBe(50)
+  })
+
+  it('modifierLot refuse de changer une quantité quand le lot a des mouvements, mais accepte les autres champs', async () => {
+    await enregistrerSortie('u1', sortie())
+    const refus = await modifierLot('u1', 'lot-1', { quantiteInitiale: 500 } as never)
+    expect(refus).toMatchObject({ ok: false, status: 409 })
+    const refusReste = await modifierLot('u1', 'lot-1', { quantiteRestante: 5 } as never)
+    expect(refusReste).toMatchObject({ ok: false, status: 409 })
+    expect(base.tx.lotSemences.update).not.toHaveBeenCalled()
+    base.tx.lotSemences.update.mockResolvedValue({ id: 'lot-1' })
+    const ok = await modifierLot('u1', 'lot-1', { notes: 'Étiquette refaite', quantiteInitiale: 100, quantiteRestante: 70 } as never)
+    expect(ok.ok).toBe(true)
+    expect(base.tx.lotSemences.update).toHaveBeenCalledTimes(1)
+    expect(base.tx.lotSemences.update.mock.calls[0][0].data).toEqual({ notes: 'Étiquette refaite' })
+  })
+})
+
+describe('total de la variété = somme des restes après chaque opération', () => {
+  it('sur une suite de sorties, d\'ajustements et d\'annulations', async () => {
+    const ids: string[] = []
+    const etapes = [
+      () => enregistrerSortie('u1', sortie({ quantite: 30 })),
+      () => enregistrerSortie('u1', sortie({ lotId: 'lot-2', quantite: 50, type: 'vente' })),
+      () => ajusterLot('u1', { lotId: 'lot-1', nouvelleQuantite: 12 }),
+      () => enregistrerSortie('u1', sortie({ quantite: 12, type: 'echange' })),
+      () => enregistrerSortie('u1', sortie({ quantite: 1 })), // refusée : lot vide
+    ]
+    for (const etape of etapes) {
+      const r = await etape()
+      if (r.ok) ids.push(r.mouvement.id)
+      expect(totalAffiche('tomate-a')).toBe(sommeDesRestes('tomate-a'))
+    }
+    expect(ids).toHaveLength(4)
+    for (const id of [ids[3], ids[2]]) {
+      expect((await annulerMouvement('u1', id)).ok).toBe(true)
+      expect(totalAffiche('tomate-a')).toBe(sommeDesRestes('tomate-a'))
+    }
+    expect(sommeDesRestes('tomate-a')).toBe(70)
+  })
+})
+
+describe('listerMouvements', () => {
+  const argsListage = () => base.etat.listage as { where: Record<string, unknown>; orderBy: unknown; take: number; include: unknown }
+
+  it('scope par utilisateur, tri par date puis création décroissants, limite par défaut 200', async () => {
+    await listerMouvements('u1', {})
+    expect(argsListage().where).toEqual({ userId: 'u1' })
+    expect(argsListage().orderBy).toEqual([{ date: 'desc' }, { createdAt: 'desc' }])
+    expect(argsListage().take).toBe(200)
+    expect(JSON.stringify(argsListage().include)).toContain('nom')
+    expect(JSON.stringify(argsListage().include)).toContain('numeroLot')
+  })
+
+  it('filtre par variété, lot, type et période (bornes incluses)', async () => {
+    await listerMouvements('u1', { varieteId: 'tomate-a', lotId: 'lot-1', type: 'perte', du: jour('2026-12-01'), au: jour('2026-12-31') })
+    expect(argsListage().where).toEqual({
+      userId: 'u1',
+      varieteId: 'tomate-a',
+      lotId: 'lot-1',
+      type: 'perte',
+      date: { gte: jour('2026-12-01'), lte: jour('2026-12-31') },
+    })
+  })
+
+  it('plafonne la limite à 500 et la ramène à 1 au moins', async () => {
+    await listerMouvements('u1', { limite: 9999 })
+    expect(argsListage().take).toBe(500)
+    await listerMouvements('u1', { limite: 0 })
+    expect(argsListage().take).toBe(1)
+    await listerMouvements('u1', { limite: 50 })
+    expect(argsListage().take).toBe(50)
+  })
+})
