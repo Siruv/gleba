@@ -18,8 +18,8 @@ vi.mock('@/lib/semences/journal', () => ({
 import { DELETE, GET, PATCH } from './route'
 
 const params = { params: Promise.resolve({ id: 'lot-1' }) }
-const requete = (methode: string, corps?: unknown) =>
-  new NextRequest('http://localhost/api/semences/lots/lot-1', {
+const requete = (methode: string, corps?: unknown, recherche = '') =>
+  new NextRequest(`http://localhost/api/semences/lots/lot-1${recherche}`, {
     method: methode,
     ...(corps === undefined ? {} : { body: JSON.stringify(corps), headers: { 'content-type': 'application/json' } }),
   })
@@ -108,8 +108,39 @@ describe('DELETE /api/semences/lots/[id]', () => {
   it('supprime et rend l\'état du stock', async () => {
     const r = await DELETE(requete('DELETE'), params)
     expect(r.status).toBe(200)
-    expect(mocks.supprimerLot).toHaveBeenCalledWith('user-1', 'lot-1')
+    expect(mocks.supprimerLot).toHaveBeenCalledWith('user-1', 'lot-1', { avecHistorique: false })
     expect((await r.json()).data.stock).toEqual({ sansLot: false })
+  })
+
+  it('?avecHistorique=1 : l\'option est transmise, la réponse indique le nombre de mouvements effacés', async () => {
+    mocks.supprimerLot.mockResolvedValue({ ok: true, stock: { sansLot: false }, mouvementsEfface: 4 })
+    const r = await DELETE(requete('DELETE', undefined, '?avecHistorique=1'), params)
+    expect(r.status).toBe(200)
+    expect(mocks.supprimerLot).toHaveBeenCalledWith('user-1', 'lot-1', { avecHistorique: true })
+    expect((await r.json()).data).toEqual({ stock: { sansLot: false }, mouvementsEfface: 4 })
+  })
+
+  it('toute autre valeur de avecHistorique : refusée en 400, rien n\'est supprimé', async () => {
+    for (const valeur of ['oui', '2']) {
+      const r = await DELETE(requete('DELETE', undefined, `?avecHistorique=${valeur}`), params)
+      expect(r.status).toBe(400)
+    }
+    expect(mocks.supprimerLot).not.toHaveBeenCalled()
+  })
+
+  it('avecHistorique vide ou à 0 : ignoré, le lot ne perd pas son historique', async () => {
+    for (const recherche of ['?avecHistorique=', '?avecHistorique=0']) {
+      await DELETE(requete('DELETE', undefined, recherche), params)
+      expect(mocks.supprimerLot).toHaveBeenLastCalledWith('user-1', 'lot-1', { avecHistorique: false })
+    }
+  })
+
+  it('refus du service : son message exact et son statut', async () => {
+    const message = 'Ce lot est épuisé et a un historique : il est masqué de la liste. Vous pouvez aussi le supprimer avec son historique.'
+    mocks.supprimerLot.mockResolvedValue({ ok: false, status: 409, error: message })
+    const r = await DELETE(requete('DELETE'), params)
+    expect(r.status).toBe(409)
+    expect((await r.json()).error).toBe(message)
   })
 
   it('lot d\'un autre compte : 404', async () => {

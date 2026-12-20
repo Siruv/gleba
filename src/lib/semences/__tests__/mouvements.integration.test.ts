@@ -184,7 +184,7 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     expect(await supprimerLot(A, lot.id)).toMatchObject({
       ok: false,
       status: 409,
-      error: 'Ce lot a des mouvements : soldez-le par un ajustement à zéro ou annulez ses mouvements.',
+      error: "Ce lot a un historique et il reste 90 graines : sortez-les ou ajustez le stock à zéro d'abord.",
     })
     expect(await modifierLot(A, lot.id, { quantiteInitiale: 500 })).toMatchObject({ ok: false, status: 409 })
     expect((await modifierLot(A, lot.id, { notes: 'Étiquette refaite' })).ok).toBe(true)
@@ -193,6 +193,38 @@ describe.skipIf(!active)('mouvements de semences : PostgreSQL', () => {
     const aj = await ajusterLot(A, { lotId: lot.id, nouvelleQuantite: 0 })
     expect(aj.ok).toBe(true)
     expect(await total(A, variete)).toBe(0)
+  })
+
+  it('suppression avec historique : mouvements effacés, total recalculé, un autre lot intact', async () => {
+    const [vide, autre] = await lotsDe(A, variete, [100, 50])
+    const [lotB] = await lotsDe(B, variete, [999])
+    await enregistrerSortie(A, { lotId: vide.id, type: 'perte', quantite: 40 })
+    await enregistrerSortie(A, { lotId: autre.id, type: 'don', quantite: 5 })
+    await ajusterLot(A, { lotId: vide.id, nouvelleQuantite: 0 })
+    expect(await total(A, variete)).toBe(45)
+
+    expect(await supprimerLot(A, vide.id)).toMatchObject({ ok: false, status: 409 })
+    expect(await prisma.mouvementSemences.count({ where: { lotId: vide.id } })).toBe(2)
+
+    const r = await supprimerLot(A, vide.id, { avecHistorique: true })
+    expect(r).toMatchObject({ ok: true, mouvementsEfface: 2 })
+    expect(await prisma.lotSemences.count({ where: { id: vide.id } })).toBe(0)
+    expect(await prisma.mouvementSemences.count({ where: { lotId: vide.id } })).toBe(0)
+    expect(await total(A, variete)).toBe(45)
+    expect(await sommeRestes(A, variete)).toBe(45)
+    // L'autre lot garde son reste et son mouvement ; un autre compte n'est pas touché.
+    expect((await prisma.lotSemences.findUnique({ where: { id: autre.id } }))?.quantiteRestante).toBe(45)
+    expect(await prisma.mouvementSemences.count({ where: { lotId: autre.id } })).toBe(1)
+    expect((await prisma.lotSemences.findUnique({ where: { id: lotB.id } }))?.quantiteRestante).toBe(999)
+    expect(await total(B, variete)).toBe(999)
+  })
+
+  it('lot qui contient encore des graines : l\'option ne permet jamais d\'effacer son historique', async () => {
+    const [lot] = await lotsDe(A, variete, [100])
+    await enregistrerSortie(A, { lotId: lot.id, type: 'perte', quantite: 10 })
+    expect(await supprimerLot(A, lot.id, { avecHistorique: true })).toMatchObject({ ok: false, status: 409 })
+    expect(await prisma.mouvementSemences.count({ where: { lotId: lot.id } })).toBe(1)
+    expect(await prisma.lotSemences.count({ where: { id: lot.id } })).toBe(1)
   })
 
   it('la base elle-même refuse de supprimer un lot qui a des mouvements (Restrict)', async () => {

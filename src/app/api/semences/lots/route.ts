@@ -1,6 +1,7 @@
 /**
  * API des lots de semences (journal, brique A).
- * GET  /api/semences/lots - Lots de l'utilisateur (filtres : variété, fournisseur, espèce, recherche)
+ * GET  /api/semences/lots - Lots de l'utilisateur (filtres : variété, fournisseur, espèce, recherche ;
+ *   `epuises=1` inclut les lots à zéro, masqués par défaut : `epuisesMasques` en donne le nombre)
  * POST /api/semences/lots - Création groupée (en-tête commun + une ligne par paquet), tout ou rien ;
  *   la réponse porte `lots`, `reprises` (lots de reprise du nombre déjà saisi) et `stocks`
  *
@@ -25,7 +26,7 @@ export async function GET(request: NextRequest) {
   try {
     const { searchParams } = new URL(request.url)
     const brut: Record<string, string> = {}
-    for (const cle of ['varieteId', 'fournisseurId', 'especeId', 'recherche']) {
+    for (const cle of ['varieteId', 'fournisseurId', 'especeId', 'recherche', 'epuises']) {
       const valeur = searchParams.get(cle)
       if (valeur) brut[cle] = valeur
     }
@@ -33,8 +34,8 @@ export async function GET(request: NextRequest) {
     if (!filtres.success) {
       return NextResponse.json({ error: premiereErreurLot(filtres.error) }, { status: 400 })
     }
-    const lots = await listerLots(session.user.id, filtres.data)
-    return NextResponse.json({ data: lots })
+    const { lots, epuisesMasques } = await listerLots(session.user.id, filtres.data)
+    return NextResponse.json({ data: lots, epuisesMasques })
   } catch (err) {
     console.error('GET /api/semences/lots error:', err)
     return NextResponse.json(

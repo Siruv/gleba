@@ -70,6 +70,11 @@ const base = vi.hoisted(() => {
         etat.mouvements = etat.mouvements.filter((m) => m.id !== where.id)
       },
       count: async ({ where }: { where: { lotId: string } }) => etat.mouvements.filter((m) => m.lotId === where.lotId).length,
+      deleteMany: async ({ where }: { where: { lotId: string } }) => {
+        const avant = etat.mouvements.length
+        etat.mouvements = etat.mouvements.filter((m) => m.lotId !== where.lotId)
+        return { count: avant - etat.mouvements.length }
+      },
       findMany: async (args: Record<string, unknown>) => {
         etat.listage = args
         return []
@@ -321,15 +326,31 @@ describe('annulerMouvement', () => {
 })
 
 describe('lot avec mouvements', () => {
-  it('supprimerLot refuse (409) un lot qui a au moins un mouvement', async () => {
+  it('supprimerLot refuse (409) un lot qui a un historique et des graines, et le dit avec le reste', async () => {
     await enregistrerSortie('u1', sortie())
     const r = await supprimerLot('u1', 'lot-1')
     expect(r).toEqual({
       ok: false,
       status: 409,
-      error: 'Ce lot a des mouvements : soldez-le par un ajustement à zéro ou annulez ses mouvements.',
+      error: "Ce lot a un historique et il reste 70 graines : sortez-les ou ajustez le stock à zéro d'abord.",
     })
     expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(true)
+  })
+
+  it('lot vidé : refusé sans l\'option (message qui la propose), supprimé avec elle ; le total et l\'autre lot sont justes', async () => {
+    await enregistrerSortie('u1', sortie({ quantite: 100 }))
+    const refus = await supprimerLot('u1', 'lot-1')
+    expect(refus).toEqual({
+      ok: false,
+      status: 409,
+      error: 'Ce lot est épuisé et a un historique : il est masqué de la liste. Vous pouvez aussi le supprimer avec son historique.',
+    })
+    const r = await supprimerLot('u1', 'lot-1', { avecHistorique: true })
+    expect(r).toMatchObject({ ok: true, mouvementsEfface: 1 })
+    expect(base.etat.lots.some((l) => l.id === 'lot-1')).toBe(false)
+    expect(base.etat.mouvements).toHaveLength(0)
+    expect(totalAffiche('tomate-a')).toBe(50)
+    expect(base.etat.lots.find((l) => l.id === 'lot-2')?.quantiteRestante).toBe(50)
   })
 
   it('supprimerLot garde son comportement pour un lot sans mouvement', async () => {
