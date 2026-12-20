@@ -14,6 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import prisma from '@/lib/prisma'
 import { enregistrerStockVariete, StockNbGrainesDesLots } from '@/lib/stocks/stock-variete'
 import { creerLots, listerLots, lireLot, modifierLot, supprimerLot } from '../journal'
+import { enregistrerSortie } from '../mouvements'
 
 const url = process.env.DATABASE_URL
 const active = !!url && url === process.env.TEST_DATABASE_URL && new URL(url).pathname === '/gleba_tests'
@@ -126,7 +127,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
 
   it('dernier lot supprimé : le nombre est remis à zéro et l\'écriture directe redevient permise', async () => {
     expect((await creerLots(A, entete, [ligne(avecPoids, 100), ligne(avecPoids, 40)])).ok).toBe(true)
-    const lots = await listerLots(A, { varieteId: avecPoids })
+    const { lots } = await listerLots(A, { varieteId: avecPoids })
     expect(lots).toHaveLength(2)
     let dernier
     for (const lot of lots) dernier = await supprimerLot(A, lot.id)
@@ -137,13 +138,29 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     expect((await prisma.userStockVariete.findUnique({ where: { userId_varieteId: { userId: A, varieteId: avecPoids } } }))?.stockNbGraines).toBe(55)
   })
 
+  it('un lot vidé est masqué par défaut et compté, visible avec epuises: true', async () => {
+    const r = await creerLots(A, entete, [ligne(avecPoids, 20), ligne(avecPoids, 10)])
+    expect(r.ok).toBe(true)
+    if (!r.ok) return
+    const vide = r.lots.find((l) => l.quantiteRestante === 20)!
+    const sortie = await enregistrerSortie(A, { lotId: vide.id, type: 'perte', quantite: 20 })
+    expect(sortie.ok).toBe(true)
+    const defaut = await listerLots(A, {})
+    expect(defaut.lots.map((l) => l.id)).not.toContain(vide.id)
+    expect(defaut.lots).toHaveLength(1)
+    expect(defaut.epuisesMasques).toBe(1)
+    const avecEpuises = await listerLots(A, { epuises: true })
+    expect(avecEpuises.lots.map((l) => l.id)).toContain(vide.id)
+    expect(avecEpuises.lots).toHaveLength(2)
+  })
+
   it('scoping par utilisateur : lots, lecture, modification, suppression et variétés privées', async () => {
     const r = await creerLots(A, entete, [ligne(percoA, 30)])
     expect(r.ok).toBe(true)
     if (!r.ok) return
     const id = r.lots[0].id
     expect(await lireLot(B, id)).toBeNull()
-    expect(await listerLots(B, {})).toEqual([])
+    expect((await listerLots(B, {})).lots).toEqual([])
     expect(await modifierLot(B, id, { bio: true })).toMatchObject({ ok: false, status: 404 })
     expect(await supprimerLot(B, id)).toMatchObject({ ok: false, status: 404 })
     // La variété perso de A est invisible pour B.
@@ -202,7 +219,7 @@ describe.skipIf(!active)('journal de semences : PostgreSQL', () => {
     const r2 = await creerLots(A, entete, [ligne(saisie, 5)])
     expect(r2.ok && r2.reprises).toEqual([])
     expect(await prisma.lotSemences.count({ where: { userId: A, varieteId: saisie } })).toBe(3)
-    for (const lot of await listerLots(A, { varieteId: saisie })) await supprimerLot(A, lot.id)
+    for (const lot of (await listerLots(A, { varieteId: saisie })).lots) await supprimerLot(A, lot.id)
     expect((await prisma.userStockVariete.findUnique({ where: cle }))?.stockNbGraines).toBe(0)
   })
 })
