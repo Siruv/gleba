@@ -2,8 +2,9 @@ import { createElement } from "react"
 import { describe, expect, it } from "vitest"
 import { renderToStaticMarkup } from "react-dom/server"
 import type { LotListe } from "@/lib/semences/liste-lots"
-import type { SaisieAjustement } from "@/lib/semences/mouvement-lot"
+import type { SaisieAjustement, SaisieSortie } from "@/lib/semences/mouvement-lot"
 import { ChampsAjusterLot } from "./champsAjusterLot"
+import { ChampsSortieLot } from "./champsSortieLot"
 
 const rien = () => {}
 
@@ -90,5 +91,48 @@ describe("champs « Ajuster le stock »", () => {
     const h = ajuster()
     expect(h).toContain(">Date</label>")
     expect(h).toContain('placeholder="JJ/MM/AAAA"')
+  })
+})
+
+const saisieSortie = (patch: Partial<SaisieSortie> = {}): SaisieSortie => ({
+  type: "perte",
+  quantite: "",
+  date: "20/12/2026",
+  motif: "",
+  ...patch,
+})
+const sortir = (patch: Partial<SaisieSortie> = {}, lotAffiche = lot()) =>
+  renderToStaticMarkup(createElement(ChampsSortieLot, { lot: lotAffiche, saisie: saisieSortie(patch), onChange: rien }))
+
+describe("champs « Sortir des graines »", () => {
+  it("quatre boutons radio visibles, Perte coché par défaut", () => {
+    const h = sortir()
+    expect(h.match(/type="radio"/g)).toHaveLength(4)
+    for (const t of ["Perte", "Don", "Vente", "Échange"]) expect(h).toContain(`>${t}</span>`)
+    expect(h).toMatch(/id="sortie-type-perte"[^>]*checked=""|checked=""[^>]*id="sortie-type-perte"/)
+  })
+  it("quantité avec le reste du lot en texte visible", () => {
+    const h = sortir()
+    expect(h).toContain(">Quantité</label>")
+    expect(h).toContain("Il reste 100 graines dans ce lot.")
+  })
+  it("un seul reste : singulier", () => {
+    expect(sortir({}, lot({ quantiteRestante: 1 }))).toContain("Il reste 1 graine dans ce lot.")
+  })
+  it("quantité trop grande : texte visible, pas seulement une infobulle", () => {
+    const h = sortir({ quantite: "101" })
+    expect(h).toContain("La quantité dépasse ce qui reste dans le lot.")
+    expect(h).toContain('role="alert"')
+  })
+  it("aucune erreur avant saisie ni pour une quantité valide", () => {
+    expect(sortir()).not.toContain("dépasse")
+    expect(sortir({ quantite: "100" })).not.toContain("dépasse")
+    expect(sortir()).not.toContain('role="alert"')
+  })
+  it("date et ligne « À qui, pourquoi ? » facultative", () => {
+    const h = sortir({ type: "don" })
+    expect(h).toContain(">Date</label>")
+    expect(h).toContain("À qui, pourquoi ? (facultatif)")
+    expect(h).toContain('value="20/12/2026"')
   })
 })

@@ -6,7 +6,7 @@
 
 import type { CorpsModificationLot } from "@/lib/semences/edition-lot"
 import type { LotListe } from "@/lib/semences/liste-lots"
-import type { CorpsAjustement } from "@/lib/semences/mouvement-lot"
+import type { CorpsAjustement, CorpsSortie } from "@/lib/semences/mouvement-lot"
 
 export const ERREUR_CHARGEMENT_LOTS = "Impossible de charger les lots. Rechargez la page."
 export const ERREUR_MODIFICATION = "Impossible d'enregistrer le lot. Vos saisies sont conservées : réessayez."
@@ -23,7 +23,7 @@ export type ResultatSuppression =
   | { ok: true; message: string | null; stockNbGraines: number | null }
   | { ok: false; error: string }
 
-export type CorpsMouvement = CorpsAjustement
+export type CorpsMouvement = CorpsAjustement | CorpsSortie
 export type ResultatMouvement =
   | { ok: true; resteLot: number | null; stockNbGraines: number | null }
   | { ok: false; error: string }
