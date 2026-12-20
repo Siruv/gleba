@@ -10,7 +10,7 @@ export const ORIGINES_LOT_SAISISSABLES = ["achat", "production", "echange", "don
 const MESSAGE_DATE = "Indiquez une date valide (AAAA-MM-JJ)."
 
 /** Jour reçu d'un client (`2026-12-17`) ou date ISO, contrôlé strictement. */
-const jourSchema = z
+export const jourSchema = z
   .string(MESSAGE_DATE)
   .refine((valeur) => {
     const date = normaliserDateApi(valeur)
@@ -21,7 +21,7 @@ const jourSchema = z
     return (date.ok ? date.value : null) as Date
   })
 
-const texteOptionnel = (max: number, libelle: string) =>
+export const texteOptionnel = (max: number, libelle: string) =>
   z
     .string(`${libelle} : saisissez du texte.`)
     .trim()
