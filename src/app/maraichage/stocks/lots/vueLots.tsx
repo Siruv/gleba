@@ -106,7 +106,7 @@ export function VueLots({ varieteId, nomVariete, nomEspece, onRetirerVariete, on
     [fournisseursActifs, lots],
   )
 
-  const reglagesSuppression = parametresSuppression(lotASupprimer ?? { quantiteRestante: 1, nbMouvements: 0 }, erreurSuppression)
+  const reglagesSuppression = parametresSuppression(lotASupprimer ?? { quantiteRestante: 0, nbMouvements: 0 }, erreurSuppression)
 
   const apresChangement = async () => {
     await charger(true)

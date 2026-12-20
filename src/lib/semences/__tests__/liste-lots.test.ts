@@ -12,6 +12,7 @@ import {
   messageApresMouvement,
   MESSAGE_LOT_EPUISE_MASQUE,
   parametresSuppression,
+  texteGrainesRestantes,
   texteHistoriqueLot,
   texteLotsEpuisesMasques,
   optionsEspecesLots,
@@ -202,13 +203,29 @@ describe('lots épuisés', () => {
     expect(texteHistoriqueLot(1)).toBe('Ce lot a un historique de 1 mouvement. Il sera effacé avec le lot.')
   })
 
-  it('suppression : lot sans mouvement, comme avant', () => {
+  it('encadré des graines restantes, singulier et pluriel', () => {
+    expect(texteGrainesRestantes(30)).toBe('Ce lot contient encore 30 graines. Elles seront retirées du stock de la variété.')
+    expect(texteGrainesRestantes(1500)).toBe('Ce lot contient encore 1\u202f500 graines. Elles seront retirées du stock de la variété.')
+    expect(texteGrainesRestantes(1)).toBe('Ce lot contient encore 1 graine. Elle sera retirée du stock de la variété.')
+  })
+
+  it('suppression : lot épuisé sans mouvement, comme avant', () => {
     expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 0 }), null)).toEqual({
       avecHistorique: false,
       warning: undefined,
       libelleConfirmation: undefined,
     })
-    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 30, nbMouvements: 0 }), null).avecHistorique).toBe(false)
+  })
+
+  it('suppression : lot sans mouvement mais avec des graines, encadré ambre des graines retirées', () => {
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 30, nbMouvements: 0 }), null)).toEqual({
+      avecHistorique: false,
+      warning: 'Ce lot contient encore 30 graines. Elles seront retirées du stock de la variété.',
+      libelleConfirmation: undefined,
+    })
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 1, nbMouvements: 0 }), null).warning).toBe(
+      'Ce lot contient encore 1 graine. Elle sera retirée du stock de la variété.',
+    )
   })
 
   it('suppression : lot épuisé avec historique, encadré ambre et bouton dédié', () => {
@@ -230,6 +247,7 @@ describe('lots épuisés', () => {
   it('suppression : le refus du serveur remplace l\'encadré', () => {
     expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 12, nbMouvements: 3 }), 'Refus.').warning).toBe('Refus.')
     expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 0, nbMouvements: 3 }), 'Refus.').warning).toBe('Refus.')
+    expect(parametresSuppression(lot({ id: 'a', quantiteRestante: 30, nbMouvements: 0 }), 'Refus.').warning).toBe('Refus.')
   })
 
   it('après un mouvement qui vide le lot : message seulement si les épuisés sont masqués', () => {

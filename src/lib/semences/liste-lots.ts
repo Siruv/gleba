@@ -176,20 +176,30 @@ export function texteHistoriqueLot(nbMouvements: number): string {
   return `Ce lot a un historique de ${nbMouvements} ${nbMouvements === 1 ? 'mouvement' : 'mouvements'}. Il sera effacé avec le lot.`
 }
 
+/** Encadré de la confirmation d'un lot sans mouvement qui contient encore des graines. */
+export function texteGrainesRestantes(graines: number): string {
+  const { nombre, unite } = formaterReste(graines)
+  const retrait = graines > 1 ? 'Elles seront retirées' : 'Elle sera retirée'
+  return `Ce lot contient encore ${nombre} ${unite}. ${retrait} du stock de la variété.`
+}
+
 /**
  * Réglages de la confirmation de suppression. Seul un lot épuisé qui a un
  * historique est supprimé AVEC son historique (encadré ambre, bouton dédié).
  * Un lot qui a encore des graines et un historique garde le bouton habituel :
- * le serveur le refuse et son message prend la place de l'encadré.
+ * le serveur le refuse et son message prend la place de l'encadré. Un lot sans
+ * mouvement qui a encore des graines se supprime, avec un encadré qui dit que
+ * ses graines quittent le stock de la variété.
  */
 export function parametresSuppression(
   lot: Pick<LotListe, 'quantiteRestante' | 'nbMouvements'>,
   erreurServeur: string | null,
 ): { avecHistorique: boolean; warning: string | undefined; libelleConfirmation: string | undefined } {
   const avecHistorique = estLotEpuise(lot) && lot.nbMouvements > 0
+  const avecGraines = lot.quantiteRestante > 0 && lot.nbMouvements === 0
   return {
     avecHistorique,
-    warning: erreurServeur ?? (avecHistorique ? texteHistoriqueLot(lot.nbMouvements) : undefined),
+    warning: erreurServeur ?? (avecHistorique ? texteHistoriqueLot(lot.nbMouvements) : avecGraines ? texteGrainesRestantes(lot.quantiteRestante) : undefined),
     libelleConfirmation: avecHistorique ? LIBELLE_SUPPRESSION_AVEC_HISTORIQUE : undefined,
   }
 }

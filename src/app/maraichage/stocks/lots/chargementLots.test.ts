@@ -57,7 +57,7 @@ describe("modification", () => {
 
 describe("suppression", () => {
   it("texte de confirmation", () => {
-    expect(MESSAGE_CONFIRMATION_SUPPRESSION).toBe("Supprimer ce lot ? Le nombre de graines de la variété sera recalculé. Cette action est définitive.")
+    expect(MESSAGE_CONFIRMATION_SUPPRESSION).toBe("Supprimer ce lot ? Le nombre de graines de la variété sera recalculé.")
   })
   it("un DELETE ; rend le message du service quand il n'y a plus aucun lot", async () => {
     const message = "Plus aucun lot pour cette variété : le nombre de graines est remis à zéro et peut de nouveau être saisi à la main."

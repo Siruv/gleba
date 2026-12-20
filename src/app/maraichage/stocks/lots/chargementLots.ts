@@ -14,7 +14,7 @@ export const ERREUR_MOUVEMENT = "Impossible d'enregistrer le mouvement. Vos sais
 export const ERREUR_SUPPRESSION = "Impossible de supprimer le lot. Réessayez."
 
 export const MESSAGE_CONFIRMATION_SUPPRESSION =
-  "Supprimer ce lot ? Le nombre de graines de la variété sera recalculé. Cette action est définitive."
+  "Supprimer ce lot ? Le nombre de graines de la variété sera recalculé."
 
 type Fetch = typeof fetch
 
