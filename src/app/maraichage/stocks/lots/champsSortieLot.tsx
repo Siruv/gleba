@@ -22,11 +22,15 @@ interface PropsChampsSortieLot {
   onChange: (patch: Partial<SaisieSortie>) => void
 }
 
+export const AIDE_SORTIR_LOT =
+  "Pour un don, une vente, un échange ou une perte dont vous connaissez la quantité. Pour corriger un stock après un recomptage, utilisez Ajuster le stock."
+
 export function ChampsSortieLot({ lot, saisie, onChange }: PropsChampsSortieLot) {
   const reste = formaterReste(lot.quantiteRestante)
   const etat = etatSortie(lot.quantiteRestante, saisie.quantite)
   return (
     <div className="space-y-4">
+      <p className="text-sm text-muted-foreground">{AIDE_SORTIR_LOT}</p>
       <ChoixSegmente<TypeSortieLot>
         id="sortie-type"
         legende="Type de sortie"
