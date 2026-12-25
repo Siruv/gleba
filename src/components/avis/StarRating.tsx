@@ -6,11 +6,14 @@
  *   via un remplissage partiel.
  * - Mode saisie (avec onChange) : 5 étoiles cliquables (entiers) ; re-cliquer la
  *   même étoile efface la note.
+ *
+ * `lucide-react` est redirigé vers Phosphor (tsconfig.json) : l'étoile y est un
+ * chemin rempli, sans trait. Une classe `fill-*` l'efface ou la déforme : la
+ * forme se choisit par `weight` (contour ou pleine), la couleur par `text-*`.
  */
 
 import * as React from "react"
-// Import direct de Phosphor (et non l'alias lucide-react) : le contour vide dépend du weight.
-import { Star } from "@phosphor-icons/react/ssr"
+import { Star } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface StarRatingProps {
@@ -22,10 +25,10 @@ interface StarRatingProps {
 }
 
 const STARS = [1, 2, 3, 4, 5]
-// Contour des étoiles vides : contraste d'au moins 3 pour 1 en clair comme en sombre.
-// Le contour vient du weight "regular" de Phosphor, jamais d'une classe fill-*.
-const ETOILE_VIDE = "text-slate-500 dark:text-slate-400"
-const ETOILE_PLEINE = "text-amber-400"
+
+// Contraste d'au moins 3:1 sur les fonds clairs de l'application.
+const COULEUR_NOTEE = "text-amber-600"
+const COULEUR_VIDE = "text-slate-500"
 
 export function StarRating({ value, onChange, size = 18, className, label }: StarRatingProps) {
   const [hover, setHover] = React.useState<number | null>(null)
@@ -35,45 +38,51 @@ export function StarRating({ value, onChange, size = 18, className, label }: Sta
   if (interactive) {
     const shown = hover ?? v
     return (
-      <div className={cn("flex flex-wrap items-center gap-0.5", className)} role="radiogroup" aria-label={label}>
+      <div className={cn("flex items-center", className)} role="group" aria-label={label}>
         {STARS.map((n) => (
           <button
             key={n}
             type="button"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center transition-transform hover:scale-110"
+            className="inline-flex h-11 w-11 items-center justify-center rounded-md touch-manipulation transition-transform motion-safe:hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onMouseEnter={() => setHover(n)}
             onMouseLeave={() => setHover(null)}
-            onClick={() => onChange!(value === n ? null : n)}
-            aria-label={`${n} étoile${n > 1 ? "s" : ""}`}
+            onClick={() => {
+              // Au tactile, le survol émulé resterait affiché après l'appui.
+              setHover(null)
+              onChange!(value === n ? null : n)
+            }}
+            aria-label={`${n} sur 5`}
             aria-pressed={v === n}
           >
             <Star
-              style={{ width: size, height: size }}
+              aria-hidden="true"
               weight={n <= shown ? "fill" : "regular"}
-              className={cn("transition-colors", n <= shown ? ETOILE_PLEINE : ETOILE_VIDE)}
+              style={{ width: size, height: size }}
+              className={cn("transition-colors", n <= shown ? COULEUR_NOTEE : COULEUR_VIDE)}
             />
           </button>
         ))}
-        <span className="ml-1.5 whitespace-nowrap text-xs text-muted-foreground">{v > 0 ? `${v} sur 5` : "Pas de note"}</span>
       </div>
     )
   }
 
   const pct = Math.max(0, Math.min(100, (v / 5) * 100))
+  const nom = label ?? `Note : ${v.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} sur 5`
   return (
-    <div className={cn("relative inline-flex shrink-0", className)} title={label} aria-label={label}>
+    <div className={cn("relative inline-flex shrink-0", className)} role="img" title={label} aria-label={nom}>
       <div className="flex">
         {STARS.map((n) => (
-          <Star key={n} weight="regular" style={{ width: size, height: size }} className={ETOILE_VIDE} />
+          <Star key={n} aria-hidden="true" weight="regular" style={{ width: size, height: size }} className={COULEUR_VIDE} />
         ))}
       </div>
       <div className="absolute inset-0 flex overflow-hidden" style={{ width: `${pct}%` }}>
         {STARS.map((n) => (
           <Star
             key={n}
-            style={{ width: size, height: size, minWidth: size }}
+            aria-hidden="true"
             weight="fill"
-            className={ETOILE_PLEINE}
+            style={{ width: size, height: size, minWidth: size }}
+            className={COULEUR_NOTEE}
           />
         ))}
       </div>

@@ -76,8 +76,11 @@ export interface VenteManuelleImpayee {
   montantRegle?: number | null
   resteAPayer?: number | null
   client?: string | null
+  /** Nom du client tel que la route le rend. */
+  clientNom?: string | null
   auto?: boolean
   sourceType?: string | null
+  sourceId?: number | null
   /** Devise figée projetée par GET /api/comptabilite/ventes-manuelles. */
   monnaie?: Devise | null
 }
@@ -89,7 +92,8 @@ function centimes(n: number): number {
 
 export function construireImpayees(sources: {
   factures?: FactureImpayee[]
-  ventes?: VenteImpayee[]
+  /** `null` : élevage fermé à ce membre, ses ventes se lisent dans leur copie comptable. */
+  ventes?: VenteImpayee[] | null
   ventesManuelles?: VenteManuelleImpayee[]
 }): { items: Impayee[]; total: number } {
   const factures = sources.factures ?? []
@@ -141,17 +145,20 @@ export function construireImpayees(sources: {
 
   for (const m of ventesManuelles) {
     // Les ventes d’atelier sont déjà lues ci-dessus depuis VenteProduit.
-    if (m.auto && m.sourceType === 'vente_produit') continue
+    const copieElevage = m.auto && m.sourceType === 'vente_produit'
+    if (copieElevage && sources.ventes !== null) continue
     const restant = centimes(m.resteAPayer??(m.montant - (m.montantRegle ?? 0)))
     if (restant <= 0) continue
     items.push({
-      id: m.id,
-      source: 'VenteManuelle',
+      // La copie se règle sous l'identité de la vente qu'elle porte.
+      ...(copieElevage && m.sourceId != null
+        ? { id: m.sourceId, source: 'VenteProduit' as const }
+        : { id: m.id, source: 'VenteManuelle' as const }),
       date: m.date,
       type: m.categorie,
       description: m.description,
       montant: restant,
-      client: m.client ?? null,
+      client: m.client ?? m.clientNom ?? null,
       ...(m.monnaie !== undefined ? { monnaie: m.monnaie } : {}),
     })
   }
