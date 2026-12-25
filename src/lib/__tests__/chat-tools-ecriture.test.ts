@@ -435,7 +435,7 @@ describe("create_planche (POST /api/planches)", () => {
 
   it("refus d'upstream : largeur hors bornes (400)", async () => {
     const res = await lancer("create_planche", { nom: "A1", largeur: 50 })
-    expect(res.erreur).toMatch(/Données invalides.*largeur/)
+    expect(res.erreur).toMatch(/largeur.*ne peut pas dépasser 10 m/)
   })
 })
 

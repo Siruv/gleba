@@ -305,6 +305,8 @@ describe("set_stock_variete : résolution des variétés du seed (nom NULL)", ()
 
   beforeEach(() => {
     mocks.varieteFindMany.mockImplementation(async ({ where, take }) => base.filter((l) => evaluer(l, where)).slice(0, take))
+    // La route des stocks revérifie la variété désignée avant d'écrire.
+    mocks.varieteFindFirst.mockImplementation(async ({ where }) => ({ id: where.AND[0].id }))
   })
 
   it("« Marmande » seul est ambigu entre espèces, avec libellés id et espèce", async () => {
