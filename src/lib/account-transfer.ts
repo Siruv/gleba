@@ -163,6 +163,7 @@ interface DelegueDynamique {
  */
 const REFERENTIELS_HORS_RELATION: Readonly<Record<string, readonly RelMeta[]>> = {
   ProphylaxieElevage: [{ fkField: "especeAnimaleId", targetModel: "EspeceAnimale", nullable: true }],
+  // eslint-disable-next-line no-restricted-syntax -- Identifiant technique exact du modèle Prisma.
   MouvementSemences: [{ fkField: "varieteId", targetModel: "Variete", nullable: false }],
 }
 
