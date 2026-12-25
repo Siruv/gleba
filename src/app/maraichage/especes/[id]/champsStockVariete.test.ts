@@ -5,9 +5,9 @@ import { avecStockNbGrainesRelu, ChampsStockVariete, type ValeursStockVariete } 
 
 const vide: ValeursStockVariete = { nbGrainesG: "", prixGraine: "", stockGraines: "", stockNbGraines: "", stockPlants: "" }
 
-function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; nbMouvements?: number; varieteId?: string | null; nomVariete?: string } = {}) {
+function rendre(valeurs: Partial<ValeursStockVariete> = {}, catalogueVerrouille = false, lots: { nbLots?: number; nbMouvements?: number; varieteId?: string | null; nomVariete?: string } = {}, especeNom?: string) {
   return renderToStaticMarkup(
-    createElement(ChampsStockVariete, { valeurs: { ...vide, ...valeurs }, onChange: () => {}, catalogueVerrouille, ...lots }),
+    createElement(ChampsStockVariete, { valeurs: { ...vide, ...valeurs }, onChange: () => {}, catalogueVerrouille, especeNom, ...lots }),
   )
 }
 
@@ -61,6 +61,11 @@ describe("section « Graines et plants » du dialogue de variété", () => {
     )
     expect(rendre({ nbGrainesG: "2", stockNbGraines: "1" })).toContain("environ 0,5 g (1 graine à 2 graines/g)")
   })
+  it("repère : sans graines/g sur la variété, valeur indicative de l'espèce, signalée", () => {
+    expect(rendre({ stockNbGraines: "500" }, false, {}, "Radis")).toContain(
+      "Repère : environ 5 g (500 graines à 100 graines/g, valeur indicative de l&#x27;espèce), non enregistré.",
+    )
+  })
   it.each([
     ["graines/g vide", { nbGrainesG: "", stockNbGraines: "35" }],
     ["nombre de graines vide", { nbGrainesG: "325", stockNbGraines: "" }],
@@ -68,6 +73,20 @@ describe("section « Graines et plants » du dialogue de variété", () => {
     ["nombre de graines à zéro", { nbGrainesG: "325", stockNbGraines: "0" }],
   ])("pas de repère : %s", (_cas, valeurs) => {
     expect(rendre(valeurs)).not.toContain("Repère")
+  })
+  it("chaque champ a un nom accessible, avec des identifiants uniques entre deux instances", () => {
+    const deux = renderToStaticMarkup(
+      createElement(
+        "div",
+        null,
+        ...[1, 2].map((cle) => createElement(ChampsStockVariete, { key: cle, valeurs: vide, onChange: () => {} })),
+      ),
+    )
+    const ids = [...deux.matchAll(/<input[^>]* id="([^"]+)"/g)].map((m) => m[1])
+    const cibles = [...deux.matchAll(/<label[^>]* for="([^"]+)"/g)].map((m) => m[1])
+    expect(ids).toHaveLength(10)
+    expect(new Set(ids).size).toBe(10)
+    expect(cibles).toEqual(ids)
   })
   it("catalogue verrouillé : champs de la variété désactivés et message conservé, stock non désactivé", () => {
     const h = rendre({}, true)

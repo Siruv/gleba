@@ -50,7 +50,7 @@ import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projecti
 import { ChampDecimal } from "@/components/ui/champ-decimal"
 import { lireNombreSaisi, versChampNombre } from "@/lib/saisie/nombre"
 import { lienFicheEspece, lienVarieteFicheEspece } from "@/lib/especes/fiche-url"
-import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
+import { accorderGraines, estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
 import {
   libelleEspecesEnStock,
   libelleProduits,
@@ -762,7 +762,7 @@ function StocksPageContent() {
                       <TableHead>Espèce</TableHead>
                       <TableHead>Graines/g</TableHead>
                       <TableHead>Stock (g)</TableHead>
-                      <TableHead>Nb de graines</TableHead>
+                      <TableHead>Nombre de graines</TableHead>
                       <TableHead>Fournisseur</TableHead>
                       <TableHead>Date MAJ</TableHead>
                     </TableRow>
@@ -793,7 +793,7 @@ function StocksPageContent() {
                           {(v.nbLots ?? 0) > 0 ? (
                             // Avec lots, le nombre de graines est la somme des lots : lecture seule.
                             <div className="min-w-[60px] px-2 py-1">
-                              <p>{v.stockNbGraines ?? 0} graines</p>
+                              <p>{v.stockNbGraines ?? 0} {accorderGraines(v.stockNbGraines ?? 0)}</p>
                               <EquivalentGrammes graines={v.stockNbGraines} nbGrainesG={v.nbGrainesG} />
                               <MentionTotalLots varieteId={v.id} nomVariete={v.varieteNom ?? v.id} nbLots={v.nbLots ?? 0} onHistoriqueChange={() => void fetchData(true)} />
                             </div>
@@ -804,7 +804,7 @@ function StocksPageContent() {
                                 onChange={(val) => updateLocalStock("graines", v.id, "stockNbGraines", val)}
                                 onSave={(val) => saveStock("nbGraines", v.id, val)}
                                 isInteger
-                                unit="graines"
+                                unit={accorderGraines(v.stockNbGraines)}
                               />
                               <EquivalentGrammes graines={v.stockNbGraines} nbGrainesG={v.nbGrainesG} />
                               {/* Lots tous supprimés mais mouvements conservés : l'historique reste accessible. */}

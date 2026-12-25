@@ -15,10 +15,12 @@
  * « Aucun lot en stock. » et le lien « Voir l'historique » s'y ajoutent.
  */
 
+import { useId } from "react"
 import { ChampNombre } from "@/components/ui/champ-decimal"
 import { Label } from "@/components/ui/label"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
 import { historiqueAccessible } from "@/lib/semences/liens-lots"
+import { grainesParGrammeRetenues } from "@/lib/semences/calcul"
 import { stockSemencesEffectifG } from "@/lib/semences/stock-effectif"
 
 export interface ValeursStockVariete {
@@ -58,23 +60,28 @@ interface PropsChampsStockVariete {
   nomVariete?: string
   /** Appelé après l'annulation d'un mouvement depuis l'historique. */
   onHistoriqueChange?: () => void
+  especeNom?: string
 }
 
 /** « Repère : environ 0,11 g (35 graines à 325 graines/g), non enregistré. » ou null. */
-function reperePoids(nbGrainesG: string, nbGraines: string): string | null {
+function reperePoids(nbGrainesG: string, nbGraines: string, especeNom?: string): string | null {
   const stockNbGraines = parseFloat(nbGraines.replace(",", "."))
-  const grainesParGramme = parseFloat(nbGrainesG.replace(",", "."))
+  const saisie = parseFloat(nbGrainesG.replace(",", "."))
+  const nbGrainesVariete = Number.isNaN(saisie) ? null : saisie
+  const grainesParGramme = grainesParGrammeRetenues(nbGrainesVariete, especeNom)
   const { grammes, source } = stockSemencesEffectifG({ stockNbGraines, nbGrainesG: grainesParGramme })
-  if (source !== "estime") return null
+  if (source !== "estime" || grainesParGramme === null) return null
   const g = grammes.toLocaleString("fr-FR", { maximumFractionDigits: 2 })
   const n = stockNbGraines.toLocaleString("fr-FR")
   const gg = grainesParGramme.toLocaleString("fr-FR", { maximumFractionDigits: 2 })
-  return `Repère : environ ${g} g (${n} graine${stockNbGraines > 1 ? "s" : ""} à ${gg} graines/g), non enregistré.`
+  const origine = nbGrainesVariete === null ? ", valeur indicative de l'espèce" : ""
+  return `Repère : environ ${g} g (${n} graine${stockNbGraines > 1 ? "s" : ""} à ${gg} graines/g${origine}), non enregistré.`
 }
 
-export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, nbMouvements = 0, varieteId = null, nomVariete, onHistoriqueChange }: PropsChampsStockVariete) {
+export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, nbMouvements = 0, varieteId = null, nomVariete, onHistoriqueChange, especeNom }: PropsChampsStockVariete) {
+  const id = useId()
   const avecLots = nbLots > 0
-  const repere = reperePoids(valeurs.nbGrainesG, valeurs.stockNbGraines)
+  const repere = reperePoids(valeurs.nbGrainesG, valeurs.stockNbGraines, especeNom)
   return (
     <fieldset className="space-y-4">
       <legend className="text-sm font-medium">Graines et plants</legend>
@@ -83,8 +90,9 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
         <p className="text-xs font-medium">Caractéristiques de la variété</p>
         <fieldset disabled={catalogueVerrouille} className="grid grid-cols-2 items-end gap-4">
           <div>
-            <Label>Graines/gramme</Label>
+            <Label htmlFor={`${id}-nbGrainesG`}>Graines/gramme</Label>
             <ChampNombre
+              id={`${id}-nbGrainesG`}
               step="0.1"
               min="0"
               value={valeurs.nbGrainesG}
@@ -92,8 +100,9 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
             />
           </div>
           <div>
-            <Label>Prix graines (euro)</Label>
+            <Label htmlFor={`${id}-prixGraine`}>Prix graines (euro)</Label>
             <ChampNombre
+              id={`${id}-prixGraine`}
               step="0.01"
               min="0"
               value={valeurs.prixGraine}
@@ -115,8 +124,9 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
         <p className="text-xs font-medium">Mon stock</p>
         <div className="grid grid-cols-3 items-end gap-4">
           <div>
-            <Label title="Mon stock de graines, en nombre de graines">Nombre de graines</Label>
+            <Label htmlFor={`${id}-stockNbGraines`} title="Mon stock de graines, en nombre de graines">Nombre de graines</Label>
             <ChampNombre entier
+              id={`${id}-stockNbGraines`}
               min="0"
               value={valeurs.stockNbGraines}
               onChange={(e) => onChange("stockNbGraines", e.target.value)}
@@ -125,8 +135,9 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
             />
           </div>
           <div>
-            <Label title="Mon stock de graines, en grammes">Poids (g)</Label>
+            <Label htmlFor={`${id}-stockGraines`} title="Mon stock de graines, en grammes">Poids (g)</Label>
             <ChampNombre
+              id={`${id}-stockGraines`}
               step="0.1"
               min="0"
               value={valeurs.stockGraines}
@@ -134,8 +145,9 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
             />
           </div>
           <div>
-            <Label title="Mes plants, en nombre de plants">Plants</Label>
+            <Label htmlFor={`${id}-stockPlants`} title="Mes plants, en nombre de plants">Plants</Label>
             <ChampNombre entier
+              id={`${id}-stockPlants`}
               min="0"
               value={valeurs.stockPlants}
               onChange={(e) => onChange("stockPlants", e.target.value)}
