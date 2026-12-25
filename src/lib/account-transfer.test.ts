@@ -615,3 +615,29 @@ describe("factures nées d'une vente dans une ancienne sauvegarde", () => {
     expect(restaurees).toEqual([{ clientId: 205, factureId: 141 }, { clientId: null, factureId: null }])
   })
 })
+
+describe("journal de semences restauré avec une variété personnelle recréée", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.count.mockResolvedValue(0)
+    mocks.findFirst.mockResolvedValue(null)
+    mocks.findMany.mockResolvedValue([])
+    mocks.create.mockImplementation(async (_name: string, { data }: { data: Record<string, unknown> }) => ({ id: 1, ...data }))
+  })
+
+  it("rattache le lot ET son historique à la copie de la variété", async () => {
+    await importAccount("importateur", {
+      format: "2.0", exportDate: "2026-12-25", appVersion: "test", sourceUserId: "source", stats: {},
+      data: {
+        Variete: [{ id: "cmvarietesource", nom: "Tomate de la ferme", nomNormalise: "tomate de la ferme", userId: "source", partageCommunaute: false }],
+        LotSemences: [{ id: "lot-1", userId: "source", varieteId: "cmvarietesource", origine: "achat", dateEntree: "2026-12-01", quantiteInitiale: 50, quantiteRestante: 50 }],
+        MouvementSemences: [{ id: "mvt-1", userId: "source", lotId: "lot-1", varieteId: "cmvarietesource", type: "entree", variation: 50, resteApres: 50 }],
+      },
+    } as never)
+    const creee = (modele: string) => mocks.create.mock.calls.find(([name]) => name === modele)?.[1].data
+    const copie = creee("variete").id
+    expect(copie).not.toBe("cmvarietesource")
+    expect(creee("lotSemences")).toMatchObject({ userId: "importateur", varieteId: copie })
+    expect(creee("mouvementSemences")).toMatchObject({ userId: "importateur", lotId: "lot-1", varieteId: copie })
+  })
+})

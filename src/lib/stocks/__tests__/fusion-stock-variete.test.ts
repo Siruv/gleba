@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { fusionnerStocksVariete } from "../fusion-stock-variete"
+import { deplacerSemencesVariete, fusionnerStocksVariete } from "../fusion-stock-variete"
 
 type Appel = { sql: string; valeurs: unknown[] }
 
@@ -36,5 +36,15 @@ describe("fusion des stocks d'une variété doublon", () => {
     await fusionnerStocksVariete(db, "doublon", "canonique")
     expect(ecritures).toHaveLength(1)
     expect(ecritures[0].valeurs).toEqual(["canonique", 7])
+  })
+})
+
+describe("fusion des semences d'une variété doublon", () => {
+  it("déplace les lots et l'historique avant la suppression du doublon, qui les emporterait", async () => {
+    const { db, ecritures } = fausseBase([], [])
+    await deplacerSemencesVariete(db, "doublon", "canonique")
+    expect(ecritures.map((e) => e.valeurs)).toEqual([["canonique", "doublon"], ["canonique", "doublon"]])
+    expect(ecritures[0].sql).toContain("UPDATE lots_semences SET variete_id")
+    expect(ecritures[1].sql).toContain("UPDATE mouvements_semences SET variete_id")
   })
 })

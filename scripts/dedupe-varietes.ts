@@ -13,13 +13,14 @@
  * Réassignations effectuées avant suppression :
  *   - cultures.variete                       → canonique
  *   - user_stock_varietes.variete_id         → canonique (avec fusion des stocks)
+ *   - lots_semences, mouvements_semences     → canonique
  *
  * lignes_factures n'a PAS de FK vers varietes (texte libre) — rien à migrer.
  */
 
 import { PrismaClient } from "@prisma/client"
 import { normalizeVarieteName } from "../src/lib/normalize"
-import { fusionnerStocksVariete } from "../src/lib/stocks/fusion-stock-variete"
+import { deplacerSemencesVariete, fusionnerStocksVariete } from "../src/lib/stocks/fusion-stock-variete"
 
 const prisma = new PrismaClient()
 const APPLY = process.argv.includes("--apply")
@@ -116,6 +117,7 @@ async function main() {
       const collision = await prisma.variete.findUnique({ where: { id: cleanedCanonicalId } })
       if (!collision) {
         await prisma.$executeRaw`UPDATE varietes SET variete = ${cleanedCanonicalId} WHERE variete = ${canonical.id}`
+        await deplacerSemencesVariete(prisma, canonical.id, cleanedCanonicalId)
         canonical.id = cleanedCanonicalId
       } else {
         console.log(
@@ -131,6 +133,8 @@ async function main() {
 
       // 2) user_stock_varietes : fusion si déjà un stock canonique pour ce user
       totalReassignedStocks += await fusionnerStocksVariete(prisma, d.id, canonical.id)
+
+      await deplacerSemencesVariete(prisma, d.id, canonical.id)
 
       // 3) suppression du doublon
       await prisma.$executeRaw`DELETE FROM varietes WHERE variete = ${d.id}`
