@@ -347,8 +347,8 @@ describe("PATCH /api/stocks — nombre de graines (type nbGraines)", () => {
     expect(data).not.toHaveProperty("stockNbGraines")
   })
 
-  it("refuse un nombre de graines décimal ou négatif, rien d'écrit", async () => {
-    for (const stock of [2.5, -3]) {
+  it("refuse un nombre de graines décimal, négatif ou hors INTEGER, rien d'écrit", async () => {
+    for (const stock of [2.5, -3, 2147483648]) {
       const response = await patch({ type: "nbGraines", id: "v1", stock })
       expect(response.status).toBe(400)
       expect((await response.json()).error).toContain("stockNbGraines")
