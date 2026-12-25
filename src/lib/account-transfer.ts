@@ -163,6 +163,7 @@ interface DelegueDynamique {
  */
 const REFERENTIELS_HORS_RELATION: Readonly<Record<string, readonly RelMeta[]>> = {
   ProphylaxieElevage: [{ fkField: "especeAnimaleId", targetModel: "EspeceAnimale", nullable: true }],
+  MouvementSemences: [{ fkField: "varieteId", targetModel: "Variete", nullable: false }],
 }
 
 /**
@@ -1121,9 +1122,17 @@ export async function importAccount(
         }
 
         // Colonnes d'identifiant sans relation Prisma qui visent un référentiel.
+        let referentielAbsent = false
         for (const rel of REFERENTIELS_HORS_RELATION[meta.name] ?? []) {
           const ancien = createData[rel.fkField]
-          if (ancien !== null && ancien !== undefined) createData[rel.fkField] = idMap.get(rel.targetModel)?.get(ancien) ?? null
+          if (ancien === null || ancien === undefined) continue
+          const nouveau = idMap.get(rel.targetModel)?.get(ancien)
+          createData[rel.fkField] = nouveau ?? null
+          if (nouveau === undefined && !rel.nullable) referentielAbsent = true
+        }
+        if (referentielAbsent) {
+          skip++
+          continue
         }
         // Composition d'une ration : ses aliments suivent les copies recréées.
         if (meta.name === "PlanRation") {

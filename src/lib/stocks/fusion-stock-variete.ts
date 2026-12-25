@@ -46,3 +46,12 @@ export async function fusionnerStocksVariete(db: Db, doublonId: string, canoniqu
   }
   return stocks.length
 }
+
+/**
+ * Lots et historique du journal de semences : la suppression du doublon
+ * emporterait les lots en cascade, et l'historique n'a pas de clé étrangère.
+ */
+export async function deplacerSemencesVariete(db: Pick<PrismaClient, "$executeRaw">, ancienId: string, nouvelId: string): Promise<void> {
+  await db.$executeRaw`UPDATE lots_semences SET variete_id = ${nouvelId} WHERE variete_id = ${ancienId}`
+  await db.$executeRaw`UPDATE mouvements_semences SET variete_id = ${nouvelId} WHERE variete_id = ${ancienId}`
+}

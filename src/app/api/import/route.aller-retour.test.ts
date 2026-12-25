@@ -44,6 +44,8 @@ vi.mock('@/lib/prisma', () => {
         findUnique: chercher,
         findFirst: chercher,
         findMany: async () => [],
+        // Aucun lot de semences : le nombre de graines reste saisissable.
+        count: async () => 0,
         update: async ({ data }: { data: Ligne }) => data,
         upsert: async ({ create }: { create: Ligne }) => {
           base.creations.push({ modele, data: create })
