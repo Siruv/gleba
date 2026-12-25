@@ -1959,6 +1959,7 @@ export default function EditEspecePage() {
                 varieteId={editingVariete?.id ?? null}
                 nomVariete={editingVariete?.nom ?? editingVariete?.id}
                 onHistoriqueChange={() => void relireApresChangementLots()}
+                especeNom={especeNom}
               />
 
               <div>

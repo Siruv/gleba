@@ -83,11 +83,13 @@ export function AssistantStepRecap({ state, onSuccess }: AssistantStepRecapProps
           surfaceM2: largeur * longueur,
         })
     setStockCheck(
-      verifierStock({ variete, grainesParPlant, besoinDirectG: besoinDirect, quantitePlants }),
+      verifierStock({
+        variete, grainesParPlant, besoinDirectG: besoinDirect, quantitePlants, especeNom: espece?.nom,
+      }),
     )
   }, [
     variete, quantitePlants, itp?.nbGrainesPlant, culture.itp?.nbGrainesPlant,
-    itp?.doseSemis, culture.itp?.doseSemis, espece?.modeSemis, espece?.uniteDose, espece?.doseSemis,
+    itp?.doseSemis, culture.itp?.doseSemis, espece?.nom, espece?.modeSemis, espece?.uniteDose, espece?.doseSemis,
     planche.largeur, planche.longueur, culture.longueur,
   ])
 
