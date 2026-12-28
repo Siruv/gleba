@@ -182,6 +182,7 @@ export async function fetchStocksPourDetection(
       stockGraines: stock.stockGraines,
       // Le seuil ne porte que sur les graines à date non dépassée.
       stockNbGraines: grainesDisponibles(stock.stockNbGraines, grainesDepassees.get(stock.varieteId)),
+      grainesDepassees: grainesDepassees.get(stock.varieteId),
       stockPlants: stock.stockPlants,
       stockMinGraines: stock.stockMinGraines,
       stockMinNbGraines: stock.stockMinNbGraines,

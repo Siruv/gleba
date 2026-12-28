@@ -368,6 +368,8 @@ export interface StockVarieteInput {
   stockGraines: number | null
   /** Nombre de graines compté : null = jamais saisi, 0 = épuisé. */
   stockNbGraines?: number | null
+  /** Graines à date dépassée, déjà retirées de `stockNbGraines`. */
+  grainesDepassees?: number
   stockPlants: number | null
   stockMinGraines: number | null
   stockMinNbGraines?: number | null
@@ -403,6 +405,8 @@ export interface StockBasDetecte {
   seuilMin: number
   ratio: number // quantite / seuilMin
   localisation?: string
+  /** Graines à date dépassée, hors de `quantite`. */
+  grainesDepassees?: number
   /** Où le corriger ; à défaut, la page des stocks. */
   lien?: string
   /** Clé stable : `stock-bas:<type>:<stockId>:<seuilMin>` */
@@ -447,6 +451,7 @@ export function detecterStocksVarietesBas(
         unite: accorderGraines(stock.stockNbGraines!),
         quantite: stock.stockNbGraines!,
         seuilMin: stock.stockMinNbGraines!,
+        grainesDepassees: stock.grainesDepassees,
         lien,
         ratio: stock.stockNbGraines! / stock.stockMinNbGraines!,
         key: `stock-bas:variete:${stock.id}:${stock.stockMinNbGraines}:nbgraines${stock.stockNbGraines === 0 ? ":epuise" : ""}`,
@@ -539,7 +544,10 @@ export function fusionnerStocksBas(...listes: StockBasDetecte[][]): StockBasDete
 export function formaterStockBas(stock: StockBasDetecte): string {
   if (stock.unite.startsWith("graine")) {
     const seuil = `${formatNombre(stock.seuilMin, 0)} ${accorderGraines(stock.seuilMin)}`
-    return `${stock.nom} : ${stock.quantite > 0 ? `il reste ${formatNombre(stock.quantite, 0)} ${stock.unite}` : "plus aucune graine"} (seuil ${seuil})`
+    const reste = stock.quantite > 0 ? `il reste ${formatNombre(stock.quantite, 0)} ${stock.unite}`
+      : stock.grainesDepassees ? `aucune graine à date valide, ${formatNombre(stock.grainesDepassees, 0)} à date dépassée`
+      : "plus aucune graine"
+    return `${stock.nom} : ${reste} (seuil ${seuil})`
   }
   const pct = Math.round(stock.ratio * 100)
   return `${stock.nom} : ${formatNombre(stock.quantite, 3)} ${stock.unite} (seuil ${formatNombre(stock.seuilMin, 3)} ${stock.unite}, ${pct}%)`
