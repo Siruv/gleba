@@ -64,7 +64,7 @@ beforeEach(() => {
   mocks.headers.mockResolvedValue(new Headers({ cookie: "authjs.session-token=abc" }))
   mocks.requireAuthApi.mockResolvedValue({ error: null, session })
   mocks.getSession.mockResolvedValue(session)
-  mocks.userFindUnique.mockResolvedValue({ email: "laurent@aides.org" })
+  mocks.userFindUnique.mockResolvedValue({ email: "maraicher@example.org" })
   mocks.especeFindMany.mockResolvedValue([{ id: "Tomate", nom: "Tomate", userId: null }])
   mocks.varieteFindMany.mockResolvedValue([marmande])
   mocks.varieteFindFirst.mockResolvedValue(marmande)
