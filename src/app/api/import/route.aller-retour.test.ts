@@ -11,7 +11,7 @@ import { NextRequest } from 'next/server'
 type Ligne = Record<string, unknown>
 const base = vi.hoisted(() => ({
   planches: [] as Array<Record<string, unknown>>,
-  creations: [] as Array<{ modele: string; data: Record<string, unknown> }>,
+  creations: [] as Array<{ modele: string; data: Record<string, unknown>; maj?: Record<string, unknown> }>,
   role: 'USER' as string,
 }))
 
@@ -24,6 +24,7 @@ vi.mock('@/lib/auth-utils', () => ({
 vi.mock('@/lib/exploitation/garde-session', () => ({ refusSiPasProprietaire: () => null }))
 vi.mock('@/lib/demo-garde', () => ({ MESSAGES_REFUS_DEMO: { importer: 'refus' }, refusSiCompteDemo: async () => null }))
 vi.mock('@/lib/kpi', () => ({ invalidateKpi: vi.fn() }))
+vi.mock('@/lib/stocks/verrou-commercial', () => ({ verrouillerStockCommercial: vi.fn() }))
 vi.mock('@/lib/auto-compta', () => ({ createDepenseFromFertilisation: vi.fn() }))
 vi.mock('@/lib/prisma', () => {
   const client: object = new Proxy({}, {
@@ -47,8 +48,8 @@ vi.mock('@/lib/prisma', () => {
         // Aucun lot de semences : le nombre de graines reste saisissable.
         count: async () => 0,
         update: async ({ data }: { data: Ligne }) => data,
-        upsert: async ({ create }: { create: Ligne }) => {
-          base.creations.push({ modele, data: create })
+        upsert: async ({ create, update }: { create: Ligne; update: Ligne }) => {
+          base.creations.push({ modele, data: create, maj: update })
           return create
         },
         create: async ({ data }: { data: Ligne }) => {
@@ -124,6 +125,24 @@ describe('POST /api/import, aller-retour de l’export partiel', () => {
     expect(corps.message).toBe('5 enregistrements importés')
   })
 
+  it('le prix des graines d’une variété arrive avec son unité, jamais avec celle d’un prix précédent (FB-X7RLIX)', async () => {
+    base.role = 'ADMIN'
+    await importer({
+      varietes: [
+        { id: 'Merveille', especeId: 'laitue', prixGraine: 3, unitePrixGraine: 'mille_graines' },
+        // Ancien export (sans unité) et valeur inconnue : le prix se lira au kilo, en estimation.
+        { id: 'Brune', especeId: 'laitue', prixGraine: 90 },
+        { id: 'Batavia', especeId: 'laitue', prixGraine: 90, unitePrixGraine: 'sachet' },
+        // Fichier qui ne parle pas du prix : la fiche garde le sien et son unité.
+        { id: 'Romaine', especeId: 'laitue', bio: true },
+      ],
+    })
+
+    const unites = ['mille_graines', null, null, undefined]
+    expect(creees('variete').map((v) => v.unitePrixGraine)).toEqual(unites)
+    expect(base.creations.filter((c) => c.modele === 'variete').map((c) => c.maj!.unitePrixGraine)).toEqual(unites)
+  })
+
   it('relit toujours l’ancien format, où la planche est désignée par son nom', async () => {
     await importer({
       planches: [{ id: 'Planche A' }],
@@ -131,6 +150,30 @@ describe('POST /api/import, aller-retour de l’export partiel', () => {
     })
 
     expect(creees('fertilisation')).toEqual([expect.objectContaining({ plancheId: base.planches[0].id })])
+  })
+
+  it('refuse un fichier qui n’est pas un export partiel, au lieu d’annoncer un import de zéro ligne (FB-9HDSM6)', async () => {
+    const sauvegarde = await importer({ format: 'gleba-account-export', data: { Arbre: [{ id: 1 }] } })
+    expect(sauvegarde.statut).toBe(400)
+    expect(sauvegarde.corps.error).toContain('« Restaurer une sauvegarde »')
+    for (const contenu of [null, [], {}, { planche: [] }]) {
+      const { statut, corps } = await importer(contenu)
+      expect(statut).toBe(400)
+      expect(corps.error).toContain('ne contient aucune donnée que Gleba sache relire')
+    }
+    expect(base.creations).toEqual([])
+  })
+
+  it('une ligne sans date lisible ou sans dimensions est ignorée, le reste du fichier passe', async () => {
+    const { statut, corps } = await importer({
+      ...fichierExporte,
+      fertilisations: [...fichierExporte.fertilisations, { id: 4, plancheId: 'ancien-cuid', fertilisantId: 'fumier', date: 'hier', quantite: 1 }],
+      objetsJardin: [{ id: 1, type: 'serre', largeur: 6, longueur: 20, posX: 0, posY: 0 }, { id: 2, type: 'mur' }],
+    })
+    expect(statut).toBe(200)
+    expect(creees('fertilisation')).toHaveLength(1)
+    expect(creees('objetJardin')).toEqual([expect.objectContaining({ type: 'serre', longueur: 20 })])
+    expect(corps.ignores).toBe(2)
   })
 
   it('ne rattache rien à un identifiant de planche inconnu du fichier et du compte', async () => {

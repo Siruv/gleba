@@ -4,9 +4,9 @@ import * as React from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const contexte = vi.hoisted(() => ({ tenantId: "ferme-a", confirme: true }))
+const contexte = vi.hoisted(() => ({ tenantId: "ferme-a", confirme: true, peutEcrire: true }))
 vi.mock("@/hooks/use-exploitation", () => ({
-  useExploitation: () => ({ contexte: { tenantId: contexte.tenantId }, contexteConfirme: contexte.confirme }),
+  useExploitation: () => ({ contexte: { tenantId: contexte.tenantId, peutEcrire: contexte.peutEcrire }, contexteConfirme: contexte.confirme }),
 }))
 vi.mock("@/lib/irrigation-conseil", () => ({ computeConseilIrrigation: vi.fn() }))
 vi.mock("next/navigation", async () => {
@@ -38,29 +38,30 @@ const tailleSvg = (svg: SVGSVGElement | null) => {
 }
 vi.mock("@/components/garden/GardenView", () => ({
   DEFAULT_LAYERS: { fond: true, grille: true, etiquettes: true, associations: false },
-  GardenView: ({ planches, arbres, objets, onSelectionChange, onPlancheMove, onArbreMove, recadrage, eau }: {
+  GardenView: ({ planches, arbres, objets, onSelectionChange, onPlancheMove, onArbreMove, recadrage, eau, editable }: {
     planches: { id: string; posX: number; cultures: { espece: { nom: string } }[] }[]
     arbres: { id: number; nom: string }[]
     objets: { id: number; nom: string }[]
     onSelectionChange: (selection: { type: "objet"; id: number }[]) => void
-    onPlancheMove: (id: string, x: number, y: number) => void
-    onArbreMove: (id: number, x: number, y: number) => void
+    onPlancheMove?: (id: string, x: number, y: number) => void
+    onArbreMove?: (id: number, x: number, y: number) => void
+    editable?: boolean
     recadrage?: number
     eau?: Map<string, { niveau: string | null }>
   }) => React.createElement("div", {
-    "data-testid": "plan", "data-recadrage": recadrage ?? 0, "data-eau": eau ? [...eau.values()].map(e => e.niveau).join(",") : "",
+    "data-testid": "plan", "data-parcourable": String(Boolean(editable)), "data-recadrage": recadrage ?? 0, "data-eau": eau ? [...eau.values()].map(e => e.niveau).join(",") : "",
   },
     // La famille que le plan hérite de `body` dans l'application (jsdom ne
     // calcule pas l'héritage de font-family).
     React.createElement("svg", { ref: tailleSvg, viewBox: "-1 -1 20 12", style: { fontFamily: '"__geist_essai", sans-serif' } }),
     [...arbres, ...objets].map(e => React.createElement("span", { key: e.nom }, e.nom)),
-    arbres.map(a => React.createElement("button", { key: a.id, onClick: () => onArbreMove(a.id, 9, 9) }, `Déplacer ${a.nom}`)),
+    arbres.map(a => React.createElement("button", { key: a.id, onClick: () => onArbreMove?.(a.id, 9, 9) }, `Déplacer ${a.nom}`)),
     objets.map(o => React.createElement("button", { key: o.id, onClick: () => onSelectionChange([{ type: "objet", id: o.id }]) }, `Sélectionner ${o.nom}`)),
     planches.map(p =>
     React.createElement("div", { key: p.id },
       React.createElement("span", null, p.cultures.map(c => c.espece.nom).join(", ")),
       React.createElement("span", { "data-testid": "position" }, String(p.posX)),
-      React.createElement("button", { onClick: () => onPlancheMove(p.id, 17, 8) }, "Déplacer la planche"),
+      React.createElement("button", { onClick: () => onPlancheMove?.(p.id, 17, 8) }, "Déplacer la planche"),
     ))),
 }))
 // Les menus sont simplifiés ; le sélecteur d'année, la page, ses chargements
@@ -90,6 +91,7 @@ vi.mock("@/components/ui/dropdown-menu", async () => {
 
 import { conseil, culture, reserve } from "@/lib/__tests__/fixtures/conseil-arrosage"
 import JardinPage from "./page"
+import { ContexteDroitEcriture } from "@/components/exploitation/ZoneSaisie"
 import { Toaster } from "@/components/ui/toaster"
 import { anneeAMemoriser } from "@/lib/annee-memorisee"
 
@@ -128,6 +130,7 @@ beforeEach(() => {
   fondMock.valeur = { fond: null }
   contexte.tenantId = "ferme-a"
   contexte.confirme = true
+  contexte.peutEcrire = true
   window.localStorage.clear()
   window.history.replaceState(null, "", `/jardin?annee=${N}&parcelle=a`)
   const remplacer = window.history.replaceState.bind(window.history)
@@ -283,6 +286,49 @@ describe("Plan 2D : année dans l'URL et dans chaque lecture", () => {
   })
 })
 
+// Contre-revue du 2026-12-26 — verrouiller le plan (`editable` faux) empêchait
+// aussi de le parcourir, et le clic de souris n'y gardait pas la sélection.
+describe("Plan 2D : accès en consultation (FB-MEN7W7)", () => {
+  it("le plan se parcourt et se sélectionne ; déplacer un élément ne change rien et n'envoie rien", async () => {
+    contexte.peutEcrire = false
+    render(React.createElement(JardinPage))
+    const plan = await screen.findByTestId("plan")
+    expect(plan.dataset.parcourable).toBe("true")
+    const avant = screen.getByTestId("position").textContent
+    fireEvent.click(screen.getByRole("button", { name: "Déplacer la planche" }))
+    expect(screen.getByTestId("position").textContent).toBe(avant)
+    await new Promise(r => setTimeout(r, 1_200))
+    expect(fetchMock.mock.calls.every(([, options]) => !options?.method)).toBe(true)
+  })
+
+  it("ni « Réorg. » ni l'outil de l'image de fond, qui ne changeraient que l'écran", async () => {
+    const gestes = () => ["Réorg.", "Déplacer l'image de fond"].flatMap((name) => screen.queryAllByRole("button", { name }))
+    const page = render(React.createElement(JardinPage))
+    await screen.findByTestId("plan")
+    expect(gestes().length).toBeGreaterThanOrEqual(2)
+    page.unmount()
+    contexte.peutEcrire = false
+    render(React.createElement(JardinPage))
+    await screen.findByTestId("plan")
+    expect(gestes()).toEqual([])
+  })
+
+  it("les détails d'un élément s'ouvrent verrouillés, et se referment", async () => {
+    contexte.peutEcrire = false
+    fetchMock.mockImplementation(async (url, options) => !options?.method && String(url).startsWith("/api/objets-jardin")
+      ? Response.json(objetsFictifs) : repondre(url, options))
+    render(React.createElement(ContexteDroitEcriture.Provider, { value: false }, React.createElement(JardinPage)))
+    fireEvent.click(await screen.findByRole("button", { name: "Sélectionner Cabanon fictif" }))
+    const details = within(screen.getByRole("region", { name: "Détails de la sélection du plan" }))
+    expect(details.getByRole("status").textContent).toContain("en consultation")
+    expect(details.getAllByRole("textbox").every(champ => champ.matches(":disabled"))).toBe(true)
+    const fermer = details.getByRole("button", { name: "Désélectionner cet élément" })
+    expect(fermer.matches(":disabled")).toBe(false)
+    fireEvent.click(fermer)
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Désélectionner cet élément" })).toBeNull())
+  })
+})
+
 describe("Plan 2D : recadrage et export", () => {
   it("« Recentrer » demande au plan de remettre aussi son défilement (D384)", async () => {
     render(React.createElement(JardinPage))
@@ -375,8 +421,8 @@ const planchesFictives = [
 ]
 const arbresFictifs = [{ id: 1, nom: "Pommier fictif", type: "fruitier", posX: 1, posY: 1, envergure: 2, gpsLat: null, gpsLng: null, parcelleGeoId: "a" }]
 const objetsFictifs = [{ id: 7, nom: "Cabanon fictif", type: "cabanon", posX: 1, posY: 1, largeur: 2, longueur: 2, rotation2D: 0, couleur: null, parcelleGeoId: "a" }]
-/** `panne` : parcelles dont les couches arbres et objets répondent 503. */
-function serveur(panne: string[] = []) {
+/** `panne` : parcelles dont les couches arbres et objets répondent `status`. */
+function serveur(panne: string[] = [], status = 503) {
   fetchMock.mockImplementation(async (url, options) => {
     const u = new URL(String(url), "http://localhost")
     const parcelle = u.searchParams.get("parcelle") ?? "all"
@@ -384,7 +430,7 @@ function serveur(panne: string[] = []) {
     if (options?.method || u.pathname === "/api/carte") return repondre(url, options)
     if (u.pathname === "/api/jardin") return filtrer(planchesFictives)
     if (u.pathname === "/api/arbres" || u.pathname === "/api/objets-jardin") {
-      if (panne.includes(parcelle)) return Response.json({ error: "Panne fictive" }, { status: 503 })
+      if (panne.includes(parcelle)) return Response.json({ error: "Panne fictive" }, { status })
       return u.pathname === "/api/arbres" ? filtrer(arbresFictifs) : filtrer(objetsFictifs)
     }
     return Response.json([])
@@ -449,6 +495,15 @@ describe("Plan 2D : couches arbres et objets par parcelle (FB-UVVOEE)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Réessayer" }))
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull())
     expect(fetchMock.mock.calls.every(([, options]) => !options?.method)).toBe(true)
+  })
+
+  it("un membre sans accès au verger n'a pas d'arbres à relire", async () => {
+    serveur(["a"], 403)
+    render(React.createElement(JardinPage))
+    await screen.findByTestId("plan")
+    const alerte = await screen.findByRole("alert")
+    expect(alerte.textContent).toContain("les objets")
+    expect(alerte.textContent).not.toContain("les arbres")
   })
 
   it("enregistre le seul arbre déplacé quand sa couche est vidée puis en échec", async () => {
@@ -714,8 +769,7 @@ describe("Plan 2D : manque d'arrosage", () => {
     const fiche = screen.getByRole("region", { name: "Arrosage de la planche" })
     expect(fiche.textContent).toContain("Apporter 200\u00a0L")
     expect(within(fiche).getByRole("link", { name: /Ouvrir Irriguer/ })).toBeTruthy()
-    // Sans droit d'écriture, rien à noter.
-    expect(within(fiche).queryByRole("button", { name: "Noter un arrosage" })).toBeNull()
+    expect(within(fiche).getByRole("button", { name: "Noter un arrosage" })).toBeTruthy()
 
     basculer()
     expect(eau()).toBe("")
@@ -728,6 +782,16 @@ describe("Plan 2D : manque d'arrosage", () => {
     await waitFor(() => expect(eau()).toBe("critique"))
     expect(screen.getByRole("link", { name: "Ouvrir la vue 3D" }).getAttribute("href")).toMatch(/&arrosage=1$/)
     await waitFor(() => expect(window.location.search).toBe(`?annee=${N}&parcelle=a&arrosage=1`))
+  })
+
+  it("sans droit d'écriture, se lit sans rien à noter", async () => {
+    contexte.peutEcrire = false
+    render(React.createElement(JardinPage))
+    await waitFor(() => expect(eau()).toBe("critique"))
+    fireEvent.click(within(screen.getAllByRole("list", { name: "Planches à arroser" })[0]).getByRole("button"))
+    const fiche = screen.getByRole("region", { name: "Arrosage de la planche" })
+    expect(fiche.textContent).toContain("Apporter 200\u00a0L")
+    expect(within(fiche).queryByRole("button", { name: "Noter un arrosage" })).toBeNull()
   })
 
   it("reste éteint à la visite suivante une fois éteint", async () => {

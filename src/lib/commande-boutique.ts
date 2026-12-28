@@ -20,15 +20,19 @@
  */
 
 import { etatsStocksLiesDuCatalogue } from '@/lib/boutique/stock-lie-disponible'
+import { formatNombre } from '@/lib/format-utils'
 import type { Prisma, PrismaClient } from "@prisma/client"
 import prisma from "@/lib/prisma"
 import { ensureClientForUser } from "@/lib/comptabilite/ensure-client"
 import { cleSourceReglement } from "@/lib/comptabilite/cle-reglement"
+import { accorderCredit } from "@/lib/comptabilite/encaissement-vente"
 import {
   suiviReglementActif,
   verifierSuppressionSourceReglee,
 } from "@/lib/comptabilite/suivi-reglement-source"
 import { annulerVenteCommande, encaisserVenteCommande, SANS_ENCAISSEMENT, type MouvementCommande } from "@/lib/comptabilite/vente-commande"
+import { totauxDetail } from "@/lib/comptabilite/detail-vente"
+import { detailVenteCommande } from "@/lib/comptabilite/ventes-en-ligne"
 import { verrouillerStockCommercial } from "@/lib/stocks/verrou-commercial"
 import { chargerCatalogueStock } from '@/lib/commercial/catalogue-stock'
 import { retournerStockCommercial, sortirStockCommercial, verrouillerStocksDesLignes } from '@/lib/commercial/stock'
@@ -322,7 +326,7 @@ async function sortirStockLieCommande(
     // Le stock de fruits se reconnaît à l'arbre : renommé depuis, il paraît vide.
     const arbreModifie = restantes.some(({ ligne, lie }) => lie.type === 'fruit' && !catalogue.has(cleStockLie(lie)) && manquantes.some((m) => m.ligneId === ligne.id))
       ? ' Si l’espèce ou la variété de l’arbre a été modifiée depuis la commande, remettez l’ancienne le temps de la livrer.' : ''
-    const detail = manquantes.map((m) => `${m.nom} : ${m.demande} ${m.unite ?? ''} à sortir, ${m.disponible} disponible(s) une fois servi ce que d'autres commandes ont retenu`.replace('  ', ' ')).join(' ; ')
+    const detail = manquantes.map((m) => `${m.nom} : ${formatNombre(m.demande, 3)} ${m.unite ?? ''} à sortir, ${formatNombre(m.disponible, 3)} disponible(s) une fois servi ce que d'autres commandes ont retenu`.replace('  ', ' ')).join(' ; ')
     throw new ErreurCommandeBoutique(
       `Stock insuffisant pour livrer cette commande (${detail}). Enregistrez la production manquante ou corrigez le stock, puis livrez à nouveau.${arbreModifie}`,
     )
@@ -445,6 +449,10 @@ async function materialiserVenteCommande(
     tx
   )
 
+  // FB-D562BL : chaque produit vendu garde son atelier, son compte et sa
+  // culture. La vente prend la somme de ces lignes, au centime.
+  const detail = detailVenteCommande({ montant: montantTTC, tauxTVA, categorie }, commande.lignes)
+
   const venteManuelle = await tx.venteManuelle.create({
     data: {
       userId: commande.userId,
@@ -468,6 +476,7 @@ async function materialiserVenteCommande(
       auto: true,
       clientId,
       clientNom: commande.clientNom,
+      ...(detail.length ? { ...totauxDetail(detail), lignes: { create: detail } } : {}),
     },
   })
 
@@ -549,7 +558,7 @@ export async function confirmCommandeBoutique(
 
   if (venteLiee) {
     if (paiement) await encaisserVenteCommande(tx as Prisma.TransactionClient, acteurId, commande, venteLiee, paiement)
-    else await tx.venteManuelle.update({ where: { id: venteLiee.id }, data: { paye: true } })
+    else await tx.venteManuelle.update({ where: { id: venteLiee.id }, data: accorderCredit({ paye: true }, venteLiee) })
     await tx.commandeBoutique.update({
       where: { id: commande.id },
       data: {

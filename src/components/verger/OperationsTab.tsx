@@ -28,11 +28,12 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DataTable } from "@/components/tables/DataTable"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import { confirmDialog } from "@/lib/global-dialog"
 import { LIBELLES_NATURE_PRODUIT, NATURES_PRODUIT_DECLAREES } from "@/lib/phyto/delai-avant-recolte"
 import { WeatherFieldset, EMPTY_WEATHER, type WeatherData } from "@/components/phyto/WeatherFieldset"
 import { MaterielFieldset } from "@/components/phyto/MaterielFieldset"
-import { libelleOperationArbre } from "@/lib/verger/operation-label"
+import { libelleOperationArbre, nomOperationArbre } from "@/lib/verger/operation-label"
 import { statutOperationArbre } from "@/lib/operation-arbre-statut"
 import {
   anneeOperationArbre,
@@ -40,15 +41,17 @@ import {
   operationArbreDansAnnee,
   resumeCoutOperations,
 } from "@/lib/verger/annee-operation"
-import { symboleDevise, formatMontantDevise, todayLocalISO } from "@/lib/format-utils"
+import { formatNombre, symboleDevise, formatMontantDevise, todayLocalISO } from "@/lib/format-utils"
 import { MESSAGE_REALISEE_FUTURE } from "@/lib/interventions/date-realisee"
 import { updateDashboardSearchParams } from "@/lib/dashboard-navigation"
 import { lireArbreOuverture, operationsDeLArbre } from "@/lib/verger/lien-operations-arbre"
 import { DelaiTraitementDialog } from "@/components/verger/DelaiTraitementDialog"
 import { CoutOperationDialog } from "@/components/verger/CoutOperationDialog"
+import { AIDE_COUT_TRAVAIL } from "@/lib/interventions/couts"
 import { lireCoutOperation } from "@/lib/verger/cout-operation"
 import { delaiTraitementASaisir, type OperationDelai } from "@/lib/verger/delai-traitement"
 import { ChampNombre } from "@/components/ui/champ-decimal"
+import { jourCivilStocke } from "@/lib/jour-civil"
 
 const FILTER_STATES = [
   { value: "all", label: "Toutes", icon: Wrench },
@@ -97,7 +100,8 @@ function createColumns(
   onToggleFait: (op: OperationArbre) => void,
   onDelai: (op: OperationArbre) => void,
   onCout: (op: OperationArbre) => void,
-  devise: import("@/lib/territoires").Devise | null
+  devise: import("@/lib/territoires").Devise | null,
+  peutEcrire: boolean,
 ): ColumnDef<OperationArbre>[] {
   return [
     {
@@ -109,6 +113,11 @@ function createColumns(
           <Button
             variant="ghost"
             size="sm"
+            // Bouton bascule : le nom reste le même, l'état « enfoncé » dit si c'est fait (FB-SDKOQN).
+            aria-pressed={op.fait}
+            aria-label={`Fait : ${nomOperationArbre(op)}`}
+            title={op.fait ? "Annuler « fait »" : "Marquer comme fait"}
+            disabled={!peutEcrire}
             onClick={(e) => {
               e.stopPropagation()
               onToggleFait(op)
@@ -204,6 +213,8 @@ function createColumns(
       cell: ({ row }) => {
         const op = row.original
         if (op.type !== "traitement") return "-"
+        const delai = op.dar != null ? `${op.dar} j` : delaiTraitementASaisir(op) ? "À saisir" : "Aucun"
+        if (!peutEcrire) return delai
         return (
           <Button
             variant="link"
@@ -214,18 +225,18 @@ function createColumns(
               onDelai(op)
             }}
           >
-            {op.dar != null ? `${op.dar} j` : delaiTraitementASaisir(op) ? "À saisir" : "Aucun"}
+            {delai}
           </Button>
         )
       },
     },
     {
       id: "quantiteUnite",
-      header: "Qte",
+      header: "Qté",
       cell: ({ row }) => {
         const op = row.original
         if (!op.quantite) return "-"
-        return `${op.quantite}${op.unite ? ` ${op.unite}` : ""}`
+        return `${formatNombre(op.quantite, 6)}${op.unite ? ` ${op.unite}` : ""}`
       },
     },
     {
@@ -234,6 +245,7 @@ function createColumns(
       cell: ({ row }) => {
         const op = row.original
         const montant = op.cout ? (devise === null ? "—" : formatMontantDevise(op.cout, devise)) : null
+        if (!peutEcrire) return montant ?? "-"
         return (
           <Button
             variant="link"
@@ -260,6 +272,7 @@ interface OperationsTabProps {
 }
 
 export function OperationsTab({ annee }: OperationsTabProps) {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
   const symbole = devise === null ? "—" : symboleDevise(devise)
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
@@ -379,7 +392,7 @@ export function OperationsTab({ annee }: OperationsTabProps) {
       const today = format(new Date(), "yyyy-MM-dd")
       const nextDate = nextFait
         ? today
-        : (op.datePrevue ? op.datePrevue.split("T")[0] : undefined)
+        : (jourCivilStocke(op.datePrevue) ?? undefined)
       try {
         const res = await fetch(`/api/arbres/operations/${op.id}`, {
           method: "PUT",
@@ -417,7 +430,7 @@ export function OperationsTab({ annee }: OperationsTabProps) {
     [toast, annee]
   )
 
-  const columns = React.useMemo(() => createColumns(handleToggleFait, setDelaiOp, setCoutOp, devise), [handleToggleFait, devise])
+  const columns = React.useMemo(() => createColumns(handleToggleFait, setDelaiOp, setCoutOp, devise, peutEcrire), [handleToggleFait, devise, peutEcrire])
 
   const resetForm = () => {
     setNewOperation({
@@ -845,6 +858,7 @@ export function OperationsTab({ annee }: OperationsTabProps) {
                   min="0"
                   value={newOperation.cout}
                   onChange={(e) => setNewOperation((prev) => ({ ...prev, cout: e.target.value }))}
+                  aria-describedby={newOperation.type === "traitement" ? undefined : "operation-cout-aide"}
                 />
               </div>
               <div className="flex items-end pb-2">
@@ -860,6 +874,7 @@ export function OperationsTab({ annee }: OperationsTabProps) {
                 </div>
               </div>
             </div>
+            {newOperation.type !== "traitement" && <p id="operation-cout-aide" className="!mt-1.5 text-xs text-muted-foreground">{AIDE_COUT_TRAVAIL}</p>}
             {/* DEV3 #6 — Opérateur + temps de travail (audit Marc 2026-05-14) */}
             <div className="grid grid-cols-2 gap-4">
               <div>
@@ -873,7 +888,7 @@ export function OperationsTab({ annee }: OperationsTabProps) {
               <div>
                 <Label>Temps de travail (h)</Label>
                 <ChampNombre
-                  step="0.25"
+                  step="any"
                   min="0"
                   value={newOperation.tempsHeures}
                   onChange={(e) => setNewOperation((prev) => ({ ...prev, tempsHeures: e.target.value }))}
