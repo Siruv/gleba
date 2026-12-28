@@ -172,4 +172,12 @@ describe("Assistant Semer : graines manquantes au récapitulatif", () => {
     expect(await screen.findByText(/Stock insuffisant : il manque 4 g/)).toBeTruthy()
     expect((screen.getByRole("button", { name: "Créer la culture" }) as HTMLButtonElement).disabled).toBe(false)
   })
+
+  it("ne compte pas les graines à date dépassée, et le dit", async () => {
+    const espece = { ...radis, modeSemis: "graine_directe", doseSemis: 2, uniteDose: "g_m2", margeSecuritePct: 15 }
+    ouvrir({ espece, variete: { id: "v1", especeId: "radis", userStockNbGraines: 1200, userStockNbGrainesDepassees: 400 }, skipVariete: false })
+
+    expect(await screen.findByText(/Stock insuffisant : il manque ≈ 8 g/)).toBeTruthy()
+    expect(document.body.textContent).toContain("dont 400 à date dépassée")
+  })
 })

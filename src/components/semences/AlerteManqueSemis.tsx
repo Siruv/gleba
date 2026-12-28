@@ -4,6 +4,7 @@ import * as React from "react"
 import { AlertTriangle } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { manqueSemis, type EntreeManqueSemis, type ManqueSemis, type StockSaisi } from "@/lib/semences/manque-semis"
+import { mentionDateDepassee } from "@/lib/semences/disponible"
 import { libelleStockEstime } from "@/lib/semences/stock-effectif"
 import { accorderGraines } from "@/lib/stocks/affichage-stock-variete"
 import { formatNombre } from "@/lib/format-utils"
@@ -12,6 +13,11 @@ const graines = (n: number) => `${formatNombre(n)} ${accorderGraines(n)}`
 const grammes = (n: number) => (n > 0 && n < 0.1 ? "< 0,1 g" : `${formatNombre(n, n < 10 ? 2 : 1)} g`)
 
 function texteStock(stock: StockSaisi) {
+  const mention = mentionDateDepassee(stock.depassees)
+  return mention ? `${quantiteStock(stock)}, ${mention}` : quantiteStock(stock)
+}
+
+function quantiteStock(stock: StockSaisi) {
   if (stock.grammes === undefined) return graines(stock.graines ?? 0)
   return stock.graines ? libelleStockEstime(stock.grammes, stock.graines) : grammes(stock.grammes)
 }

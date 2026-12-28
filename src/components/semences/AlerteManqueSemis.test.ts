@@ -18,6 +18,12 @@ describe("alerte des graines manquantes", () => {
     expect(t).toContain("Besoin : 100 graines (115 graines avec la marge de germination de 15 %)")
     expect(t).toContain("Stock : 80 graines")
   })
+  it("dit la part à date dépassée, et rien quand il n'y en a pas", () => {
+    expect(texte({ ...base, niveau: "rouge", manque: 20, stock: { graines: 120, depassees: 40 } }))
+      .toContain("Stock : 120 graines, dont 40 à date dépassée.")
+    cleanup()
+    expect(texte({ ...base, niveau: "rouge", manque: 20, stock: { graines: 80, depassees: 0 } })).not.toContain("dépassée")
+  })
   it("ambre : besoin couvert, pas la germination", () => {
     const t = texte({ ...base, niveau: "ambre", manque: 1, stock: { graines: 114 } })
     expect(t).toContain("Juste pour la germination : il manque 1 graine")

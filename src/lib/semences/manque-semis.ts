@@ -3,6 +3,7 @@
  * `calculerBesoin`, sans la marge (besoin brut) puis avec celle de l'espèce.
  */
 import { calculerBesoin, doseDeSemis, grainesParGrammeRetenues, modeDeSemisRetenu, type BesoinSemenceInput } from "./calcul"
+import { grainesDisponibles } from "./disponible"
 import { stockSemencesEffectifG } from "./stock-effectif"
 
 export interface EntreeManqueSemis {
@@ -18,6 +19,7 @@ export interface EntreeManqueSemis {
   variete: {
     userStockGraines?: number | null
     userStockNbGraines?: number | null
+    userStockNbGrainesDepassees?: number
     userStockPlants?: number | null
     nbGrainesG?: number | null
   }
@@ -28,8 +30,10 @@ export interface EntreeManqueSemis {
 }
 
 export interface StockSaisi {
+  /** Total des lots, à date dépassée comprise. */
   graines?: number
   grammes?: number
+  depassees?: number
 }
 
 export type ManqueSemis =
@@ -55,7 +59,10 @@ export function manqueSemis(e: EntreeManqueSemis): ManqueSemis | null {
   const { mode } = modeDeSemisRetenu(espece.modeSemis, e.plantationPrevue)
   if (mode !== "graine_directe" && mode !== "plant_repique") return null
   const repique = mode === "plant_repique"
-  const nb = variete.userStockNbGraines ?? 0
+  const total = variete.userStockNbGraines ?? 0
+  const depassees = variete.userStockNbGrainesDepassees ?? 0
+  // Le besoin se compare au disponible ; l'affichage garde le total.
+  const nb = grainesDisponibles(total, depassees) ?? 0
   const poids = variete.userStockGraines ?? 0
   if (repique) {
     if (!e.semisPrevu || e.nbPlants == null) return null
@@ -84,12 +91,15 @@ export function manqueSemis(e: EntreeManqueSemis): ManqueSemis | null {
   const besoinBrut = repique ? brut.besoinGraines : brut.besoinGrammes
   if (!besoinBrut) return null
 
-  const stock: StockSaisi =
-    effectif.source === "mesure" ? { grammes: effectif.grammes }
-    : repique ? { graines: nb }
-    : effectif.source === "estime" ? { grammes: effectif.grammes, graines: nb }
-    : effectif.source === "non_convertible" ? { graines: nb }
-    : { grammes: 0 }
+  const saisi = stockSemencesEffectifG({ stockGraines: poids, stockNbGraines: total, nbGrainesG: gpg })
+  const stock: StockSaisi = {
+    ...(saisi.source === "mesure" ? { grammes: saisi.grammes }
+      : repique ? { graines: total }
+      : saisi.source === "estime" ? { grammes: saisi.grammes, graines: total }
+      : saisi.source === "non_convertible" ? { graines: total }
+      : { grammes: 0 }),
+    ...(depassees > 0 && { depassees }),
+  }
   const nonVerifiable = repique
     ? !gpg && effectif.source === "mesure" && nb <= 0
     : effectif.source === "non_convertible"
