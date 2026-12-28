@@ -67,7 +67,7 @@ describe("contexte météo du chat", () => {
 
     expect(contexte).toContain("Parcelle Nord")
     expect(contexte).toContain("18°C")
-    expect(contexte).toContain("- 2026-06-01 : 11°C / 25°C, précipitations 1.3 mm (probabilité 30%)")
+    expect(contexte).toContain("- 2026-06-01 : 11°C / 25°C, précipitations 1,3 mm (probabilité 30%)")
     expect(contexte).toContain("Parcelle Nord")
     expect(contexte).toContain("Parcelle Sud")
     expect(mocks.fetchOpenMeteoForecast).toHaveBeenCalledTimes(2)

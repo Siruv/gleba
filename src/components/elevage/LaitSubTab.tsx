@@ -10,7 +10,8 @@
  *  - Courbe lactation : par animal (305 j depuis dernière mise-bas)
  */
 
-import { useLecture } from "@/hooks/use-chargement"
+import { lireJson, useLecture } from "@/hooks/use-chargement"
+import { useAnneeSousOnglet } from "@/hooks/use-annee-sous-onglet"
 import { lireNombreSaisi, versChampNombre } from "@/lib/saisie/nombre"
 import { ChampDecimal, ChampNombre } from "@/components/ui/champ-decimal"
 import * as React from "react"
@@ -36,19 +37,22 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import { confirmDialog } from "@/lib/global-dialog"
 import { envoyerAvecConfirmationLait } from "@/lib/elevage/confirmation-lait"
 import { signalerFromagesEcartes } from "@/lib/elevage/signalement-fromages"
 import { champsDateLimite, erreurSaisieDateLimite, libelleDateLimite, type TypeDateLimite } from "@/lib/elevage/date-limite-fromage"
-import { libelleJourCivil } from "@/lib/jour-civil"
+import { jourCivilStocke, libelleJourCivil, jourAffiche } from "@/lib/jour-civil"
 import { ChampDateLimiteFromage } from "./ChampDateLimiteFromage"
 import type { BilanLait } from "@/lib/elevage/bilan-lait"
 import { derniereAttenteLait } from "@/lib/elevage/attentes"
 import type { OrigineLactation } from "@/lib/elevage/lactation-origine"
 import { BilanLaitResume } from "./BilanLaitResume"
 import { todayLocalISO, formatNombre } from '@/lib/format-utils'
+import { MESSAGE_FABRICATION_FUTURE } from '@/lib/interventions/date-realisee'
 import { INGREDIENTS_FROMAGE_DEFAUT } from "@/lib/elevage/etiquette-fromage"
 import { exigerReponse, LISTE_NON_CHARGEE } from "@/lib/elevage/liste-non-chargee"
+import { EchecChargement } from "@/components/verger/EchecChargement"
 import {
   listerCiblesCollecteLait,
   plafondCollecteLait,
@@ -143,8 +147,18 @@ function addDaysIso(iso: string, n: number): string {
 export function LaitSubTab({ year }: { year?: number }) {
   // Lien direct (`?sub=cave`, catalogue des stocks) : ouvre ce sous-onglet.
   const ongletUrl = ongletLaitDepuisSub(useSearchParams().get("sub"))
+  const [onglet, setOnglet] = React.useState<string>(ongletUrl ?? "collecte")
+  React.useEffect(() => { if (ongletUrl) setOnglet(ongletUrl) }, [ongletUrl])
+  // L'adresse suit l'onglet choisi, l'année reste : recharger ou partager le lien
+  // ramenait au sous-onglet du lien d'arrivée.
+  const changerOnglet = (valeur: string) => {
+    setOnglet(valeur)
+    const params = new URLSearchParams(window.location.search)
+    params.set("sub", valeur)
+    updateDashboardSearchParams(params, "replace")
+  }
   return (
-    <Tabs defaultValue={ongletUrl ?? "collecte"} className="space-y-4">
+    <Tabs value={onglet} onValueChange={changerOnglet} className="space-y-4">
       <TabsList className="flex-wrap h-auto gap-y-1">
         <TabsTrigger value="collecte" className="flex items-center gap-1.5">
           <Milk className="h-4 w-4" />
@@ -180,7 +194,7 @@ export function LaitSubTab({ year }: { year?: number }) {
         <CollecteView />
       </TabsContent>
       <TabsContent value="fabrications">
-        <FabricationsView />
+        <FabricationsView anneeEntete={year} />
       </TabsContent>
       <TabsContent value="lactation">
         <LactationView />
@@ -189,10 +203,10 @@ export function LaitSubTab({ year }: { year?: number }) {
         <QualiteView year={year} />
       </TabsContent>
       <TabsContent value="palmares">
-        <PalmaresView />
+        <PalmaresView anneeEntete={year} />
       </TabsContent>
       <TabsContent value="livraisons">
-        <LivraisonLaitSubTab />
+        <LivraisonLaitSubTab year={year} />
       </TabsContent>
       <TabsContent value="cave">
         <AffinageSubTab />
@@ -238,22 +252,30 @@ type StatsPalmares = {
 
 type TriPalmares = "lait305" | "moyenneJour" | "pic" | "tbMoyen" | "tpMoyen"
 
-function PalmaresView() {
+function PalmaresView({ anneeEntete }: { anneeEntete?: number }) {
   const [lignes, setLignes] = React.useState<LignePalmares[]>([])
   const [stats, setStats] = React.useState<StatsPalmares | null>(null)
   const [loading, setLoading] = React.useState(true)
-  const [annee, setAnnee] = React.useState(new Date().getFullYear())
+  const { annee, setAnnee, annees } = useAnneeSousOnglet(anneeEntete)
   const [tri, setTri] = React.useState<TriPalmares>("lait305")
+  const [nonCharge, setNonCharge] = React.useState(false)
 
   React.useEffect(() => {
+    let annule = false
     setLoading(true)
+    setNonCharge(false)
     fetch(`/api/elevage/palmares-lait?annee=${annee}`)
-      .then((r) => r.json())
+      .then((r) => { exigerReponse(r); return r.json() })
       .then((j) => {
+        if (annule) return
         setLignes(j.data || [])
         setStats(j.stats || null)
       })
-      .finally(() => setLoading(false))
+      // Sans réponse, ni classement vide, ni celui de l'année quittée.
+      .catch(() => { if (!annule) { setLignes([]); setStats(null); setNonCharge(true) } })
+      .finally(() => { if (!annule) setLoading(false) })
+    // La réponse d'une année quittée ne remplace pas celle affichée.
+    return () => { annule = true }
   }, [annee])
 
   const triees = React.useMemo(() => {
@@ -283,15 +305,12 @@ function PalmaresView() {
           </div>
           <div className="flex items-end gap-2">
             <select
+              aria-label="Année du palmarès"
               className="h-9 rounded-md border border-slate-300 px-2 bg-white text-sm"
               value={annee}
               onChange={(e) => setAnnee(parseInt(e.target.value, 10))}
             >
-              {[0, -1, -2, -3].map((d) => (
-                <option key={d} value={new Date().getFullYear() + d}>
-                  {new Date().getFullYear() + d}
-                </option>
-              ))}
+              {annees.map((a) => <option key={a} value={a}>{a}</option>)}
             </select>
           </div>
         </div>
@@ -305,18 +324,18 @@ function PalmaresView() {
             </div>
             <div className="rounded-lg border p-3">
               <div className="text-xs text-slate-500">Lait 305 j moyen</div>
-              <div className="text-xl font-semibold">{stats.lait305Moyen ?? "—"} <span className="text-sm text-slate-400">L</span></div>
+              <div className="text-xl font-semibold">{ouTiret(stats.lait305Moyen)} <span className="text-sm text-slate-400">L</span></div>
             </div>
             <div className="rounded-lg border p-3">
               <div className="text-xs text-slate-500">Moyenne troupeau</div>
-              <div className="text-xl font-semibold">{stats.moyenneJourTroupeau ?? "—"} <span className="text-sm text-slate-400">L/j</span></div>
+              <div className="text-xl font-semibold">{ouTiret(stats.moyenneJourTroupeau)} <span className="text-sm text-slate-400">L/j</span></div>
             </div>
             <div className="rounded-lg border p-3 bg-amber-50 border-amber-200">
               <div className="text-xs text-slate-500">Meilleure</div>
               <div className="text-base font-semibold truncate" title={stats.meilleure?.nom ?? ""}>
                 {stats.meilleure?.nom ?? "—"}
               </div>
-              <div className="text-xs text-amber-700">{stats.meilleure?.lait305 ?? 0} L / 305 j</div>
+              <div className="text-xs text-amber-700">{formatNombre(stats.meilleure?.lait305 ?? 0, 1)} L / 305 j</div>
             </div>
           </div>
         )}
@@ -343,6 +362,8 @@ function PalmaresView() {
 
         {loading ? (
           <div className="text-sm text-slate-500">Chargement…</div>
+        ) : nonCharge ? (
+          <div role="alert" className="text-sm text-slate-500 bg-slate-50 p-4 rounded">{LISTE_NON_CHARGEE}</div>
         ) : triees.length === 0 ? (
           <div className="text-sm text-slate-500 bg-slate-50 p-4 rounded">
             Aucune lactation exploitable pour {annee}. Enregistrez les mises-bas (onglet Reproduction) et les collectes
@@ -354,7 +375,7 @@ function PalmaresView() {
               <thead className="border-b">
                 <tr>
                   <th className="p-2 text-left w-8">#</th>
-                  <th className="p-2 text-left">Chèvre</th>
+                  <th className="p-2 text-left">Animal</th>
                   <th className="p-2 text-center">Lact.</th>
                   <th className="p-2 text-right">Lait 305 j</th>
                   <th className="p-2 text-right">Moyenne/j</th>
@@ -383,15 +404,15 @@ function PalmaresView() {
                         {l.nbLactations > 1 ? `/${l.nbLactations}` : ""}
                       </td>
                       <td className="p-2 text-right font-semibold">
-                        {l.lactation.lait305} L
+                        {formatNombre(l.lactation.lait305, 1)} L
                         {l.lactation.enCours && (
                           <span className="text-[10px] text-blue-600 ml-1" title="Lactation en cours">▸</span>
                         )}
                       </td>
-                      <td className="p-2 text-right">{l.lactation.moyenneJour} L</td>
-                      <td className="p-2 text-right text-slate-600">{l.lactation.pic} L</td>
+                      <td className="p-2 text-right">{formatNombre(l.lactation.moyenneJour, 2)} L</td>
+                      <td className="p-2 text-right text-slate-600">{formatNombre(l.lactation.pic, 2)} L</td>
                       <td className="p-2 text-right text-slate-600">
-                        {l.lactation.tbMoyen ?? "—"} / {l.lactation.tpMoyen ?? "—"}
+                        {ouTiret(l.lactation.tbMoyen)} / {ouTiret(l.lactation.tpMoyen)}
                       </td>
                       <td className="p-2 text-right text-slate-600">
                         {l.lactation.cellulesMoy != null ? fmtCellules(l.lactation.cellulesMoy) : "—"}
@@ -461,6 +482,11 @@ const STATUT_LABEL: Record<string, string> = {
 }
 
 /** Numération en ×10³/mL → libellé lisible (ex. 1 250 → « 1,25 M/mL »). */
+/** Litres, taux butyreux ou protéique : deux décimales au plus, « — » si la mesure manque. */
+function ouTiret(v: number | null | undefined): string {
+  return v == null ? "—" : formatNombre(v, 2)
+}
+
 function fmtCellules(v: number | null | undefined): string {
   if (v == null) return "—"
   if (v >= 1000) return `${(v / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} M/mL`
@@ -632,7 +658,7 @@ function QualiteView({ year }: { year?: number }) {
             <div className="rounded-lg border p-3">
               <div className="text-xs text-slate-500">TB / TP moyens</div>
               <div className="text-xl font-semibold">
-                {troupeau.tbMoyen ?? "—"} <span className="text-sm text-slate-400">/</span> {troupeau.tpMoyen ?? "—"}
+                {ouTiret(troupeau.tbMoyen)} <span className="text-sm text-slate-400">/</span> {ouTiret(troupeau.tpMoyen)}
                 <span className="text-xs text-slate-400 ml-1">g/L</span>
               </div>
             </div>
@@ -719,11 +745,11 @@ function QualiteView({ year }: { year?: number }) {
                     </td>
                     <td className="p-2 text-right text-slate-600">{fmtCellules(l.moyenneCellules)}</td>
                     <td className="p-2 text-right text-slate-600">
-                      {l.derniere?.mg ?? l.derniereAnalyse?.mg ?? l.moyenneMg ?? "—"} / {l.derniere?.mp ?? l.derniereAnalyse?.mp ?? l.moyenneMp ?? "—"}
+                      {ouTiret(l.derniere?.mg ?? l.derniereAnalyse?.mg ?? l.moyenneMg)} / {ouTiret(l.derniere?.mp ?? l.derniereAnalyse?.mp ?? l.moyenneMp)}
                     </td>
                     <td className="p-2 text-center text-slate-500">{l.nbAnalyses ?? l.nbMesures}</td>
                     <td className="p-2 text-right text-xs text-slate-500">
-                      {(l.derniere ?? l.derniereAnalyse) ? new Date((l.derniere ?? l.derniereAnalyse)!.date).toLocaleDateString("fr-FR") : "—"}
+                      {(l.derniere ?? l.derniereAnalyse) ? jourAffiche((l.derniere ?? l.derniereAnalyse)!.date) : "—"}
                     </td>
                   </tr>
                 ))}
@@ -744,6 +770,7 @@ function QualiteView({ year }: { year?: number }) {
 // ============================================================
 
 function CollecteView() {
+  const peutEcrire = usePeutEcrire()
   const { toast } = useToast()
   const searchParams = useSearchParams()
   const cibleUrl = searchParams.get("laitCible") === "lot" ? "lot" : "animal"
@@ -848,7 +875,7 @@ function CollecteView() {
 
   const findCollecte = (day: string, traite: "Matin" | "Soir"): Collecte | undefined => {
     return collectes.find((c) => {
-      const cDay = c.date.split("T")[0]
+      const cDay = jourCivilStocke(c.date)
       if (cDay !== day || c.traite !== traite) return false
       if (target === "animal") return c.animalId === selectedId
       return c.lotId === selectedId
@@ -864,7 +891,7 @@ function CollecteView() {
     const plafond = plafondCollecteLait(selected?.especeAnimale?.nom, target, effectif)
     const confirmerVolumeInhabituel = quantite > plafond
     if (confirmerVolumeInhabituel) {
-      if (!window.confirm(`Volume inhabituel pour une traite (${quantite} L, plafond indicatif ${plafond} L). Confirmer ?`)) return
+      if (!window.confirm(`Volume inhabituel pour une traite (${formatNombre(quantite, 3)} L, plafond indicatif ${formatNombre(plafond, 1)} L). Confirmer ?`)) return
     }
     const key = `${day}-${traite}`
     setSavingKey(key)
@@ -940,8 +967,13 @@ function CollecteView() {
     if (!prev && !days.includes(veille)) {
       const res = await fetch(`/api/elevage/collectes-lait?from=${veille}&to=${veille}`).catch(() => null)
       const json = res?.ok ? await res.json().catch(() => null) : null
-      prev = (json?.data as Collecte[] | undefined)?.find((c) =>
-        c.date.split("T")[0] === veille && c.traite === traite &&
+      // Une panne n'est pas une veille sans traite.
+      if (!json) {
+        toast({ variant: "destructive", title: "Traite de la veille non lue", description: "Vérifiez la connexion puis réessayez, ou saisissez la quantité." })
+        return
+      }
+      prev = (json.data as Collecte[] | undefined)?.find((c) =>
+        jourCivilStocke(c.date) === veille && c.traite === traite &&
         (target === "animal" ? c.animalId === selectedId : c.lotId === selectedId))
     }
     if (!prev) {
@@ -1082,7 +1114,7 @@ function CollecteView() {
             {attenteLaitSelectionnee?.lait && (
               <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
                 <strong>Lait à écarter</strong> · {attenteLaitSelectionnee.traitement} · remise en vente le{" "}
-                {new Date(attenteLaitSelectionnee.lait.remiseVente).toLocaleDateString("fr-FR")}
+                {jourAffiche(attenteLaitSelectionnee.lait.remiseVente)}
               </div>
             )}
             {endDate === today && (
@@ -1124,7 +1156,7 @@ function CollecteView() {
                   <th className="text-left p-2">Jour</th>
                   {days.map((d) => (
                     <th key={d} className="p-2 text-center">
-                      {new Date(d).toLocaleDateString("fr-FR", { weekday: "short", day: "2-digit", month: "2-digit" })}
+                      {(libelleJourCivil(d, { weekday: "short", day: "2-digit", month: "2-digit" }) ?? "")}
                     </th>
                   ))}
                   <th className="p-2 text-right">Total</th>
@@ -1207,7 +1239,7 @@ function CollecteView() {
                 <li key={collecte.id} className="rounded-md border border-amber-100 bg-white/80 p-2 text-sm">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-medium">
-                      {new Date(collecte.date).toLocaleDateString("fr-FR")} · {collecte.traite}
+                      {jourAffiche(collecte.date)} · {collecte.traite}
                     </span>
                     <span className="font-semibold text-amber-800">
                       {Number(collecte.quantiteLitres).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} L exclus
@@ -1218,7 +1250,7 @@ function CollecteView() {
                       Traitement : <strong>{collecte.causeAttente.traitement}</strong>
                       {collecte.causeAttente.motif ? ` · Motif : ${collecte.causeAttente.motif}` : ""}
                       {" · "}délai lait jusqu&apos;au{" "}
-                      <strong>{new Date(collecte.causeAttente.finAttenteLait).toLocaleDateString("fr-FR")} inclus</strong>
+                      <strong>{jourAffiche(collecte.causeAttente.finAttenteLait)} inclus</strong>
                       {collecte.ecarteManuel ? ". Écartée aussi à la main." : ""}
                     </p>
                   ) : (
@@ -1235,7 +1267,7 @@ function CollecteView() {
                       variant="outline"
                       size="sm"
                       className="mt-2"
-                      disabled={leveeEnCours !== null}
+                      disabled={!peutEcrire || leveeEnCours !== null}
                       onClick={() => void leverEcartement(collecte)}
                     >
                       {leveeEnCours === collecte.id && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
@@ -1316,7 +1348,7 @@ export function DialogueAnalysesCollecte(props: {
     }
   }
 
-  const jour = new Date(collecte.date).toLocaleDateString("fr-FR")
+  const jour = jourAffiche(collecte.date)
   return (
     <Dialog open onOpenChange={(ouvert) => { if (!ouvert) props.onFermer() }}>
       <DialogContent className="max-w-sm">
@@ -1365,6 +1397,7 @@ function CellSaisie(props: {
   onSave: (v: number) => void
   onIdemHier: () => void
 }) {
+  const peutEcrire = usePeutEcrire()
   const [v, setV] = React.useState<string>(props.value != null ? String(props.value) : "")
   React.useEffect(() => {
     setV(props.value != null ? String(props.value) : "")
@@ -1376,7 +1409,7 @@ function CellSaisie(props: {
       title={
         props.ecarte
           ? (props.causeAttente
-              ? `Lait exclu : ${props.causeAttente.traitement}, délai jusqu'au ${new Date(props.causeAttente.finAttenteLait).toLocaleDateString("fr-FR")} inclus`
+              ? `Lait exclu : ${props.causeAttente.traitement}, délai jusqu'au ${jourAffiche(props.causeAttente.finAttenteLait)} inclus`
               : "Lait exclu manuellement")
             + (props.affecte ? ". Ce lait est déjà dans un fromage." : "")
           : props.affecte
@@ -1385,10 +1418,10 @@ function CellSaisie(props: {
       }
     >
       <ChampNombre brut
-        step="0.1"
+        step="any"
         min="0"
         value={v}
-        disabled={props.saving || props.affecte}
+        disabled={!peutEcrire || props.saving || props.affecte}
         onChange={(e) => setV(e.target.value)}
         onBlur={() => {
           const n = lireNombreSaisi(v)
@@ -1403,7 +1436,7 @@ function CellSaisie(props: {
         className="h-11 w-20 touch-manipulation rounded border border-slate-300 text-center text-base sm:w-16 sm:text-sm"
         placeholder="—"
       />
-      {props.value == null && (
+      {props.value == null && peutEcrire && (
         <button
           type="button"
           // Fermé comme le champ pendant le chargement de la fenêtre : la case
@@ -1433,12 +1466,13 @@ function CellSaisie(props: {
 // Vue Fabrications
 // ============================================================
 
-function FabricationsView() {
+function FabricationsView({ anneeEntete }: { anneeEntete?: number }) {
+  const peutEcrire = usePeutEcrire()
   const { toast } = useToast()
   const [lots, setLots] = React.useState<LotFromage[]>([])
   const [loading, setLoading] = React.useState(true)
   const [openCreate, setOpenCreate] = React.useState(false)
-  const [year, setYear] = React.useState(new Date().getFullYear())
+  const { annee: year, setAnnee: setYear, annees } = useAnneeSousOnglet(anneeEntete, 6)
   // Correction des ingrédients imprimés sur l'étiquette d'un lot existant.
   const [lotIngredients, setLotIngredients] = React.useState<LotFromage | null>(null)
   const [ingredientsSaisis, setIngredientsSaisis] = React.useState("")
@@ -1494,17 +1528,12 @@ function FabricationsView() {
           </div>
           <div className="flex items-end gap-2">
             <select
+              aria-label="Année des fabrications"
               className="h-9 rounded-md border border-slate-300 px-2 bg-white"
               value={year}
               onChange={(e) => setYear(parseInt(e.target.value))}
             >
-              {Array.from(new Set([0, -1, -2, -3, -4, -5].map((d) => new Date().getFullYear() + d).concat(year)))
-                .sort((a, b) => b - a)
-                .map((y) => (
-                  <option key={y} value={y}>
-                    {y}
-                  </option>
-                ))}
+              {annees.map((a) => <option key={a} value={a}>{a}</option>)}
             </select>
             <Button onClick={() => setOpenCreate(true)}>
               <Plus className="h-4 w-4 mr-2" />
@@ -1550,7 +1579,7 @@ function FabricationsView() {
                     <td className="p-2">{l.typeFromage}</td>
                     <td className="p-2 text-right">{Number(l.volumeLaitUtiliseL).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} L</td>
                     <td className="p-2 text-right">{l.nbPieces}</td>
-                    <td className="p-2 text-right">{Number(l.poidsTotalKg).toFixed(2)} kg</td>
+                    <td className="p-2 text-right">{formatNombre(Number(l.poidsTotalKg), 3)} kg</td>
                     <td className="p-2 text-center">
                       <Badge variant="outline" className="text-xs">{l.traitementThermique}</Badge>
                     </td>
@@ -1591,6 +1620,7 @@ function FabricationsView() {
                         variant="ghost"
                         size="sm"
                         title="Supprimer"
+                        disabled={!peutEcrire}
                         onClick={async () => {
                           if (!(await confirmDialog(`Supprimer ${l.numeroLot} ?`))) return
                           const res = await fetch(`/api/elevage/lots-fromage?id=${l.id}`, { method: "DELETE" })
@@ -1652,6 +1682,8 @@ function FabricationsView() {
 export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: boolean) => void; onCreated: (anneeFabrication: number) => void }) {
   const { toast } = useToast()
   const [collectesDispo, setCollectesDispo] = React.useState<Collecte[]>([])
+  const [collectesNonLues, setCollectesNonLues] = React.useState(false)
+  const [essaiCollectes, setEssaiCollectes] = React.useState(0)
   const [selection, setSelection] = React.useState<Set<string>>(new Set())
   const [form, setForm] = React.useState({
     dateFabrication: todayIso(),
@@ -1690,8 +1722,8 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
     let annule = false
     // Les collectes de l'ancienne fenêtre ne restent pas cochables pendant la lecture.
     setCollectesDispo([])
-    fetch(`/api/elevage/collectes-lait?from=${fenetreDebut}&to=${form.dateFabrication}`)
-      .then((r) => r.json())
+    setCollectesNonLues(false)
+    lireJson<{ data?: Collecte[] }>(`/api/elevage/collectes-lait?from=${fenetreDebut}&to=${form.dateFabrication}`)
       .then(({ data }) => {
         if (annule) return
         const dispo = (data || []).filter((c: Collecte) => !c.lotFromageId && !c.ecarteAttente)
@@ -1699,10 +1731,12 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
         // Une collecte cochée qui sort de la fenêtre n'est plus comptée.
         setSelection((prev) => new Set(dispo.filter((c: Collecte) => prev.has(c.id)).map((c: Collecte) => c.id)))
       })
+      // « Aucune collecte » ferait fabriquer sans lait : une lecture ratée se dit.
+      .catch(() => { if (!annule) setCollectesNonLues(true) })
     return () => {
       annule = true
     }
-  }, [props.open, fenetreDebut, form.dateFabrication])
+  }, [props.open, fenetreDebut, form.dateFabrication, essaiCollectes])
 
   const volumeSelection = collectesDispo
     .filter((c) => selection.has(c.id))
@@ -1712,11 +1746,26 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
   // cochée. Sans traite saisie, aucun lot n'entrait en cave et aucune vente de
   // fromage n'était possible.
   const [volumeSansCollecte, setVolumeSansCollecte] = React.useState("")
-  const volumeFabrication = selection.size > 0 ? volumeSelection : Math.max(0, Number(volumeSansCollecte.replace(",", ".")) || 0)
+  const volumeDeclare = lireNombreSaisi(volumeSansCollecte)
+  const volumeFabrication = selection.size > 0 ? volumeSelection : volumeDeclare !== null && volumeDeclare > 0 ? volumeDeclare : 0
 
   const submit = async () => {
     const dates = champsDateLimite(form.typeDateLimite, form.dateLimite)
     if (erreurDateLimite || !dates) return
+    // Même trou que la cave (FB-KY5BSB) : la limite du champ n'arrête rien ici.
+    if (form.dateFabrication > todayLocalISO()) { toast({ variant: "destructive", title: "Date à corriger", description: MESSAGE_FABRICATION_FUTURE }); return }
+    // Ces champs sont hors formulaire : rien d'autre ne les vérifie. Zéro pièce en
+    // créait une en cave, un poids négatif devenait 0 kg (revue du 2026-12-27).
+    const nbPieces = lireNombreSaisi(form.nbPieces)
+    const poidsTotalKg = lireNombreSaisi(form.poidsTotalKg)
+    const refus = nbPieces === null || !Number.isInteger(nbPieces) || nbPieces < 1
+      ? { title: "Nombre de pièces à corriger", description: "Une fabrication compte au moins 1 pièce, en nombre entier." }
+      : poidsTotalKg !== null && !(poidsTotalKg >= 0)
+        ? { title: "Poids total à corriger", description: "Indiquez le poids total du lot en kg, par exemple 0,8." }
+        : selection.size === 0 && volumeDeclare !== null && !(volumeDeclare > 0)
+          ? { title: "Volume de lait à corriger", description: "Indiquez le volume transformé en litres, par exemple 8." }
+          : null
+    if (refus) { toast({ variant: "destructive", ...refus }); return }
     setSaving(true)
     try {
       // Bilan matière du lait (2026-11-03) : du lait déjà vendu ou livré sur
@@ -1728,8 +1777,8 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
           dateFabrication: form.dateFabrication,
           typeFromage: form.typeFromage,
           volumeLaitUtiliseL: volumeFabrication,
-          nbPieces: Math.max(1, parseInt(form.nbPieces, 10) || 1),
-          poidsTotalKg: Math.max(0, parseFloat(form.poidsTotalKg.replace(",", ".")) || 0),
+          nbPieces,
+          poidsTotalKg: poidsTotalKg ?? 0,
           ...dates,
           traitementThermique: form.traitementThermique,
           statutBioSnapshot: form.statutBioSnapshot || null,
@@ -1771,7 +1820,7 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
         <div className="grid md:grid-cols-2 gap-3">
           <div>
             <Label htmlFor="lot-date-fabrication">Date de fabrication</Label>
-            <Input id="lot-date-fabrication" type="date" value={form.dateFabrication} onChange={(e) => setForm({ ...form, dateFabrication: e.target.value })} />
+            <Input id="lot-date-fabrication" type="date" required max={todayLocalISO()} value={form.dateFabrication} onChange={(e) => setForm({ ...form, dateFabrication: e.target.value })} />
           </div>
           <div>
             <Label>Type de fromage</Label>
@@ -1833,7 +1882,7 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
             <ChampNombre
               id="volume-sans-collecte"
               min={0}
-              step="0.1"
+              step="any"
               value={volumeSansCollecte}
               onChange={(e) => setVolumeSansCollecte(e.target.value)}
               placeholder="ex. 40"
@@ -1852,10 +1901,12 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
             </span>
           </div>
           <div className="max-h-64 overflow-y-auto border rounded">
-            {collectesDispo.length === 0 ? (
+            {collectesNonLues ? (
+              <EchecChargement message="Les collectes de lait n’ont pas pu être chargées." onReessayer={() => setEssaiCollectes((n) => n + 1)} />
+            ) : collectesDispo.length === 0 ? (
               <div className="p-4 text-sm text-slate-500">
                 Aucune collecte disponible dans les {FENETRE_COLLECTES_JOURS} jours précédant le{" "}
-                {dateFabricationValide ? new Date(form.dateFabrication).toLocaleDateString("fr-FR") : "date de fabrication"}
+                {dateFabricationValide ? jourAffiche(form.dateFabrication) : "date de fabrication"}
                 {" "}: toutes affectées ou écartées, ou aucune collecte saisie sur cette période. Changez la date de fabrication
                 pour retrouver les collectes d’une autre période.
               </div>
@@ -1867,6 +1918,7 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
                       <td className="p-2">
                         <input
                           type="checkbox"
+                          aria-label={`Utiliser la collecte du ${jourAffiche(c.date)}, ${c.traite}, ${formatNombre(Number(c.quantiteLitres), 2)} L`}
                           checked={selection.has(c.id)}
                           onChange={(e) => {
                             const next = new Set(selection)
@@ -1876,12 +1928,12 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
                           }}
                         />
                       </td>
-                      <td className="p-2">{new Date(c.date).toLocaleDateString("fr-FR")}</td>
+                      <td className="p-2">{jourAffiche(c.date)}</td>
                       <td className="p-2">{c.traite}</td>
                       <td className="p-2">
                         {c.animal ? c.animal.nom || c.animal.identifiant : c.lot ? c.lot.nom || `Lot #${c.lot.id}` : "—"}
                       </td>
-                      <td className="p-2 text-right font-semibold">{Number(c.quantiteLitres).toFixed(2)} L</td>
+                      <td className="p-2 text-right font-semibold">{formatNombre(Number(c.quantiteLitres), 2)} L</td>
                     </tr>
                   ))}
                 </tbody>
@@ -1907,6 +1959,8 @@ export function DialogCreationLot(props: { open: boolean; onOpenChange: (b: bool
 // ============================================================
 
 function LactationView() {
+  const { toast } = useToast()
+  const peutEcrire = usePeutEcrire()
   const [animaux, setAnimaux] = React.useState<Animal[]>([])
   const [selectedId, setSelectedId] = React.useState<number | null>(null)
   const [data, setData] = React.useState<{
@@ -1920,10 +1974,12 @@ function LactationView() {
     suggererTarissement?: boolean
   } | null>(null)
   const [savingLL, setSavingLL] = React.useState(false)
+  const [animauxNonLus, setAnimauxNonLus] = React.useState(false)
+  const [lactationNonLue, setLactationNonLue] = React.useState(false)
 
-  React.useEffect(() => {
-    fetch("/api/elevage/animaux?statut=actif")
-      .then((r) => r.json())
+  const lireAnimaux = React.useCallback(() => {
+    setAnimauxNonLus(false)
+    lireJson<{ data?: Animal[] }>("/api/elevage/animaux?statut=actif")
       .then(({ data }) => {
         // Ticket cmsog9reb — même filtre que la vue Collecte : seules les
         // femelles d'espèces laitières sont proposées (pas de chien/chat/NAC).
@@ -1931,15 +1987,18 @@ function LactationView() {
         setAnimaux(list)
         if (list.length > 0) setSelectedId(list[0].id)
       })
+      .catch(() => setAnimauxNonLus(true))
   }, [])
+  React.useEffect(lireAnimaux, [lireAnimaux])
 
   // Lactation de l'animal affiché. Au changement d'animal, la fiche de
   // l'ancien est retirée aussitôt : « Lactation longue » envoyait sinon
   // l'inverse du drapeau de l'animal précédent à l'animal choisi (D202).
   const { recharger: reloadLactation } = useLecture<NonNullable<typeof data>>(
     selectedId == null ? null : `lactation:${selectedId}`,
-    (signal) => fetch(`/api/elevage/lactation?animalId=${selectedId}`, { signal }).then((r) => r.json()),
+    (signal) => lireJson(`/api/elevage/lactation?animalId=${selectedId}`, signal),
     (reponse) => {
+      setLactationNonLue(reponse.etat === "erreur")
       if (reponse.etat === "pret") setData(reponse.donnees)
       else if (reponse.etat === "erreur" || !reponse.rafraichissement) setData(null)
     },
@@ -1949,12 +2008,15 @@ function LactationView() {
     if (selectedId == null || data == null) return
     setSavingLL(true)
     try {
-      await fetch(`/api/elevage/animaux/${selectedId}`, {
+      const reponse = await fetch(`/api/elevage/animaux/${selectedId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ lactationLongue: !data.lactationLongue }),
       })
-      reloadLactation()
+      if (!reponse.ok) throw new Error((await reponse.json().catch(() => null))?.error)
+      void reloadLactation()
+    } catch (erreur) {
+      toast({ variant: "destructive", title: "Lactation longue non enregistrée", description: (erreur instanceof Error && erreur.message) || "Vérifiez votre connexion, puis réessayez." })
     } finally {
       setSavingLL(false)
     }
@@ -1990,6 +2052,8 @@ function LactationView() {
             ))}
           </select>
         </div>
+        {animauxNonLus && <EchecChargement message="Les animaux n’ont pas pu être chargés." onReessayer={lireAnimaux} />}
+        {lactationNonLue && <EchecChargement message="La courbe de lactation n’a pas pu être chargée." onReessayer={() => void reloadLactation()} />}
 
         {data && (
           <>
@@ -2003,7 +2067,7 @@ function LactationView() {
               </Badge>
               <Badge variant="outline">
                 {data.moyenne7j != null
-                  ? `Moyenne des ${data.joursMesures ?? 7} derniers jours mesurés : ${data.moyenne7j} L/j`
+                  ? `Moyenne des ${data.joursMesures ?? 7} derniers jours mesurés : ${formatNombre(data.moyenne7j, 2)} L/j`
                   : "Moyenne récente : pas assez de traites individuelles"}
               </Badge>
               {data.origineLactation === "mise_bas" && data.dimEstime === false && data.suggererTarissement && (
@@ -2016,7 +2080,7 @@ function LactationView() {
                 variant="outline"
                 size="sm"
                 onClick={toggleLactationLongue}
-                disabled={savingLL}
+                disabled={!peutEcrire || savingLL}
                 className="ml-auto text-xs"
               >
                 {savingLL ? (

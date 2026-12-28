@@ -18,6 +18,7 @@ import {
   getSortedRowModel,
   useReactTable,
 } from "@tanstack/react-table"
+import { comparerTexte, contientTexte } from "@/lib/recherche/texte"
 import type { RowData } from "@tanstack/react-table"
 
 declare module "@tanstack/react-table" {
@@ -58,6 +59,34 @@ import {
 } from "@/components/ui/table"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Checkbox } from "@/components/ui/checkbox"
+import { FOCUS_INTERIEUR, surActivation } from "@/lib/clavier"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
+import { useTelephone } from "@/hooks/use-telephone"
+
+/** Sens de tri annoncé par l'en-tête de colonne. */
+const SENS_TRI = { asc: "ascending", desc: "descending", aucun: undefined } as const
+
+/** Ce que la recherche et le tri lisent d'une ligne, quel que soit le tableau. */
+interface LigneLue { getValue: (colonne: string) => unknown }
+
+/** Recherche de la barre d'outils : ni accents ni casse, sur les textes et les nombres. */
+const rechercheSansAccent = (ligne: LigneLue, colonne: string, saisie: unknown): boolean => {
+  const lue = ligne.getValue(colonne)
+  // Une colonne qui affiche une liste (« Pommier, Poirier ») se cherche aussi.
+  const valeur = Array.isArray(lue) ? lue.filter((v) => typeof v === "string").join(", ") : lue
+  return (typeof valeur === "string" || typeof valeur === "number") && contientTexte(valeur, String(saisie ?? ""))
+}
+
+/** Tri d'une colonne sans règle propre : les textes dans l'ordre alphabétique français. */
+const triParDefaut = (a: LigneLue, b: LigneLue, colonne: string): number => {
+  const x = a.getValue(colonne) as string | number | null | undefined
+  const y = b.getValue(colonne) as string | number | null | undefined
+  if (typeof x === "string" && typeof y === "string") return comparerTexte(x, y)
+  // Une case vide se range avant toute valeur, comme un zéro.
+  if (x == null || y == null) return x == null ? (y == null ? 0 : -1) : 1
+  return x === y ? 0 : x > y ? 1 : -1
+}
+const COLONNE_PAR_DEFAUT = { sortingFn: triParDefaut }
 
 interface DataTableProps<TData, TValue> {
   columns: ColumnDef<TData, TValue>[]
@@ -74,7 +103,12 @@ interface DataTableProps<TData, TValue> {
   // Actions
   onAdd?: () => void
   onRefresh?: () => void
-  onExport?: () => void
+  /**
+   * Reçoit les lignes affichables après la recherche et les filtres du tableau,
+   * dans l'ordre du tri, toutes pages confondues : l'export porte ce que l'écran
+   * montre (FB-R7VW9Y). Un écran paginé par le serveur relit lui-même sa liste.
+   */
+  onExport?: (lignes: TData[]) => void
   onRowClick?: (row: TData) => void
   onRowEdit?: (row: TData) => void
   onRowDelete?: (row: TData) => void
@@ -107,9 +141,17 @@ interface DataTableProps<TData, TValue> {
    */
   getRowId?: (row: TData, index: number) => string
   bulkActions?: (selectedRows: TData[], clearSelection: () => void) => React.ReactNode
-  // Lignes réellement affichables après la recherche et les filtres du tableau
-  // (toutes pages confondues). Sert aux actions calculées hors du tableau, qui
-  // sinon ignorent la recherche (FB-AJYAIU). Passer un rappel stable (setState).
+  /** Reçoit les lignes cochées, dans l'ordre visible : une action hors du tableau peut porter sur elles. */
+  onSelectionChange?: (rows: TData[]) => void
+  /**
+   * Au téléphone (sous 640 px), une carte par ligne à la place du tableau : la
+   * consigne et son bouton tiennent ensemble, sans défilement horizontal.
+   */
+  renderCarte?: (row: TData) => React.ReactNode
+  // Lignes réellement affichables après la recherche et les filtres du tableau,
+  // dans l'ordre du tri visible (toutes pages confondues). Sert aux actions
+  // calculées hors du tableau, qui sinon ignorent la recherche (FB-AJYAIU) ou
+  // l'ordre du rang. Passer un rappel stable (setState).
   onFilteredRowsChange?: (rows: TData[]) => void
 }
 
@@ -141,8 +183,19 @@ export function DataTable<TData, TValue>({
   enableRowSelection = false,
   getRowId,
   bulkActions,
+  onSelectionChange,
+  renderCarte,
   onFilteredRowsChange,
 }: DataTableProps<TData, TValue>) {
+  const enCartes = useTelephone() && renderCarte !== undefined
+  // En consultation (FB-MEN7W7) : ni ajout, ni suppression, ni action groupée ; la fiche s'ouvre pour être lue.
+  const peutEcrire = usePeutEcrire()
+  if (!peutEcrire) {
+    onAdd = undefined
+    onRowDelete = undefined
+    enableRowSelection = false
+    rowEditLabel = "Voir"
+  }
   const [sorting, setSorting] = React.useState<SortingState>([])
   const [columnFilters, setColumnFilters] = React.useState<ColumnFiltersState>([])
   const [columnVisibility, setColumnVisibility] = React.useState<VisibilityState>({})
@@ -154,6 +207,11 @@ export function DataTable<TData, TValue>({
     pageIndex: pageIndex,
     pageSize: pageSize,
   })
+
+  // « Aucune planche. Ajoutez la première. » s'affichait pour une faute de frappe
+  // dans la recherche (même cause que FB-ADYXIS et FB-1SJ7DV). Une recherche faite
+  // par le serveur garde le message de sa page.
+  const rechercheSansResultat = !onSearch && globalFilter.trim() !== "" && data.length > 0
 
   // Ajouter une colonne d'actions si des handlers sont fournis
   const columnsWithActions = React.useMemo(() => {
@@ -239,6 +297,11 @@ export function DataTable<TData, TValue>({
     data,
     getRowId,
     columns: columnsWithActions,
+    globalFilterFn: rechercheSansAccent,
+    // Par défaut, seule la première ligne décidait des colonnes où chercher : un
+    // premier animal sans nom suffisait à rendre tous les autres noms introuvables.
+    getColumnCanGlobalFilter: (colonne) => !!colonne.accessorFn,
+    defaultColumn: COLONNE_PAR_DEFAUT,
     pageCount,
     state: {
       sorting,
@@ -277,10 +340,33 @@ export function DataTable<TData, TValue>({
     manualSorting: !!onTriServeur,
   })
 
-  const lignesFiltrees = table.getFilteredRowModel().rows
+  const lignesTriees = table.getSortedRowModel().rows
   React.useEffect(() => {
-    onFilteredRowsChange?.(lignesFiltrees.map((row) => row.original))
-  }, [lignesFiltrees, onFilteredRowsChange])
+    onFilteredRowsChange?.(lignesTriees.map((row) => row.original))
+  }, [lignesTriees, onFilteredRowsChange])
+
+  // Cochées dans l'ordre visible, puis celles que la recherche masque : elles
+  // restent cochées, et la barre d'actions dit combien ne se voient pas.
+  const cochees = table.getSelectedRowModel().rows
+  const { selection, masquees } = React.useMemo(() => {
+    const choisies = new Set(cochees.map((row) => row.id))
+    const visibles = lignesTriees.filter((row) => choisies.has(row.id))
+    const vues = new Set(visibles.map((row) => row.id))
+    const cachees = cochees.filter((row) => !vues.has(row.id))
+    return { selection: [...visibles, ...cachees].map((row) => row.original), masquees: cachees.length }
+  }, [cochees, lignesTriees])
+  React.useEffect(() => {
+    onSelectionChange?.(selection)
+  }, [selection, onSelectionChange])
+
+  const rienAAfficher = rechercheSansResultat ? (
+    <span className="inline-flex flex-wrap items-center justify-center gap-2">
+      Aucune ligne ne correspond à cette recherche.
+      <Button variant="outline" size="sm" onClick={() => setGlobalFilter("")}>
+        Effacer la recherche
+      </Button>
+    </span>
+  ) : emptyMessage
 
   return (
     <div className="space-y-4">
@@ -319,7 +405,7 @@ export function DataTable<TData, TValue>({
           )}
           {onExport && (
             // Pas d'export pendant le chargement : le fichier sortait vide (D141).
-            <Button variant="outline" size="sm" onClick={onExport} disabled={isLoading}>
+            <Button variant="outline" size="sm" onClick={() => onExport(table.getSortedRowModel().rows.map((row) => row.original))} disabled={isLoading}>
               <Download className="h-4 w-4 mr-2" />
               Export
             </Button>
@@ -348,6 +434,8 @@ export function DataTable<TData, TValue>({
                     return (
                       <DropdownMenuCheckboxItem
                         key={column.id}
+                        // Colonne réservée au grand écran : la cocher au téléphone ne l'afficherait pas.
+                        className={/\bhidden md:table-cell\b/.test(column.columnDef.meta?.className ?? "") ? "max-md:hidden" : undefined}
                         checked={column.getIsVisible()}
                         onCheckedChange={(value) => column.toggleVisibility(!!value)}
                       >
@@ -370,44 +458,57 @@ export function DataTable<TData, TValue>({
       {/* Barre d'actions groupées (sélection multiple) */}
       {enableRowSelection &&
         bulkActions &&
-        table.getSelectedRowModel().rows.length > 0 && (
+        selection.length > 0 && (
           <div className="flex flex-wrap items-center gap-3 rounded-md border bg-muted/50 px-3 py-2">
             <span className="text-sm font-medium">
-              {table.getSelectedRowModel().rows.length}{" "}
-              {table.getSelectedRowModel().rows.length > 1 ? "sélectionnés" : "sélectionné"}
+              {selection.length} {selection.length > 1 ? "sélectionnés" : "sélectionné"}
+              {masquees > 0 && <span className="font-normal text-muted-foreground">, dont {masquees} hors de la liste affichée</span>}
             </span>
-            {bulkActions(
-              table.getSelectedRowModel().rows.map((row) => row.original),
-              () => table.resetRowSelection(),
-            )}
+            {bulkActions(selection, () => table.resetRowSelection())}
           </div>
         )}
 
-      {/* Table */}
+      {enCartes && renderCarte ? (
+        <ul className="space-y-2" aria-busy={isLoading}>
+          {isLoading ? (
+            Array.from({ length: 4 }, (_, i) => <li key={i}><Skeleton className="h-28 w-full" /></li>)
+          ) : table.getRowModel().rows.length ? (
+            table.getRowModel().rows.map((row) => (
+              <li key={row.id} className="flex items-start gap-3 rounded-md border bg-craie p-3">
+                {enableRowSelection && (
+                  <Checkbox className="mt-1" checked={row.getIsSelected()} onCheckedChange={(value) => row.toggleSelected(!!value)} aria-label="Sélectionner la ligne" />
+                )}
+                <div className="min-w-0 flex-1">{renderCarte(row.original)}</div>
+              </li>
+            ))
+          ) : (
+            <li className="rounded-md border p-6 text-center text-sm">{rienAAfficher}</li>
+          )}
+        </ul>
+      ) : (
       <div className="rounded-md border">
         <Table className={tableClassName}>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
               <TableRow key={headerGroup.id}>
                 {headerGroup.headers.map((header) => (
-                  <TableHead key={header.id} className={header.column.columnDef.meta?.className}>
-                    {header.isPlaceholder ? null : (
-                      <div
-                        className={
-                          header.column.getCanSort()
-                            ? "flex items-center gap-1 cursor-pointer select-none"
-                            : ""
-                        }
+                  <TableHead
+                    key={header.id}
+                    className={header.column.columnDef.meta?.className}
+                    aria-sort={SENS_TRI[header.column.getIsSorted() || "aucun"]}
+                  >
+                    {header.isPlaceholder ? null : header.column.getCanSort() ? (
+                      // Un vrai bouton : un `<div onClick>` ne se trie pas au clavier.
+                      <button
+                        type="button"
                         onClick={header.column.getToggleSortingHandler()}
+                        className="flex w-full select-none items-center gap-1 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       >
-                        {flexRender(
-                          header.column.columnDef.header,
-                          header.getContext()
-                        )}
-                        {header.column.getCanSort() && (
-                          <ArrowUpDown className="h-4 w-4 text-muted-foreground" />
-                        )}
-                      </div>
+                        {flexRender(header.column.columnDef.header, header.getContext())}
+                        <ArrowUpDown className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      flexRender(header.column.columnDef.header, header.getContext())
                     )}
                   </TableHead>
                 ))}
@@ -431,8 +532,12 @@ export function DataTable<TData, TValue>({
                 <TableRow
                   key={row.id}
                   data-state={row.getIsSelected() && "selected"}
-                  className={onRowClick ? "cursor-pointer hover:bg-muted/50" : ""}
+                  className={onRowClick ? `cursor-pointer hover:bg-muted/50 ${FOCUS_INTERIEUR}` : ""}
                   onClick={() => onRowClick?.(row.original)}
+                  // Tab atteint la ligne, Entrée ouvre sa fiche : ces listes n'ont pas d'autre lien vers elle.
+                  {...(onRowClick
+                    ? { tabIndex: 0, onKeyDown: surActivation(() => onRowClick(row.original)) }
+                    : {})}
                 >
                   {row.getVisibleCells().map((cell) => (
                     <TableCell key={cell.id} className={cell.column.columnDef.meta?.className}>
@@ -450,13 +555,14 @@ export function DataTable<TData, TValue>({
                   colSpan={columnsWithActions.length}
                   className="h-24 text-center"
                 >
-                  {emptyMessage}
+                  {rienAAfficher}
                 </TableCell>
               </TableRow>
             )}
           </TableBody>
         </Table>
       </div>
+      )}
 
       {/* Pagination — masquée pendant le chargement : sinon le compteur
           « 0 résultat(s) » et « Aucun résultat » s'affichaient en même temps

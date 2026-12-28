@@ -50,6 +50,8 @@ import { FILIERE_LABELS, type Filiere } from "@/lib/elevage/filiere"
 import { capacites } from "@/lib/elevage/filiere-ui"
 import { rendementCarcasseDepuisSaisie, rendementCarcassePourSaisie } from "@/lib/elevage/rendement-carcasse"
 import { useFiliereSelection, filiereMatch } from "@/lib/elevage/filiere-context"
+import { formatNombre, symboleDevise } from "@/lib/format-utils"
+import { useDevise } from "@/hooks/use-devise"
 
 interface EspeceAnimale {
   id: string
@@ -126,6 +128,8 @@ function normaliserIdentifiantEspece(valeur: string): string {
 }
 
 export function EspecesTab() {
+  const devise = useDevise()
+  const symbole = devise === null ? "—" : symboleDevise(devise)
   const { toast } = useToast()
   const { data: session } = useSession()
   const currentUserId = session?.user?.id
@@ -184,13 +188,18 @@ export function EspecesTab() {
   // (rente + modes activés) : sans ça, les espèces compagnie/équin/NAC du
   // catalogue officiel partagé pollueraient la liste d'un éleveur 100 % rente.
   // Le sélecteur d'atelier restreint ensuite à l'intérieur de ce périmètre.
-  const displayedEspeces = React.useMemo(
-    () =>
-      filtrerParOrigine(filteredEspeces, filtreOrigine, proprietaireId).filter(
-        (e) => filieres.includes((e.filiere || "rente") as Filiere) && filiereMatch(filiereSel, e.filiere)
-      ),
-    [filteredEspeces, filtreOrigine, proprietaireId, filiereSel, filieres]
+  const dansAtelier = React.useCallback(
+    (e: EspeceAnimale) => filieres.includes((e.filiere || "rente") as Filiere) && filiereMatch(filiereSel, e.filiere),
+    [filiereSel, filieres]
   )
+  const displayedEspeces = React.useMemo(
+    () => filtrerParOrigine(filteredEspeces, filtreOrigine, proprietaireId).filter(dansAtelier),
+    [filteredEspeces, filtreOrigine, proprietaireId, dansAtelier]
+  )
+  // La carte annonçait les animaux de toute la ferme sous « Chiens et chats ».
+  const especesAtelier = especes.filter(dansAtelier)
+  const nbAnimaux = especesAtelier.reduce((s, e) => s + e._count.animaux, 0)
+  const nbLots = especesAtelier.reduce((s, e) => s + e._count.lots, 0)
 
   const openCreate = () => {
     setEditingId(null)
@@ -248,6 +257,14 @@ export function EspecesTab() {
         return
       }
     }
+    // Des jours et des œufs entiers : 90,5 jours devenait 90 sans le dire.
+    for (const [champ, libelle] of [["dureeGestation", "Gestation"], ["dureeCouvaison", "Couvaison"], ["dureeElevage", "Élevage"], ["ponteAnnuelle", "Ponte par an"]] as const) {
+      const valeur = lireNombreSaisi(formData[champ])
+      if (valeur !== null && (!Number.isInteger(valeur) || valeur < 0)) {
+        setEspeceSubmitError(`${libelle} : indiquez un nombre entier${champ === "ponteAnnuelle" ? " d’œufs" : " de jours"}.`)
+        return
+      }
+    }
     const rendementSaisi = rendementCarcasseDepuisSaisie(formData.rendementCarcasse)
     if (!rendementSaisi.ok) {
       setEspeceSubmitError(rendementSaisi.erreur)
@@ -263,12 +280,12 @@ export function EspecesTab() {
         // Bug cmp8sg697 — pas de gestation pour les volailles
         dureeGestation: formData.type === 'volaille'
           ? null
-          : (formData.dureeGestation ? parseInt(formData.dureeGestation) : null),
-        dureeCouvaison: formData.dureeCouvaison ? parseInt(formData.dureeCouvaison) : null,
-        dureeElevage: formData.dureeElevage ? parseInt(formData.dureeElevage) : null,
+          : lireNombreSaisi(formData.dureeGestation),
+        dureeCouvaison: lireNombreSaisi(formData.dureeCouvaison),
+        dureeElevage: lireNombreSaisi(formData.dureeElevage),
         poidsAdulte: lireNombreSaisi(formData.poidsAdulte),
         rendementCarcasse: rendementSaisi.ratio,
-        ponteAnnuelle: formData.ponteAnnuelle ? parseInt(formData.ponteAnnuelle) : null,
+        ponteAnnuelle: lireNombreSaisi(formData.ponteAnnuelle),
         consommationJour: lireNombreSaisi(formData.consommationJour),
         prixAchat: lireNombreSaisi(formData.prixAchat),
         partageCommunaute: formData.partageCommunaute,
@@ -311,7 +328,7 @@ export function EspecesTab() {
   const NAV_CARDS = [
     {
       title: "Animaux par espèce",
-      description: `${especes.reduce((s, e) => s + e._count.animaux, 0)} animaux, ${especes.reduce((s, e) => s + e._count.lots, 0)} lots`,
+      description: `${nbAnimaux} ${nbAnimaux > 1 ? "animaux" : "animal"}, ${nbLots} lot${nbLots > 1 ? "s" : ""}`,
       icon: Bird,
       color: "text-amber-600",
       bgColor: "bg-amber-100",
@@ -367,7 +384,7 @@ export function EspecesTab() {
           </TabsList>
         </Tabs>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={fetchData}>
+          <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
             <RefreshCw className="h-4 w-4" />
           </Button>
           <Button size="sm" onClick={openCreate}>
@@ -415,10 +432,10 @@ export function EspecesTab() {
                       </Badge>
                     </TableCell>
                     <TableCell>{esp.filiere && esp.filiere !== 'rente' ? <span className="text-muted-foreground">—</span> : (PRODUCTION_LABELS[esp.production] || esp.production)}</TableCell>
-                    <TableCell className="text-right">{esp.poidsAdulte ? `${esp.poidsAdulte} kg` : '-'}</TableCell>
-                    <TableCell className="text-right">{esp.consommationJour ? `${esp.consommationJour} kg` : '-'}</TableCell>
+                    <TableCell className="text-right">{esp.poidsAdulte ? `${formatNombre(esp.poidsAdulte, 3)} kg` : '-'}</TableCell>
+                    <TableCell className="text-right">{esp.consommationJour ? `${formatNombre(esp.consommationJour, 3)} kg` : '-'}</TableCell>
                     <TableCell className="text-right">{esp.ponteAnnuelle || '-'}</TableCell>
-                    <TableCell className="text-right">{esp.prixAchat ? `${esp.prixAchat} \u20ac` : '-'}</TableCell>
+                    <TableCell className="text-right">{esp.prixAchat ? `${formatNombre(esp.prixAchat, 2)} ${symbole}` : '-'}</TableCell>
                     <TableCell className="text-right">
                       {esp._count.animaux + esp._count.lots > 0 ? (
                         <Badge variant="outline">
@@ -442,10 +459,10 @@ export function EspecesTab() {
                     <TableCell className="text-right">
                       {(isAdmin || esp.userId === currentUserId) && (
                         <div className="flex justify-end gap-1">
-                          <Button variant="ghost" size="sm" onClick={() => openEdit(esp)}>
+                          <Button variant="ghost" size="sm" onClick={() => openEdit(esp)} aria-label={`Modifier ${esp.nom}`}>
                             <Pencil className="h-4 w-4" />
                           </Button>
-                          <Button variant="ghost" size="sm" onClick={() => referentielActions.remove(esp.id, esp.nom)} className="text-red-600 hover:text-red-700">
+                          <Button variant="ghost" size="sm" onClick={() => referentielActions.remove(esp.id, esp.nom)} aria-label={`Supprimer ${esp.nom}`} className="text-red-600 hover:text-red-700">
                             <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
@@ -490,7 +507,7 @@ export function EspecesTab() {
               soumission de 0,25 kg sans message perceptible (bulle native
               masquée dans ce dialogue défilant) — QA cmsp5omse. Les contrôles
               sont refaits explicitement dans handleSubmit. */}
-          <form onSubmit={handleSubmit} noValidate className="space-y-4">
+          <form onSubmit={handleSubmit} noValidate onChange={() => setEspeceSubmitError(null)} className="space-y-4">
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label>Nom *</Label>
@@ -590,7 +607,7 @@ export function EspecesTab() {
             </div>
             <div className="grid grid-cols-2 gap-4">
               {prodRente && <div className="space-y-2"><Label>Conso/jour (kg)</Label><ChampDecimal name="consommationJour" value={formData.consommationJour} onValeur={(v) => setFormData(f => ({ ...f, consommationJour: v }))} placeholder="0.12" /></div>}
-              <div className="space-y-2"><Label>Prix d&apos;achat (&euro;)</Label><ChampDecimal name="prixAchat" value={formData.prixAchat} onValeur={(v) => setFormData(f => ({ ...f, prixAchat: v }))} placeholder="15" /></div>
+              <div className="space-y-2"><Label>Prix d&apos;achat ({symbole})</Label><ChampDecimal name="prixAchat" value={formData.prixAchat} onValeur={(v) => setFormData(f => ({ ...f, prixAchat: v }))} placeholder="15" /></div>
             </div>
             {!isAdmin ? (
               <label className="flex items-center gap-2 text-sm text-slate-600">

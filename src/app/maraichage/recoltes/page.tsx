@@ -1,7 +1,9 @@
 "use client"
 
 import { devisePieceAffichage, formatMontantPiece, totalDansDeviseCourante, type PieceAvecDevise } from "@/lib/comptabilite/devise-piece-affichage"
+import { listeVide } from "@/lib/elevage/liste-non-chargee"
 import { useDevise } from "@/hooks/use-devise"
+import { lectureRatee } from "@/hooks/use-listes-de-choix"
 
 /**
  * Page Récoltes - Suivi de la production avec gestion stock/vente
@@ -18,6 +20,7 @@ import { ArrowLeft, BarChart3, Package, ShoppingCart, Euro, Trash2, AlertTriangl
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { Label } from "@/components/ui/label"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -47,8 +50,10 @@ import {
 } from "@/components/ui/table"
 import { Combobox } from "@/components/ui/combobox"
 import { useToast } from "@/hooks/use-toast"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 import { nomEspece } from "@/lib/especes/affichage"
 import { confirmDialog } from "@/lib/global-dialog"
+import { EtiquettesCaisses } from "@/components/etiquettes/EtiquettesCaisses"
 import { BoutonPartagerRecolte } from "@/components/avis/PartagerRecolte"
 import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import { getAvailableYears } from "@/components/year-selector"
@@ -67,8 +72,10 @@ import {
   ajouterQuantite,
   formatQuantite,
   formatQuantiteParUnite,
+  saisieQuantite,
   type QuantiteParUnite,
 } from "@/lib/recolte/quantites"
+import { milliemesDuReste } from "@/lib/stocks/milliemes"
 import { ChampNombre } from "@/components/ui/champ-decimal"
 import {
   CLIENT_HOMONYME_A_CHOISIR,
@@ -77,6 +84,8 @@ import {
   optionsClients,
   type FicheAChoisir,
 } from "@/lib/comptabilite/rattachement-client"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
+import { avecEtatVu, vueRecolte } from "@/lib/api/etat-vu"
 
 /** Unité d'une ligne de récolte ; null = kg (lignes antérieures au 2026-08-20). */
 const uniteRecolte = (unite: string | null | undefined): UniteQuantite =>
@@ -121,6 +130,8 @@ interface RecolteWithRelations extends PieceAvecDevise {
   clientId: number | null
   clientNom: string | null
   factureId: number | null
+  /** Facture annulée ou couverte en entier par des avoirs. */
+  factureCouverte?: boolean
   datePeremption: string | null
   notes: string | null
   /**
@@ -149,6 +160,7 @@ type Client = FicheAChoisir
 const PLAFOND_HISTORIQUE = 1000
 
 export default function RecoltesPage() {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
   const symbole = devise === null ? "—" : symboleDevise(devise)
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
@@ -159,6 +171,7 @@ export default function RecoltesPage() {
   const { toast } = useToast()
   const [data, setData] = React.useState<RecolteWithRelations[]>([])
   const [clients, setClients] = React.useState<Client[]>([])
+  const [clientsNonLus, setClientsNonLus] = React.useState(false)
   const [isLoading, setIsLoading] = React.useState(true)
   // Un échec de chargement est dit dans les onglets : « Aucune récolte en
   // stock » sous une erreur laissait croire le stock vide.
@@ -213,7 +226,7 @@ export default function RecoltesPage() {
 
       const [stockRes, historiqueRes, clientsRes] = await Promise.all([
         fetch(`/api/recoltes?statut=en_stock&pageSize=5000${filtres}`),
-        fetch(`/api/recoltes?statut=vendu,consomme,perte,don,ecart,a_completer&pageSize=${PLAFOND_HISTORIQUE}${filtres}`),
+        fetch(`/api/recoltes?statut=vendu,consomme,perte,don,ecart,a_completer&pageSize=${PLAFOND_HISTORIQUE}&anneeSur=sortie${filtres}`),
         fetch("/api/comptabilite/clients?actif=true"),
       ])
 
@@ -233,10 +246,10 @@ export default function RecoltesPage() {
       } else {
         throw new Error("Récoltes indisponibles")
       }
-      if (clientsRes.ok) {
-        const result = await clientsRes.json()
-        if (demande === demandeRef.current) setClients(result.data || [])
-      }
+      const clientsLus = clientsRes.ok ? await clientsRes.json().catch(() => null) : null
+      if (demande !== demandeRef.current) return
+      setClientsNonLus(clientsRes.ok ? clientsLus === null : lectureRatee(clientsRes))
+      if (clientsLus) setClients(clientsLus.data || [])
     } catch {
       if (demande !== demandeRef.current) return
       // Les lignes d'un autre filtre ne restent pas sous le nouveau.
@@ -259,7 +272,10 @@ export default function RecoltesPage() {
       ? "Chargement..."
       : erreurChargement
         ? "Les récoltes n'ont pas pu être chargées. Changez de filtre ou rechargez la page pour réessayer."
-        : vide
+        : listeVide(vide, {
+            annee: selectedAnnee && selectedAnnee !== "all" ? Number(selectedAnnee) : null,
+            selection: !!selectedEspece && selectedEspece !== "all",
+          })
 
   React.useEffect(() => {
     fetchData()
@@ -325,15 +341,21 @@ export default function RecoltesPage() {
   )
 
   const handleDelete = async (id: number) => {
-    if (!(await confirmDialog("Supprimer cette récolte ?"))) return
+    const ligne = data.find((r) => r.id === id)
+    if (!ligne) return
+    // La réponse vaut pour la récolte montrée ici : vendue ou corrigée ailleurs
+    // pendant que la question reste ouverte, elle n'est pas emportée.
+    const vu = vueRecolte(ligne)
+    if (!(await confirmDialog(ligne.statut === "vendu" ? "Supprimer cette récolte et sa vente ? La recette correspondante est retirée de vos comptes." : "Supprimer cette récolte ?"))) return
 
     try {
-      const response = await fetch(`/api/recoltes/${id}`, { method: "DELETE" })
+      const response = await fetch(avecEtatVu(`/api/recoltes/${id}`, vu), { method: "DELETE" })
       if (response.ok) {
-        setData(data.filter(r => r.id !== id))
+        setData((courant) => courant.filter(r => r.id !== id))
         toast({ title: "Récolte supprimée" })
       } else {
         const payload = await response.json().catch(() => null)
+        if (response.status === 409 || response.status === 404) void fetchData()
         toast({
           variant: "destructive",
           title: "Erreur",
@@ -392,7 +414,8 @@ export default function RecoltesPage() {
       })
       return
     }
-    if (quantite > selectedRecolte.quantite) {
+    // Au gramme, comme le poids affiché : la route prend alors le lot entier.
+    if (milliemesDuReste(quantite) > milliemesDuReste(selectedRecolte.quantite)) {
       toast({
         variant: "destructive",
         title: "Quantité trop élevée",
@@ -512,6 +535,28 @@ export default function RecoltesPage() {
     }
   }
 
+  // Une vente saisie par erreur s'annule ici, comme au verger ; facturée, elle se corrige par un avoir.
+  const handleAnnulerVente = async (recolte: RecolteWithRelations) => {
+    if (!(await confirmDialog("Annuler cette vente ? Le lot revient en stock et sa recette est retirée de la comptabilité.", { confirmLabel: "Annuler la vente", cancelLabel: "Conserver la vente", variant: "warning" }))) return
+    try {
+      const res = await fetch(`/api/recoltes/${recolte.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        // Rien de la vente ne reste sur le lot : son prix servait ensuite à valoriser le stock.
+        body: JSON.stringify({ statut: "en_stock", prixKg: null, prixTotal: null, dateVente: null, clientId: null, clientNom: null }),
+      })
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null)
+        toast({ variant: "destructive", title: "Annulation refusée", description: payload?.error || "La vente n’a pas pu être annulée." })
+        return
+      }
+      toast({ title: "Vente annulée", description: "Le lot est revenu en stock." })
+      fetchData()
+    } catch {
+      toast({ title: "Erreur", description: "Gleba ne répond pas. Vérifiez votre connexion, puis réessayez.", variant: "destructive" })
+    }
+  }
+
   const handleRemettreEnStock = async (recolte: RecolteWithRelations) => {
     if (!(await confirmDialog("Remettre ce lot en stock ? La sortie sera annulée."))) return
     try {
@@ -551,21 +596,21 @@ export default function RecoltesPage() {
           </div>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" onClick={fetchData}>
+          <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
             <RefreshCw className="h-4 w-4" />
           </Button>
-          <Link href="/maraichage/recoltes/saisie">
+          {peutEcrire && <Link href="/maraichage/recoltes/saisie">
             <Button className="bg-green-600 hover:bg-green-700">
               <Plus className="h-4 w-4 mr-1" />
               Nouvelle récolte
             </Button>
-          </Link>
+          </Link>}
         </div>
       </PageToolbar>
 
       <main className="container mx-auto px-4 py-6 space-y-6">
         {/* Filtres */}
-        <div className="flex flex-wrap gap-4">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="flex items-center gap-2">
             <span className="text-sm text-muted-foreground">Année :</span>
             <Select value={selectedAnnee} onValueChange={(v) => setSelectedAnnee(v)}>
@@ -594,10 +639,11 @@ export default function RecoltesPage() {
               </SelectContent>
             </Select>
           </div>
+          {selectedAnnee !== "all" && <p className="w-full text-sm text-muted-foreground">Le stock suit l’année de récolte ; les ventes et les autres sorties, l’année où elles ont eu lieu.</p>}
         </div>
 
-        {/* Stats */}
-        <div className="grid grid-cols-2 gap-3 md:gap-4 max-md:[&>*>*]:px-3 max-md:[&>*>*:first-child]:pt-3 max-md:[&>*>*:last-child]:pb-3 max-md:[&_.text-2xl]:text-xl md:grid-cols-4">
+        {/* Stats : non lues, elles diraient « 0 kg en stock ». */}
+        {!erreurChargement && <div className="grid grid-cols-2 gap-3 md:gap-4 max-md:[&>*>*]:px-3 max-md:[&>*>*:first-child]:pt-3 max-md:[&>*>*:last-child]:pb-3 max-md:[&_.text-2xl]:text-xl md:grid-cols-4">
           <Card className="border-green-200 bg-green-50">
             <CardContent className="pt-4">
               <div className="flex items-center gap-2 mb-1">
@@ -675,7 +721,7 @@ export default function RecoltesPage() {
               )}
             </CardContent>
           </Card>
-        </div>
+        </div>}
 
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
@@ -790,7 +836,7 @@ export default function RecoltesPage() {
                             </TableCell>
                             <TableCell className="text-right text-blue-600">
                               {r.valorisation && r.valorisation.source !== "aucune" ? (
-                                <span title={libelleValorisationLot(r.valorisation)}>
+                                <span title={libelleValorisationLot(r.valorisation, devise)}>
                                   {formatMontant(r.valorisation.valeur)}
                                   <span className="block text-[10px] text-muted-foreground">
                                     {devise === null ? "—" : formatPrixUnitaire(r.valorisation.prixUnitaire, devise)} {symbole} / {libelleUniteQuantite(r.valorisation.unite, 1)}, {libelleCourtValorisation(r.valorisation)}
@@ -809,6 +855,11 @@ export default function RecoltesPage() {
                               <Link className="block text-sm text-primary underline" href={`/comptabilite/factures?tab=livraisons&stock=recolte:${r.id}`}>Préparer un BL</Link>
                               <div className="flex flex-wrap justify-end gap-1">
                                 <BoutonPartagerRecolte recolteId={r.id} />
+                                <EtiquettesCaisses
+                                  api={`/api/recoltes/${r.id}`}
+                                  quantite={r.quantite}
+                                  nom={`${nomEspece({ id: r.especeId, nom: r.espece?.nom })}, ${format(jourLocal(r.date), "dd/MM/yyyy", { locale: fr })}`}
+                                />
                                 <Button variant="outline" size="sm" disabled={r.stockDisponibleCommercial != null} onClick={() => openVenteDialog(r)}>
                                   <Euro className="h-4 w-4 mr-1" />
                                   Vendre
@@ -822,7 +873,7 @@ export default function RecoltesPage() {
                                 <Button variant="ghost" size="sm" disabled={r.stockDisponibleCommercial != null} onClick={() => ouvrirSortie(r, "perte")}>
                                   Perte
                                 </Button>
-                                <Button variant="ghost" size="sm" disabled={r.stockDisponibleCommercial != null || r.culture == null} title={r.culture == null ? "Lot né d'un comptage : corrigez le stock par un nouveau comptage" : undefined} onClick={() => handleDelete(r.id)}>
+                                <Button variant="ghost" size="sm" aria-label={`Supprimer la récolte : ${nomEspece({ id: r.especeId, nom: r.espece?.nom })}, ${format(jourLocal(r.date), "dd/MM/yyyy", { locale: fr })}`} disabled={!peutEcrire || r.stockDisponibleCommercial != null || r.culture == null} title={r.culture == null ? "Lot né d'un comptage : corrigez le stock par un nouveau comptage" : undefined} onClick={() => handleDelete(r.id)}>
                                   <Trash2 className="h-4 w-4 text-red-500" />
                                 </Button>
                               </div>
@@ -860,6 +911,7 @@ export default function RecoltesPage() {
                         <TableHead>Client</TableHead>
                         <TableHead>Facture</TableHead>
                         <TableHead>Communauté</TableHead>
+                        <TableHead className="text-right">Actions</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
@@ -890,13 +942,20 @@ export default function RecoltesPage() {
                           <TableCell>
                             {r.factureId ? (
                               <Link href={`/comptabilite/factures?id=${r.factureId}`}>
-                                <Button variant="ghost" size="sm">
+                                <Button variant="ghost" size="sm" aria-label={`Voir la facture de la vente : ${nomEspece({ id: r.especeId, nom: r.espece?.nom })}`}>
                                   <FileText className="h-4 w-4" />
                                 </Button>
                               </Link>
                             ) : "-"}
                           </TableCell>
                           <TableCell><BoutonPartagerRecolte recolteId={r.id} /></TableCell>
+                          <TableCell className="text-right">
+                            {(!r.factureId || r.factureCouverte) && (
+                              <Button variant="ghost" size="sm" className="text-red-700" disabled={!peutEcrire} onClick={() => handleAnnulerVente(r)}>
+                                Annuler la vente
+                              </Button>
+                            )}
+                          </TableCell>
                         </TableRow>
                       ))}
                     </TableBody>
@@ -961,7 +1020,7 @@ export default function RecoltesPage() {
                             ) : r.consommationId != null ? (
                               <span className="text-xs text-muted-foreground">Via Stocks &gt; Consommations</span>
                             ) : (
-                              <Button variant="ghost" size="sm" onClick={() => handleRemettreEnStock(r)}>
+                              <Button variant="ghost" size="sm" disabled={!peutEcrire} onClick={() => handleRemettreEnStock(r)}>
                                 Remettre en stock
                               </Button>
                             )}
@@ -1004,8 +1063,7 @@ export default function RecoltesPage() {
                     <Label htmlFor="sortie-quantite">Quantité ({libelleUniteQuantite(uniteRecolte(sortieRecolte.unite), 2)})</Label>
                     <ChampNombre
                       id="sortie-quantite"
-                      step={uniteRecolte(sortieRecolte.unite) === "kg" ? "any" : "1"}
-                      min="0"
+                      {...saisieQuantite(uniteRecolte(sortieRecolte.unite))}
                       value={sortieData.quantite}
                       onChange={(e) => setSortieData({ ...sortieData, quantite: e.target.value })}
                     />
@@ -1015,6 +1073,7 @@ export default function RecoltesPage() {
                     <Input
                       id="sortie-date"
                       type="date"
+                      required
                       max={jourLocalISO(new Date())}
                       value={sortieData.date}
                       onChange={(e) => setSortieData({ ...sortieData, date: e.target.value })}
@@ -1023,7 +1082,7 @@ export default function RecoltesPage() {
                 </div>
                 <div>
                   <Label htmlFor="sortie-notes">Note (facultatif)</Label>
-                  <Input id="sortie-notes" maxLength={500} value={sortieData.notes} onChange={(e) => setSortieData({ ...sortieData, notes: e.target.value })} />
+                  <Textarea id="sortie-notes" rows={2} maxLength={500} value={sortieData.notes} onChange={(e) => setSortieData({ ...sortieData, notes: e.target.value })} />
                 </div>
                 <p className="text-xs text-muted-foreground">
                   Une sortie partielle laisse le reste du lot en stock. Elle s&apos;annule depuis l&apos;onglet Sorties.
@@ -1053,6 +1112,10 @@ export default function RecoltesPage() {
                     {selectedRecolte.culture?.variete && ` (${selectedRecolte.culture.variete.nom ?? selectedRecolte.culture.variete.id})`}
                   </p>
                 </div>
+                <ListesNonLues
+                  listes={{ nonLues: clientsNonLus ? ["clients"] : [], enCours: isLoading, reessayer: () => void fetchData() }}
+                  suite="Un nom tapé ici n’est pas relié à une fiche client."
+                />
                 <div>
                   <Label htmlFor="vente-client">Client</Label>
                   <Combobox
@@ -1081,8 +1144,7 @@ export default function RecoltesPage() {
                     <Label htmlFor="vente-quantite">Quantité vendue ({libelleUniteQuantite(uniteRecolte(selectedRecolte.unite), 2)})</Label>
                     <ChampNombre
                       id="vente-quantite"
-                      step={uniteRecolte(selectedRecolte.unite) === "kg" ? "0.01" : "1"}
-                      min="0"
+                      {...saisieQuantite(uniteRecolte(selectedRecolte.unite))}
                       value={venteData.quantiteVendue}
                       onChange={(e) => setVenteData({ ...venteData, quantiteVendue: e.target.value })}
                     />
@@ -1093,6 +1155,7 @@ export default function RecoltesPage() {
                   <Input
                     id="vente-date"
                     type="date"
+                    required
                     min={jourCivilStocke(selectedRecolte.date) ?? undefined}
                     max={jourLocalISO(new Date())}
                     value={venteData.dateVente}

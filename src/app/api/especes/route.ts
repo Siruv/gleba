@@ -5,6 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { ESPECE_TYPES_VERGER } from '@/lib/validations/espece'
 import prisma from '@/lib/prisma'
 import { createEspeceSchema } from '@/lib/validations'
@@ -45,6 +46,8 @@ export async function GET(request: NextRequest) {
     const origine = searchParams.get('origine') // 'perso' | 'gleba' | 'communaute' | null
     // Zone climatique visée (valeur de ZONES_CLIMAT) et filtre avis.
     const zone = searchParams.get('zone')
+    // Noms des variétés, pour les listes où l'on cherche par variété (`?varietes=1`).
+    const avecVarietes = searchParams.get('varietes') === '1'
     const avisFiltre = searchParams.get('avisFiltre')
 
     // Audit Marc Bug #6 — Compteur "Cultures" : par défaut "saison active"
@@ -188,11 +191,9 @@ export async function GET(request: NextRequest) {
           famille: true,
           // Noms seuls, mêmes règles de visibilité que GET /api/varietes : sert à
           // retrouver une espèce par une de ses variétés.
-          varietes: {
-            where: visibiliteReferentiel(me),
-            select: { id: true, nom: true },
-            orderBy: { id: 'asc' },
-          },
+          varietes: avecVarietes
+            ? { where: visibiliteReferentiel(me), select: { id: true, nom: true }, orderBy: { id: 'asc' } }
+            : false,
           _count: {
             select: {
               // Variétés que le compte voit : le total brut comptait aussi les
@@ -228,7 +229,7 @@ export async function GET(request: NextRequest) {
       await chargerSurchargesRendement(me, avecAvis.map((e) => e.id)),
     ).map(({ varietes, ...e }) => ({
       ...masquerEntree(e, me),
-      varietesVisibles: varietes,
+      ...(varietes ? { varietesVisibles: varietes } : {}),
       origine: originePourBadge(e, me),
     }))
 
@@ -254,7 +255,9 @@ export async function GET(request: NextRequest) {
 // - Admin : crée une espèce du catalogue Gleba officiel (userId null).
 // - Utilisateur : crée une espèce perso (userId = lui), proposée à la communauté
 //   (partageCommunaute=true) ou gardée privée (false).
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
   const isAdmin = session!.user.role === 'ADMIN'
@@ -289,7 +292,7 @@ export async function POST(request: NextRequest) {
       // Unicité globale sur le nom (exact + "mou").
       const existing = await prisma.espece.findUnique({ where: { id: nomSaisi } })
       if (existing) {
-        return NextResponse.json({ error: `L'espece "${nomSaisi}" existe déjà` }, { status: 409 })
+        return NextResponse.json({ error: `L'espèce "${nomSaisi}" existe déjà` }, { status: 409 })
       }
       const officiels = await prisma.espece.findMany({
         where: { userId: null },
@@ -299,7 +302,7 @@ export async function POST(request: NextRequest) {
       if (conflit) {
         return NextResponse.json(
           {
-            error: `Une espece similaire existe déjà : "${conflit.id}". Si c'est la même espece, utilisez-la ; sinon, choisissez un nom plus distinctif.`,
+            error: `Une espèce similaire existe déjà : "${conflit.id}". Si c'est la même espèce, utilisez-la ; sinon, choisissez un nom plus distinctif.`,
             conflit: conflit.id,
           },
           { status: 409 }

@@ -26,6 +26,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { Skeleton } from "@/components/ui/skeleton"
+import { lienPlanche } from "@/lib/planches/lien"
 import { useToast } from "@/hooks/use-toast"
 import { formatNombre } from "@/lib/format-utils"
 
@@ -293,7 +294,7 @@ function CreerCulturesContent() {
                       ) : null}
                       <div className="min-w-0 flex-1">
                         <p className="font-medium">
-                          <Link href={`/maraichage/planches/${encodeURIComponent(e.plancheId)}`} className="underline-offset-2 hover:underline">
+                          <Link href={lienPlanche(e)} className="underline-offset-2 hover:underline">
                             {e.plancheId}
                           </Link>
                           {" · "}étape {e.rotationAnnee}/{e.rotationNbAnnees} : {e.itineraireIndisponible ? "itinéraire indisponible" : e.especeNom ?? e.especeId ?? "espèce inconnue"}
@@ -325,8 +326,8 @@ function CreerCulturesContent() {
 
         {/* Actions */}
         {(culturesACreer.length > 0 || selectedIds.size > 0) && (
-          <div className="flex items-center justify-between mb-4 p-4 bg-white rounded-lg border">
-            <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-4 p-4 bg-white rounded-lg border">
+            <div className="flex min-w-0 items-center gap-4">
               {culturesACreer.length > 0 && (
                 <Checkbox
                   checked={toutesCochees}
@@ -339,6 +340,7 @@ function CreerCulturesContent() {
               </span>
             </div>
             <Button
+              className="h-auto min-h-9 whitespace-normal"
               onClick={handleCreate}
               disabled={selectedIds.size === 0 || isCreating}
             >
@@ -417,7 +419,7 @@ function CreerCulturesContent() {
                           />
                         </TableCell>
                         <TableCell>
-                          <Link href={`/maraichage/planches/${encodeURIComponent(c.plancheId)}`}>
+                          <Link href={lienPlanche(c)}>
                             <Badge variant="outline" className="cursor-pointer hover:bg-slate-100">
                               {c.plancheId}
                             </Badge>

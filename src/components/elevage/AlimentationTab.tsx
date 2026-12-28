@@ -2,6 +2,8 @@
 
 import { ChampDecimal, ChampNombre } from "@/components/ui/champ-decimal"
 import { lireNombreSaisi, versChampNombre } from "@/lib/saisie/nombre"
+import { PAS_LISTE } from "@/lib/api/plafond-liste"
+import { SuiteListe } from "@/components/ui/suite-liste"
 import { useSaisieDelaisAttente } from "@/components/elevage/SaisieDelaisAttente"
 import { useDevise } from "@/hooks/use-devise"
 
@@ -56,20 +58,26 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { confirmDialog } from "@/lib/global-dialog"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import { useDernierChargeur } from "@/hooks/use-chargement"
 import { refusDansDialogue, useVersionFiche } from "@/hooks/use-version-fiche"
 import { verifierPrixAliment, type CategorieAliment } from "@/lib/elevage/prix-aliment-seuils"
 import { symboleDevise, formatMontantDevise, todayLocalISO, formatNombre } from '@/lib/format-utils'
+import { BORNES_FILTRE, jourDeFiltre } from "@/lib/saisie/jour-de-filtre"
 import { MESSAGE_SOIN_FAIT_FUTUR } from '@/lib/interventions/date-realisee'
 import { MESSAGE_REOUVERTURE_PAR_INJECTION, reouvertureParInjection } from '@/lib/elevage/injections'
 import { dateSoinARenvoyer, jourSoin } from '@/lib/elevage/date-soin'
 import { useFiliereSelection, capacitesSelection, filiereMatch } from "@/lib/elevage/filiere-context"
 import { SelecteurPeriodeExercice, parametreAnnee, type PeriodeListe } from "./SelecteurPeriodeExercice"
-import { stockMedicamentEstDisponible } from "@/lib/elevage/stock-medicament"
+import { lotMedicamentPerime, stockMedicamentEstDisponible } from "@/lib/elevage/stock-medicament"
 import { TYPES_SOIN, libelleTypeSoin } from "@/lib/elevage/types-soin"
 import { signalerFromagesEcartes } from "@/lib/elevage/signalement-fromages"
-import { exigerReponse, LISTE_NON_CHARGEE } from "@/lib/elevage/liste-non-chargee"
+import { exigerReponse, LISTE_NON_CHARGEE, listeVide } from "@/lib/elevage/liste-non-chargee"
 import { rangeeAilleurs } from "@/lib/rangement-annee"
+import { apresChangementDeChoix } from "@/lib/saisie/changement-de-choix"
+import { nomAnimal, nomLot } from "@/lib/elevage/cible"
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
+import { jourCivilStocke, jourAffiche } from "@/lib/jour-civil"
 
 // ============================================================
 // Composant principal
@@ -85,6 +93,9 @@ export function AlimentationTab({ year }: { year?: number } = {}) {
   const searchParams = useSearchParams()
   const [soinAnimalId, setSoinAnimalId] = React.useState<string | null>(null)
   const [ouvrirNouveauSoin, setOuvrirNouveauSoin] = React.useState(false)
+  // Le lien vaut une fois : gardé ici, il rouvrait un formulaire vierge à
+  // chaque retour sur l'onglet Soins.
+  const soinOuvert = React.useCallback(() => { setSoinAnimalId(null); setOuvrirNouveauSoin(false) }, [])
   // Ration (UFL/PDIN) et Registre d'élevage/pharmacie réglementaire sont des
   // outils de rente. Masqués pour un atelier compagnie/équin/NAC (feedback
   // Guillaume 2026-07-25). cf. filiere-ui.ts
@@ -173,7 +184,7 @@ export function AlimentationTab({ year }: { year?: number } = {}) {
         <ConsommationsSubTab year={year} />
       </TabsContent>
       <TabsContent value="soins">
-        <SoinsSubTab initialAnimalId={soinAnimalId} initialOpen={ouvrirNouveauSoin} year={year} />
+        <SoinsSubTab initialAnimalId={soinAnimalId} initialOpen={ouvrirNouveauSoin} onOpened={soinOuvert} year={year} />
       </TabsContent>
       {caps.productionRente && (
         <TabsContent value="ration">
@@ -181,7 +192,7 @@ export function AlimentationTab({ year }: { year?: number } = {}) {
         </TabsContent>
       )}
       <TabsContent value="registre">
-        <SanitaireReglementaireSubTab />
+        <SanitaireReglementaireSubTab year={year} />
       </TabsContent>
     </Tabs>
   )
@@ -225,8 +236,14 @@ function labelType(code: string | null | undefined): string {
   return TYPE_LABELS[code.toLowerCase()] ?? code
 }
 
+const ALIMENT_VIERGE = {
+  id: "", nom: "", type: "granules", especesCibles: "", prix: "", stock: "", stockMin: "", description: "", ufl: "", pdin: "", pdie: "", uel: "", energie: "", proteines: "",
+}
+
 function StocksSubTab() {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
+  const symbole = devise === null ? "—" : symboleDevise(devise)
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
   const { toast } = useToast()
   const [isLoading, setIsLoading] = React.useState(true)
@@ -244,9 +261,8 @@ function StocksSubTab() {
   const [editingPrix, setEditingPrix] = React.useState<string | null>(null)
   const [newPrix, setNewPrix] = React.useState("")
 
-  const [formData, setFormData] = React.useState({
-    id: "", nom: "", type: "granules", especesCibles: "", prix: "", stock: "", stockMin: "", description: "", ufl: "", pdin: "", pdie: "", uel: "",
-  })
+  const [formData, setFormData] = React.useState(ALIMENT_VIERGE)
+  const fermerCreation = React.useCallback(() => { setIsDialogOpen(false); setFormData(ALIMENT_VIERGE) }, [])
   // QA Julien 2026-05-15 — Bug #12 : payload en attente quand prix
   // hors-norme, en attente de confirmation utilisateur via ConfirmDialog.
   const [prixWarning, setPrixWarning] = React.useState<{ message: string } | null>(null)
@@ -285,17 +301,20 @@ function StocksSubTab() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
       })
-      if (!response.ok) throw new Error('Erreur')
+      if (!response.ok) {
+        // La saisie reste ouverte : le refus nomme le champ à corriger.
+        toast({ variant: "destructive", title: "Aliment non créé", description: (await response.json().catch(() => null))?.error || "Réessayez dans un instant." })
+        return
+      }
       toast({ title: "Aliment créé" })
-      setIsDialogOpen(false)
-      setFormData({ id: "", nom: "", type: "granules", especesCibles: "", prix: "", stock: "", stockMin: "", description: "", ufl: "", pdin: "", pdie: "", uel: "" })
+      fermerCreation()
       fetchData()
     } catch {
       toast({ variant: "destructive", title: "Erreur", description: "Impossible de créer l'aliment" })
     } finally {
       setIsSubmittingAliment(false)
     }
-  }, [formData, toast, fetchData])
+  }, [formData, toast, fetchData, fermerCreation])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -309,7 +328,7 @@ function StocksSubTab() {
       return
     }
     const prixNum = formData.prix ? parseFloat(formData.prix) : null
-    const check = verifierPrixAliment(prixNum, (formData.type as CategorieAliment) || "autre")
+    const check = verifierPrixAliment(prixNum, (formData.type as CategorieAliment) || "autre", devise ?? undefined)
     // Cas prix=0 : erreur dure (le check renvoie ok=false sans seuil)
     if (!check.ok && check.seuil === null) {
       toast({ variant: "destructive", title: "Prix invalide", description: check.message })
@@ -323,15 +342,28 @@ function StocksSubTab() {
     await submitAliment()
   }
 
+  // Solde affiché à l'ouverture de la correction : le serveur refuse d'écraser une distribution saisie depuis.
+  const stockLu = React.useRef<number | null>(null)
   const updateStock = async (id: string) => {
+    const stock = lireNombreSaisi(newStock)
+    if (stock === null || !(stock >= 0)) {
+      toast({ variant: "destructive", title: "Stock non modifié", description: stock === null ? "Indiquez une quantité en kg, ou 0 si le stock est épuisé." : "Quantité illisible ou négative. Exemple de saisie : 12,5" })
+      return
+    }
     try {
       const response = await fetch('/api/elevage/aliments', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, stock: parseFloat(newStock) }),
+        body: JSON.stringify({ id, stock, stockLu: stockLu.current }),
       })
-      if (!response.ok) throw new Error('Erreur')
-      toast({ title: "Stock mis a jour" })
+      if (!response.ok) {
+        const refus = await response.json().catch(() => null)
+        // La saisie reste ouverte : une seconde validation, faite en connaissance du solde, passe.
+        if (refus?.code === "STOCK_CHANGE") { stockLu.current = refus.stockActuel; fetchData() }
+        toast({ variant: "destructive", title: "Stock non modifié", description: refus?.error || "Réessayez dans un instant." })
+        return
+      }
+      toast({ title: "Stock mis à jour" })
       setEditingStock(null)
       setNewStock("")
       fetchData()
@@ -343,8 +375,8 @@ function StocksSubTab() {
   // Bug feedback testeur 2026-05-25 (cmplkehs9/cmplkbnye) — édition rapide
   // du prix depuis la ligne, déclenchée par le badge "À vérifier".
   const updatePrix = async (id: string) => {
-    const prixNum = parseFloat(newPrix)
-    if (Number.isNaN(prixNum) || prixNum < 0) {
+    const prixNum = lireNombreSaisi(newPrix)
+    if (prixNum === null || !(prixNum >= 0)) {
       toast({ variant: "destructive", title: "Prix invalide" })
       return
     }
@@ -381,10 +413,10 @@ function StocksSubTab() {
       )}
 
       <div className="flex items-center justify-end gap-2">
-        <Button variant="outline" size="sm" onClick={fetchData}>
+        <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
           <RefreshCw className="h-4 w-4" />
         </Button>
-        <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
+        <Dialog open={isDialogOpen} onOpenChange={(ouvert) => { if (ouvert) setIsDialogOpen(true); else fermerCreation() }}>
           <DialogTrigger asChild>
             <Button size="sm"><Plus className="h-4 w-4 mr-1" />Nouvel aliment</Button>
           </DialogTrigger>
@@ -399,13 +431,20 @@ function StocksSubTab() {
                 <div className="space-y-2"><Label htmlFor="nouvel-aliment-nom">Nom *</Label><Input id="nouvel-aliment-nom" value={formData.nom} onChange={(e) => setFormData(f => ({ ...f, nom: e.target.value }))} placeholder="Granules pondeuses" /></div>
               </div>
               <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2"><Label htmlFor="nouvel-aliment-prix">Prix (&euro;/kg)</Label><ChampNombre id="nouvel-aliment-prix" step="0.01" value={formData.prix} onChange={(e) => setFormData(f => ({ ...f, prix: e.target.value }))} /></div>
+                <div className="space-y-2"><Label htmlFor="nouvel-aliment-prix">Prix ({symbole}/kg)</Label><ChampNombre id="nouvel-aliment-prix" step="0.01" value={formData.prix} onChange={(e) => setFormData(f => ({ ...f, prix: e.target.value }))} /></div>
                 <div className="space-y-2"><Label htmlFor="nouvel-aliment-stock">Stock (kg)</Label><ChampNombre id="nouvel-aliment-stock" step="0.1" value={formData.stock} onChange={(e) => setFormData(f => ({ ...f, stock: e.target.value }))} /></div>
               </div>
               <div className="space-y-2"><Label htmlFor="nouvel-aliment-stock-min">Stock minimum (alerte)</Label><ChampNombre id="nouvel-aliment-stock-min" step="0.1" value={formData.stockMin} onChange={(e) => setFormData(f => ({ ...f, stockMin: e.target.value }))} /></div>
               {/* PROMPT 25 — valeurs alimentaires INRA (par kg brut) pour le calcul de ration */}
               <div className="pt-2 border-t">
-                <p className="text-xs text-muted-foreground mb-2">Valeurs alimentaires (par kg brut) — pour le calculateur de ration</p>
+                <p className="text-xs text-muted-foreground mb-2">Valeurs alimentaires (par kg brut), pour le calculateur de ration</p>
+                {/* FB-B5YHNA : sans ces deux champs, une ration de volailles, de porcs
+                    ou de lapins ne pouvait pas compter les aliments de la ferme. */}
+                <div className="mb-2 grid grid-cols-2 gap-2">
+                  <div className="space-y-1"><Label className="text-xs" htmlFor="nouvel-aliment-energie">Énergie (kcal/kg)</Label><ChampNombre id="nouvel-aliment-energie" min="0" step="any" value={formData.energie} onChange={(e) => setFormData(f => ({ ...f, energie: e.target.value }))} placeholder="2700" /></div>
+                  <div className="space-y-1"><Label className="text-xs" htmlFor="nouvel-aliment-proteines">Protéines (%)</Label><ChampNombre id="nouvel-aliment-proteines" min="0" max="100" step="any" value={formData.proteines} onChange={(e) => setFormData(f => ({ ...f, proteines: e.target.value }))} placeholder="16,5" /></div>
+                </div>
+                <p className="text-xs text-muted-foreground mb-1">Pour les ruminants</p>
                 <div className="grid grid-cols-4 gap-2">
                   <div className="space-y-1"><Label className="text-xs">UFL</Label><ChampNombre step="0.01" value={formData.ufl} onChange={(e) => setFormData(f => ({ ...f, ufl: e.target.value }))} placeholder="0.85" /></div>
                   <div className="space-y-1"><Label className="text-xs">PDIN (g)</Label><ChampNombre entier step="1" value={formData.pdin} onChange={(e) => setFormData(f => ({ ...f, pdin: e.target.value }))} placeholder="90" /></div>
@@ -414,7 +453,7 @@ function StocksSubTab() {
                 </div>
               </div>
               <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Annuler</Button>
+                <Button type="button" variant="outline" onClick={fermerCreation}>Annuler</Button>
                 <Button type="submit" disabled={isSubmittingAliment}>{isSubmittingAliment ? "Enregistrement..." : "Créer"}</Button>
               </div>
             </form>
@@ -457,7 +496,7 @@ function StocksSubTab() {
                   // d'\u00e9chappement \u00ab À vérifier \u00bb \u00e9taient rendues
                   // telles quelles dans le JSX (non interpr\u00e9t\u00e9es). On
                   // utilise les vraies lettres \u00ab À vérifier \u00bb.
-                  const prixCheck = verifierPrixAliment(a.prix ?? null, (a.type as CategorieAliment) ?? null)
+                  const prixCheck = verifierPrixAliment(a.prix ?? null, (a.type as CategorieAliment) ?? null, devise ?? undefined)
                   const prixHorsNorme = !prixCheck.ok && prixCheck.seuil !== null
                   return (
                     <TableRow key={a.id} className={stockEpuise ? "bg-red-50" : (stockNonInitialise || stockBas) ? "bg-orange-50" : ""}>
@@ -466,10 +505,10 @@ function StocksSubTab() {
                       <TableCell className="text-right">
                         {editingPrix === a.id ? (
                           <div className="flex items-center gap-1 justify-end">
-                            <ChampNombre step="0.01" min="0" value={newPrix} onChange={(e) => setNewPrix(e.target.value)} className="w-24 h-8" autoFocus />
-                            <span className="text-xs text-muted-foreground">{"\u20ac"}/kg</span>
-                            <Button size="sm" variant="ghost" onClick={() => updatePrix(a.id)}>&#10003;</Button>
-                            <Button size="sm" variant="ghost" onClick={() => { setEditingPrix(null); setNewPrix("") }}>&times;</Button>
+                            <ChampNombre step="0.01" min="0" aria-label={`Prix au kilo : ${a.nom}`} value={newPrix} onChange={(e) => setNewPrix(e.target.value)} className="w-24 h-8" autoFocus />
+                            <span className="text-xs text-muted-foreground">{symbole}/kg</span>
+                            <Button size="sm" variant="ghost" aria-label={`Enregistrer le prix : ${a.nom}`} disabled={!peutEcrire} onClick={() => updatePrix(a.id)}>&#10003;</Button>
+                            <Button size="sm" variant="ghost" aria-label="Annuler" onClick={() => { setEditingPrix(null); setNewPrix("") }}>&times;</Button>
                           </div>
                         ) : (
                         <div className="flex items-center justify-end gap-1.5">
@@ -477,6 +516,7 @@ function StocksSubTab() {
                           {prixHorsNorme && (
                             <button
                               type="button"
+                              disabled={!peutEcrire}
                               onClick={() => { setEditingPrix(a.id); setNewPrix(a.prix?.toString() || "") }}
                               title={`${prixCheck.message} — cliquez pour corriger`}
                               className="inline-flex items-center rounded-md border border-amber-400 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 hover:bg-amber-100 transition-colors cursor-pointer"
@@ -490,13 +530,14 @@ function StocksSubTab() {
                       <TableCell className="text-right">
                         {editingStock === a.id ? (
                           <div className="flex items-center gap-1 justify-end">
-                            <ChampNombre step="0.1" value={newStock} onChange={(e) => setNewStock(e.target.value)} className="w-20 h-8" autoFocus />
-                            <Button size="sm" variant="ghost" onClick={() => updateStock(a.id)}>&#10003;</Button>
-                            <Button size="sm" variant="ghost" onClick={() => { setEditingStock(null); setNewStock("") }}>&times;</Button>
+                            <ChampNombre step="0.1" aria-label={`Stock en kilos : ${a.nom}`} value={newStock} onChange={(e) => setNewStock(e.target.value)} className="w-20 h-8" autoFocus />
+                            <Button size="sm" variant="ghost" aria-label={`Enregistrer le stock : ${a.nom}`} disabled={!peutEcrire} onClick={() => updateStock(a.id)}>&#10003;</Button>
+                            <Button size="sm" variant="ghost" aria-label="Annuler" onClick={() => { setEditingStock(null); setNewStock("") }}>&times;</Button>
                           </div>
                         ) : (
                           <button
-                            onClick={() => { setEditingStock(a.id); setNewStock(stockAffiche !== null ? stockAffiche.toString() : "") }}
+                            disabled={!peutEcrire}
+                            onClick={() => { stockLu.current = a.stock; setEditingStock(a.id); setNewStock(stockAffiche !== null ? stockAffiche.toString() : "") }}
                             className={`font-bold hover:underline ${stockNonInitialise ? 'text-orange-600' : stockBas ? 'text-orange-600' : ''}`}
                             title={stockNonInitialise ? "Stock non initialisé — cliquez pour le renseigner" : undefined}
                           >
@@ -506,23 +547,23 @@ function StocksSubTab() {
                                 \u2192 badge \u00ab Initialiser \u00bb au lieu de "-15 kg". */}
                             {stockNonInitialise
                               ? <span className="inline-flex items-center rounded-md border border-orange-400 bg-orange-50 px-1.5 py-0.5 text-[10px] font-medium text-orange-700">Initialiser</span>
-                              : `${stockAffiche} kg`}
+                              : `${formatNombre(stockAffiche ?? 0, 3)} kg`}
                           </button>
                         )}
                       </TableCell>
-                      <TableCell className="text-right text-muted-foreground">{a.stockMin !== null ? `${a.stockMin} kg` : '\u2014'}</TableCell>
+                      <TableCell className="text-right text-muted-foreground">{a.stockMin !== null ? `${formatNombre(a.stockMin, 3)} kg` : '\u2014'}</TableCell>
                       <TableCell className="text-right">
                         {/* GAP P0 \u2014 autonomie estim\u00e9e au rythme moyen des 30 derniers jours */}
                         {a.joursAutonomie != null ? (
                           <span
                             className={`text-sm font-medium ${a.joursAutonomie <= 7 ? 'text-red-700' : a.joursAutonomie <= 14 ? 'text-amber-700' : 'text-slate-600'}`}
-                            title={a.dateRupture ? `Rupture estim\u00e9e le ${new Date(a.dateRupture).toLocaleDateString('fr-FR')} (conso moy. ${a.consoMoyJour} kg/j)` : undefined}
+                            title={a.dateRupture ? `Rupture estim\u00e9e le ${jourAffiche(a.dateRupture)} (conso moy. ${formatNombre(a.consoMoyJour ?? 0, 3)} kg/j)` : undefined}
                           >
                             {a.joursAutonomie} j
                             {/* La date se lit aussi au toucher : une infobulle ne s'ouvre pas sur téléphone. */}
                             {a.dateRupture && (
                               <span className="block text-[11px] font-normal text-muted-foreground">
-                                jusqu&apos;au {new Date(a.dateRupture).toLocaleDateString('fr-FR')}
+                                jusqu&apos;au {jourAffiche(a.dateRupture)}
                               </span>
                             )}
                           </span>
@@ -530,7 +571,7 @@ function StocksSubTab() {
                           <span className="text-xs text-slate-300">{'\u2014'}</span>
                         )}
                       </TableCell>
-                      <TableCell className="text-muted-foreground text-sm">{a.dateStock ? new Date(a.dateStock).toLocaleDateString('fr-FR') : '\u2014'}</TableCell>
+                      <TableCell className="text-muted-foreground text-sm">{a.dateStock ? jourAffiche(a.dateStock) : '\u2014'}</TableCell>
                       <TableCell>
                         {stockEpuise ? (
                           <AlertTriangle className="h-4 w-4 text-red-600" />
@@ -592,6 +633,7 @@ interface ConsoStats {
 }
 
 export function ConsommationsSubTab({ year }: { year?: number } = {}) {
+  const peutEcrire = usePeutEcrire()
   const { toast } = useToast()
   const filiereSel = useFiliereSelection()
   const [isLoading, setIsLoading] = React.useState(true)
@@ -616,6 +658,9 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
   )
   const [filterDateDebut, setFilterDateDebut] = React.useState("")
   const [filterDateFin, setFilterDateFin] = React.useState("")
+  // Les dates priment sur l'exercice : gardées, « Exercice 2025 » montrait encore
+  // décembre 2026 (même cause que FB-VCOODJ). Changer de période les efface.
+  React.useEffect(() => { setFilterDateDebut(""); setFilterDateFin("") }, [anneeExercice, periode])
   // Bug feedback testeur 2026-05-26 (cmpm6xi6w / cmpmqtzdg) — les alertes
   // de stock étaient des window.confirm() natifs, invisibles des agents
   // de test (« accepté silencieusement »). Migration vers ConfirmDialog
@@ -635,12 +680,18 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
     dispatchConsoForm({ type: "modifier", consommation: c })
   }
 
+  // Une date en cours de frappe n'est pas encore un filtre.
+  const dateDebut = jourDeFiltre(filterDateDebut)
+  const dateFin = jourDeFiltre(filterDateFin)
+  const nouvelleLecture = useDerniereDemande()
   const fetchData = React.useCallback(async () => {
+    // Changer d'exercice efface les dates : deux lectures partent, seule la dernière compte.
+    const estActuelle = nouvelleLecture()
     setIsLoading(true)
     try {
       let url = `/api/elevage/consommations-aliments?limit=500&${parametreAnnee(periode, anneeExercice)}`
-      if (filterDateDebut) url += `&dateDebut=${filterDateDebut}`
-      if (filterDateFin) url += `&dateFin=${filterDateFin}`
+      if (dateDebut) url += `&dateDebut=${dateDebut}`
+      if (dateFin) url += `&dateFin=${dateFin}`
 
       const [consRes, alimRes, lotsRes, animauxRes] = await Promise.all([
         fetch(url),
@@ -648,23 +699,26 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
         fetch("/api/elevage/lots?statut=actif"),
         fetch("/api/elevage/animaux?statut=actif&limit=500"),
       ])
+      const lues = consRes.ok ? await consRes.json() : null
+      if (!estActuelle()) return
 
-      if (consRes.ok) { const r = await consRes.json(); setConsommations(r.data); setStats(r.stats); setTotalConsommations(r.meta?.total ?? r.data.length) }
+      if (lues) { setConsommations(lues.data); setStats(lues.stats); setTotalConsommations(lues.meta?.total ?? lues.data.length) }
       if (alimRes.ok) setAliments((await alimRes.json()).data)
       if (lotsRes.ok) setLots((await lotsRes.json()).data)
       if (animauxRes.ok) setAnimaux((await animauxRes.json()).data)
       exigerReponse(consRes)
       setNonCharge(false)
     } catch {
+      if (!estActuelle()) return
       setConsommations([])
       setStats(null)
       setTotalConsommations(0)
       setNonCharge(true)
       toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les données" })
     } finally {
-      setIsLoading(false)
+      if (estActuelle()) setIsLoading(false)
     }
-  }, [toast, filterDateDebut, filterDateFin, periode, anneeExercice])
+  }, [toast, dateDebut, dateFin, periode, anneeExercice, nouvelleLecture])
 
   React.useEffect(() => { fetchData() }, [fetchData])
 
@@ -694,7 +748,7 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
     if (response.ok) {
       toast({
         title: isEdit ? "Consommation mise à jour" : "Consommation enregistrée",
-        description: [`${formData.quantite} kg.`, periode === "exercice" && rangeeAilleurs(formData.date, anneeExercice)].filter(Boolean).join(" "),
+        description: [`${formatNombre(Number(formData.quantite), 3)} kg.`, periode === "exercice" && rangeeAilleurs(formData.date, anneeExercice)].filter(Boolean).join(" "),
       })
       resetConsoForm()
       fetchData()
@@ -830,15 +884,15 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
         )}
         <div className="flex flex-wrap items-center gap-2">
           <Calendar className="h-4 w-4 text-muted-foreground" />
-          <Input type="date" value={filterDateDebut} onChange={(e) => setFilterDateDebut(e.target.value)} className="w-[150px]" />
+          <Input type="date" {...BORNES_FILTRE} aria-label="Consommations du" value={filterDateDebut} onChange={(e) => setFilterDateDebut(e.target.value)} className="w-[150px]" />
           <span className="text-muted-foreground">au</span>
-          <Input type="date" value={filterDateFin} onChange={(e) => setFilterDateFin(e.target.value)} className="w-[150px]" />
+          <Input type="date" {...BORNES_FILTRE} aria-label="Consommations jusqu'au" value={filterDateFin} onChange={(e) => setFilterDateFin(e.target.value)} className="w-[150px]" />
           {(filterDateDebut || filterDateFin) && (
             <Button variant="ghost" size="sm" onClick={() => { setFilterDateDebut(""); setFilterDateFin("") }}>Effacer</Button>
           )}
         </div>
         <div className="flex items-center gap-2 ml-auto">
-          <Button variant="outline" size="sm" onClick={fetchData}>
+          <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
             <RefreshCw className="h-4 w-4" />
           </Button>
           <Dialog open={isDialogOpen} onOpenChange={resetConsoForm}>
@@ -891,8 +945,8 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
                   </p>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="space-y-2"><Label>Date</Label><Input type="date" value={formData.date} onChange={(e) => dispatchConsoForm({ type: "saisir", champs: { date: e.target.value } })} /></div>
-                  <div className="space-y-2"><Label>Quantité (kg) *</Label><ChampNombre min="0" step="0.1" value={formData.quantite} onChange={(e) => dispatchConsoForm({ type: "saisir", champs: { quantite: e.target.value } })} placeholder="0" /></div>
+                  <div className="space-y-2"><Label htmlFor="conso-date">Date</Label><Input id="conso-date" type="date" required max={editingConsoId === null ? todayLocalISO() : undefined} value={formData.date} onChange={(e) => dispatchConsoForm({ type: "saisir", champs: { date: e.target.value } })} /></div>
+                  <div className="space-y-2"><Label>Quantité (kg) *</Label><ChampNombre min="0" step="any" value={formData.quantite} onChange={(e) => dispatchConsoForm({ type: "saisir", champs: { quantite: e.target.value } })} placeholder="0" /></div>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="conso-notes">Notes</Label>
@@ -930,7 +984,7 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
               <TableBody>
                 {consommationsVisibles.map((c) => (
                   <TableRow key={c.id}>
-                    <TableCell>{new Date(c.date).toLocaleDateString("fr-FR")}</TableCell>
+                    <TableCell>{jourAffiche(c.date)}</TableCell>
                     <TableCell className="font-medium">{c.aliment.nom}</TableCell>
                     <TableCell>{c.animal ? (c.animal.nom || c.animal.identifiant || `Animal #${c.animal.id}`) : c.lot?.nom || (c.lot ? `Lot #${c.lot.id}` : "Global")}</TableCell>
                     <TableCell className="text-right font-bold">{formatNombre(c.quantite, 2)} kg</TableCell>
@@ -940,7 +994,7 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
                         <Button variant="ghost" size="sm" onClick={() => handleEditConso(c)} title="Modifier" className="text-slate-600 hover:text-slate-900">
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setDeletingConsoId(c.id)} className="text-red-600 hover:text-red-700" title="Supprimer">
+                        <Button variant="ghost" size="sm" disabled={!peutEcrire} onClick={() => setDeletingConsoId(c.id)} className="text-red-600 hover:text-red-700" title="Supprimer">
                           <Trash2 className="h-4 w-4" />
                         </Button>
                       </div>
@@ -948,7 +1002,7 @@ export function ConsommationsSubTab({ year }: { year?: number } = {}) {
                   </TableRow>
                 ))}
                 {consommationsVisibles.length === 0 && (
-                  <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : "Aucune consommation enregistrée"}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={6} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : listeVide("Aucune consommation enregistrée", { annee: periode === "exercice" && anneeExercice, selection: filiereSel !== "toutes" || !!filterDateDebut || !!filterDateFin })}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
@@ -1137,7 +1191,8 @@ function lotPharmacieFormVide() {
   }
 }
 
-function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { initialAnimalId?: string | null; initialOpen?: boolean; year?: number }) {
+function SoinsSubTab({ initialAnimalId = null, initialOpen = false, onOpened, year }: { initialAnimalId?: string | null; initialOpen?: boolean; onOpened?: () => void; year?: number }) {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
   const symbole = devise === null ? "—" : symboleDevise(devise)
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
@@ -1148,6 +1203,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
   const [soins, setSoins] = React.useState<Soin[]>([])
   const [nonCharge, setNonCharge] = React.useState(false)
   const [totalSoins, setTotalSoins] = React.useState(0)
+  const [limiteSoins, setLimiteSoins] = React.useState(PAS_LISTE)
   // Scoping par filière de l'atelier sélectionné (via l'espèce de l'animal ou du lot).
   const visibleSoins = soins.filter((s) => filiereMatch(filiereSel, s.animal?.especeAnimale?.filiere ?? s.lot?.especeAnimale?.filiere))
   const [lots, setLots] = React.useState<LotSoin[]>([])
@@ -1206,6 +1262,11 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
     new Promise<DemandeAnnulationSoin | null>((resolve) => {
       setRequeteAnnulation({ titre, consequence, libelleConfirmer, resolve })
     })
+  const [sortRappels, setSortRappels] = React.useState<{ question: string; nombre: number; resolve: (choix: "annuler" | "garder" | null) => void } | null>(null)
+  const demanderSortRappels = (question: string, nombre: number) =>
+    new Promise<"annuler" | "garder" | null>((resolve) => setSortRappels({ question, nombre, resolve }))
+  const repondreRappels = (choix: "annuler" | "garder" | null) => { sortRappels?.resolve(choix); setSortRappels(null) }
+
   const supprimerSoin = async () => {
     if (!editingSoinId || isDeletingSoin) return
     const soin = soins.find((s) => s.id === editingSoinId)
@@ -1224,18 +1285,26 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
     ))) return
     setIsDeletingSoin(true)
     try {
-      const res = await fetch(`/api/elevage/soins?id=${editingSoinId}`, {
+      const effacer = (rappels?: "annuler" | "garder") => fetch(`/api/elevage/soins?id=${editingSoinId}`, {
         method: "DELETE",
-        ...(annulation
-          ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ annulation }) }
+        ...(annulation || rappels
+          ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...(annulation ? { annulation } : {}), ...(rappels ? { rappels } : {}) }) }
           : {}),
       })
-      const payload = await res.json().catch(() => null)
+      let res = await effacer()
+      let payload = await res.json().catch(() => null)
+      // Ce soin a des rappels encore à faire : rien n'est effacé tant que leur sort n'est pas dit.
+      if (res.status === 409 && payload?.code === "RAPPELS_A_DECIDER") {
+        const choix = await demanderSortRappels(payload.error, payload.rappels?.length ?? 1)
+        if (!choix) return
+        res = await effacer(choix)
+        payload = await res.json().catch(() => null)
+      }
       if (!res.ok) {
         toast({ variant: "destructive", title: "Suppression impossible", description: payload?.error })
         return
       }
-      toast({ title: "Soin supprimé" })
+      toast({ title: "Soin supprimé", description: payload?.rappelsAnnules ? (payload.rappelsAnnules > 1 ? `Ses ${payload.rappelsAnnules} rappels sont annulés.` : "Son rappel est annulé.") : undefined })
       setIsDialogOpen(false)
       resetSoinForm()
       fetchData()
@@ -1346,6 +1415,8 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
     datePeremption: string | null
     ordonnanceUrl: string | null
   }>>([])
+  // L'ordonnance suit le lot choisi ; celle saisie à la main reste.
+  const ordonnanceDuLot = (id: string) => stocksMedicaments.find((stock) => stock.id === id)?.ordonnanceUrl ?? ""
   const soinMedicamenteux = Boolean(
     formData.produitId &&
     ["Vaccination", "Vermifuge", "Traitement vétérinaire"].includes(formData.type),
@@ -1386,8 +1457,8 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
     setIsLoading(true)
     try {
       let url = periode === "toutes"
-        ? "/api/elevage/soins?annee=all&limit=1000"
-        : `/api/elevage/soins?annee=${anneeExercice}&limit=500`
+        ? `/api/elevage/soins?annee=all&limit=${limiteSoins}`
+        : `/api/elevage/soins?annee=${anneeExercice}&limit=${limiteSoins}`
       if (filterFait !== 'all') url += `&fait=${filterFait}`
       const [soinsRes, lotsRes, animauxRes, stocksRes] = await Promise.all([
         fetch(url),
@@ -1426,7 +1497,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
     } finally {
       if (estActuelle()) setIsLoading(false)
     }
-  }, [filterFait, periode, anneeExercice, toast])
+  }, [filterFait, periode, anneeExercice, limiteSoins, toast])
   const fetchData = useDernierChargeur(chargerSoins)
 
   React.useEffect(() => { void fetchData() }, [fetchData, chargerSoins])
@@ -1530,7 +1601,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
         ...current,
         stockMedicamentId: stock.id,
         unite: stock.unite,
-        ordonnanceUrl: current.ordonnanceUrl || stock.ordonnanceUrl || "",
+        ordonnanceUrl: apresChangementDeChoix(current.ordonnanceUrl, ordonnanceDuLot(current.stockMedicamentId), stock.ordonnanceUrl ?? ""),
       }))
       setAjoutLotPharmacieOuvert(false)
       setLotPharmacieForm(lotPharmacieFormVide())
@@ -1633,24 +1704,16 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
   }
 
   // Bug testeur 2026-05-31 — arrivée depuis « + Soin » d'une fiche animale :
-  // on pré-ouvre le formulaire « Nouveau soin » ciblé sur cet animal. Ne se
-  // déclenche qu'une fois (ref) pour ne pas ré-ouvrir après fermeture.
-  const initialAnimalApplied = React.useRef(false)
+  // on pré-ouvre le formulaire « Nouveau soin » ciblé sur cet animal. Une seule
+  // fois : `onOpened` rend le lien au parent, sinon le formulaire se rouvrait
+  // après sa fermeture, au retour sur l'onglet.
   React.useEffect(() => {
-    if (!initialAnimalId || initialAnimalApplied.current) return
-    initialAnimalApplied.current = true
-    setEditingSoinId(null)
-    setFormData({ ...soinFormVide(), cible: "animal", animalId: initialAnimalId })
-    setIsDialogOpen(true)
-  }, [initialAnimalId])
-
-  const initialOpenApplied = React.useRef(false)
-  React.useEffect(() => {
-    if (!initialOpen || initialOpenApplied.current) return
-    initialOpenApplied.current = true
+    if (!initialAnimalId && !initialOpen) return
     resetSoinForm()
+    if (initialAnimalId) setFormData({ ...soinFormVide(), cible: "animal", animalId: initialAnimalId })
     setIsDialogOpen(true)
-  }, [initialOpen, resetSoinForm])
+    onOpened?.()
+  }, [initialAnimalId, initialOpen, onOpened, resetSoinForm])
 
   const stockSelectionne = stocksMedicaments.find((stock) => stock.id === formData.stockMedicamentId) ?? null
 
@@ -1680,7 +1743,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
     // Le serveur garde un jour de marge pour les fuseaux en avance : c'est
     // l'écran qui connaît le jour de l'utilisateur (D282). Un soin ancien déjà
     // enregistré ainsi reste modifiable tant que sa date ne change pas.
-    const dejaFaitCeJour = !!soinEnEdition?.fait && String(soinEnEdition.date).slice(0, 10) === dateSoinSoumise
+    const dejaFaitCeJour = !!soinEnEdition?.fait && jourCivilStocke(soinEnEdition.date) === dateSoinSoumise
     if (formData.fait && dateSoinSoumise > todayLocalISO() && !dejaFaitCeJour) {
       setSoinSubmitError(MESSAGE_SOIN_FAIT_FUTUR)
       return
@@ -1794,10 +1857,10 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
       // la date demandée n'en a pas produit. Une date jamais arrivée au
       // serveur (saisie non prise) ne peut pas être annoncée ici.
       const dateRappelDemandee = datePrevueSoumise
-        ? new Date(datePrevueSoumise).toLocaleDateString("fr-FR")
+        ? jourAffiche(datePrevueSoumise)
         : null
       const infosRappel = json.rappel?.id
-        ? `Rappel planifié le ${dateRappelDemandee}.`
+        ? (String(json.info ?? "").includes("Rappel planifié") ? null : `Rappel planifié le ${dateRappelDemandee}.`)
         : !isEdit && formData.fait && dateRappelDemandee
           ? `Aucun rappel créé : la date ${dateRappelDemandee} n'est pas postérieure au soin.`
           : null
@@ -1806,7 +1869,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
         description: [
           json.info,
           infosRappel,
-          periode === "exercice" && filterFait !== "false" && rangeeAilleurs(dateSoinSoumise, anneeExercice),
+          periode === "exercice" && filterFait !== "false" && rangeeAilleurs(!formData.fait && datePrevueSoumise ? datePrevueSoumise : dateSoinSoumise, anneeExercice),
         ].filter(Boolean).join(" ") || undefined,
       })
       setIsDialogOpen(false)
@@ -1854,6 +1917,19 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
   return (
     <div className="space-y-4">
       <DialogueAnnulationSoin requete={requeteAnnulation} onFermer={() => setRequeteAnnulation(null)} />
+      <Dialog open={sortRappels !== null} onOpenChange={(ouvert) => { if (!ouvert) repondreRappels(null) }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>{(sortRappels?.nombre ?? 1) > 1 ? "Que deviennent ses rappels ?" : "Que devient son rappel ?"}</DialogTitle>
+            <DialogDescription>{sortRappels?.question}</DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:justify-end">
+            <Button type="button" variant="ghost" className="min-h-11 sm:min-h-9" onClick={() => repondreRappels(null)}>Ne rien supprimer</Button>
+            <Button type="button" variant="outline" className="min-h-11 sm:min-h-9" onClick={() => repondreRappels("garder")}>{(sortRappels?.nombre ?? 1) > 1 ? "Garder les rappels" : "Garder le rappel"}</Button>
+            <Button type="button" variant="destructive" className="min-h-11 sm:min-h-9" onClick={() => repondreRappels("annuler")}>{(sortRappels?.nombre ?? 1) > 1 ? "Annuler aussi les rappels" : "Annuler aussi le rappel"}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
       {dialogueDelais}
       {/* Filtres + Actions */}
       <div className="flex flex-wrap items-center gap-3">
@@ -1866,18 +1942,13 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
           </SelectContent>
         </Select>
         <SelecteurPeriodeExercice annee={anneeExercice} periode={periode} onChange={setPeriode} libelle="Période des soins affichés" />
-        {totalSoins > soins.length && (
-          <p role="status" className="basis-full text-sm text-amber-700">
-            Les {soins.length} soins les plus récents sont affichés sur {totalSoins} : choisissez un exercice pour voir les plus anciens.
-          </p>
-        )}
         <div className="flex items-center gap-2 ml-auto">
-          <Button variant="outline" size="sm" onClick={fetchData}><RefreshCw className="h-4 w-4" /></Button>
+          <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser"><RefreshCw className="h-4 w-4" /></Button>
           <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) resetSoinForm() }}>
             <DialogTrigger asChild><Button size="sm" onClick={() => setEditingSoinId(null)}><Plus className="h-4 w-4 mr-1" />Nouveau soin</Button></DialogTrigger>
             <DialogContent className="w-[calc(100%-2rem)] max-w-md p-4 sm:p-6">
               <DialogHeader><DialogTitle>{editingSoinId ? "Modifier le soin" : "Enregistrer un soin"}</DialogTitle><DialogDescription>{editingSoinId ? `Édition du soin #${editingSoinId}` : "Vaccination, vermifuge, traitement..."}</DialogDescription></DialogHeader>
-              <form onSubmit={handleSubmit} className="space-y-3 max-h-[70dvh] overflow-y-auto sm:pr-2">
+              <form onSubmit={handleSubmit} onChange={() => { setSoinSubmitError(null); setLotPharmacieError(null) }} className="space-y-3 max-h-[70dvh] overflow-y-auto sm:pr-2">
                 {/* Cible : animal ou lot */}
                 <div className="space-y-2">
                   <Label>Cible *</Label>
@@ -1921,6 +1992,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                     <Label>Date</Label>
                     <Input
                       type="date"
+                      required
                       name="dateSoin"
                       value={formData.date}
                       onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))}
@@ -1947,6 +2019,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                         ...f,
                         produitId: e.target.value,
                         stockMedicamentId: "",
+                        ordonnanceUrl: apresChangementDeChoix(f.ordonnanceUrl, ordonnanceDuLot(f.stockMedicamentId), ""),
                         produit: p?.nom || f.produit,
                         // Pré-remplissage des délais d'attente depuis le produit,
                         // surchargeables ensuite (prescription vétérinaire).
@@ -1975,7 +2048,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                               ...form,
                               stockMedicamentId: event.target.value,
                               unite: stock?.unite || form.unite,
-                              ordonnanceUrl: form.ordonnanceUrl || stock?.ordonnanceUrl || "",
+                              ordonnanceUrl: apresChangementDeChoix(form.ordonnanceUrl, ordonnanceDuLot(form.stockMedicamentId), stock?.ordonnanceUrl ?? ""),
                             }))
                           }}
                         >
@@ -1983,13 +2056,11 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                           {stocksMedicaments
                             .filter((stock) => stock.produitId === formData.produitId)
                             .map((stock) => {
-                              const perime = stock.datePeremption
-                                ? new Date(stock.datePeremption).getTime() < new Date(formData.date).getTime()
-                                : false
+                              const perime = lotMedicamentPerime(stock.datePeremption, formData.date)
                               return (
                                 <option key={stock.id} value={stock.id} disabled={perime || stock.quantite <= 0}>
-                                  Lot {stock.numeroLot} · {stock.quantite} {stock.unite}
-                                  {stock.datePeremption ? ` · péremption ${new Date(stock.datePeremption).toLocaleDateString("fr-FR")}` : ""}
+                                  Lot {stock.numeroLot} · {formatNombre(stock.quantite, 3)} {stock.unite}
+                                  {stock.datePeremption ? ` · péremption ${jourAffiche(stock.datePeremption)}` : ""}
                                   {perime ? " · PÉRIMÉ" : stock.quantite <= 0 ? " · ÉPUISÉ" : ""}
                                 </option>
                               )
@@ -2199,7 +2270,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                       // repoussait la remise en vente, l'aperçu l'annonçait deux
                       // jours trop tôt (équipe debug, D302).
                       const calendrierInchange = !!soinEnEdition &&
-                        String(soinEnEdition.date).slice(0, 10) === formData.date &&
+                        jourCivilStocke(soinEnEdition.date) === formData.date &&
                         (soinEnEdition.nbInjections ?? 1) === nb &&
                         (soinEnEdition.intervalleInjectionsHeures ?? 0) === interH
                       const reelles = calendrierInchange
@@ -2209,7 +2280,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                             .filter((t) => !Number.isNaN(t))
                         : []
                       const derniere = reelles.length > 0 ? new Date(Math.max(...reelles)) : theorique
-                      const remise = (j: number) => { const d = new Date(derniere); d.setDate(d.getDate() + j + 1); return d.toLocaleDateString('fr-FR') }
+                      const remise = (j: number) => { const d = new Date(derniere); d.setDate(d.getDate() + j + 1); return jourAffiche(d) }
                       return (
                         <div className="text-xs rounded-md bg-amber-50 border border-amber-200 p-2 text-amber-800">
                           Remise en vente
@@ -2309,7 +2380,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                     />
                     {stockSelectionne && (
                       <p className="text-xs text-muted-foreground">
-                        Décomptée du lot {stockSelectionne.numeroLot} ({stockSelectionne.quantite} {stockSelectionne.unite} en stock).
+                        Décomptée du lot {stockSelectionne.numeroLot} ({formatNombre(stockSelectionne.quantite, 3)} {stockSelectionne.unite} en stock).
                       </p>
                     )}
                   </div>
@@ -2366,7 +2437,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                       {isDeletingSoin ? "Suppression…" : "Supprimer ce soin"}
                     </Button>
                   )}
-                  <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Annuler</Button>
+                  <Button type="button" variant="outline" onClick={() => { setIsDialogOpen(false); resetSoinForm() }}>Annuler</Button>
                   <Button
                     type="submit"
                     disabled={
@@ -2444,10 +2515,9 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                   // le 12/08 comme daté du 19/08, « fait en avance ». Le repli sur
                   // datePrevue ne concerne que les soins encore à faire.
                   const dateAffichee = soin.fait ? soin.date : (soin.datePrevue ?? soin.date)
-                  const enRetard =
-                    !soin.fait &&
-                    !!soin.datePrevue &&
-                    new Date(soin.datePrevue) < new Date(new Date().toDateString())
+                  // Même échéance que la date affichée : un soin à faire sans
+                  // rappel, daté du mois dernier, est en retard lui aussi.
+                  const enRetard = !soin.fait && new Date(dateAffichee) < new Date(new Date().toDateString())
                   const realiseDiffPrevue =
                     soin.fait &&
                     !!soin.datePrevue &&
@@ -2464,7 +2534,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                   <TableRow key={soin.id} className={!soin.fait ? (enRetard ? "bg-red-50" : "bg-blue-50") : ""}>
                     <TableCell>
                       <div className="flex items-center gap-0.5">
-                        <Button variant="ghost" size="sm" onClick={() => toggleFait(soin.id, soin.fait)} title={titreCoche(etatProtocole(soin), soin)} className={classeCoche(etatProtocole(soin))}>
+                        <Button variant="ghost" size="sm" disabled={!peutEcrire} onClick={() => toggleFait(soin.id, soin.fait)} title={titreCoche(etatProtocole(soin), soin)} className={classeCoche(etatProtocole(soin))}>
                           <Check className="h-4 w-4" />
                         </Button>
                         <Button variant="ghost" size="sm" onClick={() => handleEditSoin(soin)} title="Modifier" className="text-slate-600 hover:text-slate-900">
@@ -2477,20 +2547,20 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                     </TableCell>
                     <TableCell>
                       <div className="flex flex-col">
-                        <span>{new Date(dateAffichee).toLocaleDateString('fr-FR')}</span>
+                        <span>{jourAffiche(dateAffichee)}</span>
                         {enRetard && (
                           <span className="text-[10px] font-medium text-red-700 uppercase tracking-wide">En retard</span>
                         )}
                         {realiseDiffPrevue && (
                           <span className={`text-[10px] ${realiseEnAvance ? "font-medium text-amber-700" : "text-emerald-700"}`}>
                             {realiseEnAvance ? "Fait en avance le " : "Fait le "}
-                            {new Date(soin.date).toLocaleDateString('fr-FR')}
+                            {jourAffiche(soin.date)}
                           </span>
                         )}
                       </div>
                     </TableCell>
                     <TableCell><Badge variant="outline">{libelleTypeSoin(soin.type)}</Badge></TableCell>
-                    <TableCell>{soin.lot?.nom || soin.animal?.nom || soin.animal?.identifiant || '-'}</TableCell>
+                    <TableCell>{soin.lot ? nomLot(soin.lot) : soin.animal ? nomAnimal(soin.animal) : '-'}</TableCell>
                     <TableCell>
                       <div>{soin.produit || '-'}</div>
                       {soin.nbInjections != null && soin.nbInjections > 1 && (
@@ -2507,15 +2577,15 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                               </span>
                               {injection.statut === "a_faire" ? (
                                 <>
-                                  <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" onClick={() => changerInjection(soin.id, injection, "realisee")}>Faite</Button>
-                                  <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" onClick={() => changerInjection(soin.id, injection, "annulee")}>Annuler</Button>
+                                  <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" disabled={!peutEcrire} onClick={() => changerInjection(soin.id, injection, "realisee")}>Faite</Button>
+                                  <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" disabled={!peutEcrire} onClick={() => changerInjection(soin.id, injection, "annulee")}>Annuler</Button>
                                 </>
                               ) : (
                                 <>
                                   {injection.statut === "realisee" && (
                                     <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" onClick={() => ouvrirDatation(soin.id, injection)} title={`Corriger la date réelle de l'injection n°${injection.numero}`}>Corriger la date</Button>
                                   )}
-                                  <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" onClick={() => changerInjection(soin.id, injection, "a_faire")}>Rouvrir</Button>
+                                  <Button type="button" variant="ghost" size="sm" className="h-6 px-1.5 text-[11px]" disabled={!peutEcrire} onClick={() => changerInjection(soin.id, injection, "a_faire")}>Rouvrir</Button>
                                 </>
                               )}
                             </div>
@@ -2539,9 +2609,9 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                           `inline-block w-11 text-center rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wide mr-1 ${actif ? "bg-amber-100 text-amber-800 border border-amber-300" : "bg-slate-100 text-slate-500 border border-slate-200"}`
                         return (
                           <div className="space-y-0.5 whitespace-nowrap">
-                            {rvLait && <div className={cls(rvLait)}><span className={badge(rvLait > auj)}>Lait</span>{rvLait.toLocaleDateString('fr-FR')}</div>}
-                            {rvOeufs && <div className={cls(rvOeufs)}><span className={badge(rvOeufs > auj)}>Œufs</span>{rvOeufs.toLocaleDateString('fr-FR')}</div>}
-                            {rvViande && <div className={cls(rvViande)}><span className={badge(rvViande > auj)}>Viande</span>{rvViande.toLocaleDateString('fr-FR')}</div>}
+                            {rvLait && <div className={cls(rvLait)}><span className={badge(rvLait > auj)}>Lait</span>{jourAffiche(rvLait)}</div>}
+                            {rvOeufs && <div className={cls(rvOeufs)}><span className={badge(rvOeufs > auj)}>Œufs</span>{jourAffiche(rvOeufs)}</div>}
+                            {rvViande && <div className={cls(rvViande)}><span className={badge(rvViande > auj)}>Viande</span>{jourAffiche(rvViande)}</div>}
                           </div>
                         )
                       })()}
@@ -2552,7 +2622,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                   </TableRow>
                   )
                 })}
-                {visibleSoins.length === 0 && <TableRow><TableCell colSpan={caps.delaisAttente ? 8 : 7} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : "Aucun soin enregistré"}</TableCell></TableRow>}
+                {visibleSoins.length === 0 && <TableRow><TableCell colSpan={caps.delaisAttente ? 8 : 7} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : listeVide("Aucun soin enregistré", { annee: periode === "exercice" && anneeExercice, selection: filterFait !== "all" || filiereSel !== "toutes" })}</TableCell></TableRow>}
               </TableBody>
             </Table>
             </div>
@@ -2562,14 +2632,12 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                 validation en un appui (ticket cmrz0tiph). */}
             <div className="lg:hidden divide-y">
               {visibleSoins.length === 0 ? (
-                <p className="text-center py-8 text-muted-foreground text-sm">{nonCharge ? LISTE_NON_CHARGEE : "Aucun soin enregistré"}</p>
+                <p className="text-center py-8 text-muted-foreground text-sm">{nonCharge ? LISTE_NON_CHARGEE : listeVide("Aucun soin enregistré", { annee: periode === "exercice" && anneeExercice, selection: filterFait !== "all" || filiereSel !== "toutes" })}</p>
               ) : visibleSoins.map((soin) => {
                 // Même règle que la vue tableau (QA cmsqlj7bn) : un soin fait
                 // s'affiche à sa date d'exécution, pas à sa date prévue.
                 const dateAffichee = soin.fait ? soin.date : (soin.datePrevue ?? soin.date)
-                const enRetard =
-                  !soin.fait && !!soin.datePrevue &&
-                  new Date(soin.datePrevue) < new Date(new Date().toDateString())
+                const enRetard = !soin.fait && new Date(dateAffichee) < new Date(new Date().toDateString())
                 const auj = new Date(new Date().toDateString())
                 const rvLait = remiseEnVente(soin.finAttenteLait)
                 const rvOeufs = remiseEnVente(soin.finAttenteOeufs ?? null)
@@ -2597,7 +2665,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                         </div>
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
-                        <Button variant="ghost" size="sm" onClick={() => toggleFait(soin.id, soin.fait)} title={titreCoche(etatProtocole(soin), soin)} className={classeCoche(etatProtocole(soin))}>
+                        <Button variant="ghost" size="sm" disabled={!peutEcrire} onClick={() => toggleFait(soin.id, soin.fait)} title={titreCoche(etatProtocole(soin), soin)} className={classeCoche(etatProtocole(soin))}>
                           <Check className="h-4 w-4" />
                         </Button>
                         <Button variant="ghost" size="sm" onClick={() => handleEditSoin(soin)} title="Modifier" className="text-slate-600">
@@ -2609,12 +2677,12 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                       </div>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                      <span className="text-muted-foreground">{new Date(dateAffichee).toLocaleDateString("fr-FR")}</span>
+                      <span className="text-muted-foreground">{jourAffiche(dateAffichee)}</span>
                       {enRetard && <span className="font-medium text-red-700 uppercase tracking-wide">En retard</span>}
                       {soin.cout ? <span className="text-muted-foreground">{formatMontant(soin.cout)}</span> : null}
-                      {rvLait && <span className={rvLait > auj ? "text-amber-700 font-medium" : "text-slate-500"}>Lait : {rvLait.toLocaleDateString("fr-FR")}</span>}
-                      {rvOeufs && <span className={rvOeufs > auj ? "text-amber-700 font-medium" : "text-slate-500"}>Œufs : {rvOeufs.toLocaleDateString("fr-FR")}</span>}
-                      {rvViande && <span className={rvViande > auj ? "text-amber-700 font-medium" : "text-slate-500"}>Viande : {rvViande.toLocaleDateString("fr-FR")}</span>}
+                      {rvLait && <span className={rvLait > auj ? "text-amber-700 font-medium" : "text-slate-500"}>Lait : {jourAffiche(rvLait)}</span>}
+                      {rvOeufs && <span className={rvOeufs > auj ? "text-amber-700 font-medium" : "text-slate-500"}>Œufs : {jourAffiche(rvOeufs)}</span>}
+                      {rvViande && <span className={rvViande > auj ? "text-amber-700 font-medium" : "text-slate-500"}>Viande : {jourAffiche(rvViande)}</span>}
                     </div>
                     {soin.injections?.length > 1 && (
                       <div className="mt-2 space-y-1.5 rounded-md bg-white/70 p-2">
@@ -2625,15 +2693,15 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
                             </span>
                             {injection.statut === "a_faire" ? (
                               <div className="flex gap-1 shrink-0">
-                                <Button type="button" variant="outline" size="sm" className="h-8 px-2 text-xs" onClick={() => changerInjection(soin.id, injection, "realisee")}>Injection faite</Button>
-                                <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => changerInjection(soin.id, injection, "annulee")}>Annuler</Button>
+                                <Button type="button" variant="outline" size="sm" className="h-8 px-2 text-xs" disabled={!peutEcrire} onClick={() => changerInjection(soin.id, injection, "realisee")}>Injection faite</Button>
+                                <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs" disabled={!peutEcrire} onClick={() => changerInjection(soin.id, injection, "annulee")}>Annuler</Button>
                               </div>
                             ) : (
                               <div className="flex gap-1 shrink-0">
                                 {injection.statut === "realisee" && (
                                   <Button type="button" variant="outline" size="sm" className="h-8 px-2 text-xs" onClick={() => ouvrirDatation(soin.id, injection)} title={`Corriger la date réelle de l'injection n°${injection.numero}`}>Corriger la date</Button>
                                 )}
-                                <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs" onClick={() => changerInjection(soin.id, injection, "a_faire")}>Rouvrir</Button>
+                                <Button type="button" variant="ghost" size="sm" className="h-8 px-2 text-xs" disabled={!peutEcrire} onClick={() => changerInjection(soin.id, injection, "a_faire")}>Rouvrir</Button>
                               </div>
                             )}
                           </div>
@@ -2647,6 +2715,7 @@ function SoinsSubTab({ initialAnimalId = null, initialOpen = false, year }: { in
             </div>
             </>
           )}
+          {!isLoading && <SuiteListe affichees={soins.length} total={totalSoins} nom="soins" onSuite={() => setLimiteSoins((n) => n + PAS_LISTE)} />}
         </CardContent>
       </Card>
     </div>

@@ -7,11 +7,15 @@
 
 import { Prisma } from '@prisma/client'
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
+import { PLAFOND_LISTE } from '@/lib/api/plafond-liste'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { FicheModifieeAilleurs, INCREMENT_VERSION, lireVersionLue, versionFichePerimee } from '@/lib/api/version-fiche'
 import { naissanceSchema } from '@/lib/validations/elevage-naissance'
+import { isAssignableAnimalLot } from '@/lib/elevage/animal-lot'
 import { erreurMereSortieAvantNaissance } from '@/lib/elevage/sortie-animal'
+import { apresDemain, MESSAGE_NAISSANCE_FUTURE } from '@/lib/interventions/date-realisee'
 import { jourCivilStocke } from '@/lib/jour-civil'
 import { jourChange, motifMiseBasAvantNaissanceMere, motifMiseBasAvantSaillie } from '@/lib/elevage/chronologie'
 
@@ -41,7 +45,7 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const annee = searchParams.get('annee')
     const filiere = searchParams.get('filiere')
-    const limit = parseInt(searchParams.get('limit') || '100')
+    const limit = Math.min(Math.max(parseInt(searchParams.get('limit') || '100') || 100, 1), PLAFOND_LISTE)
     const userId = session.user.id
 
     const where: Record<string, unknown> = { userId }
@@ -73,7 +77,7 @@ export async function GET(request: NextRequest) {
           lot: { select: { id: true, nom: true, especeAnimale: { select: { id: true, nom: true, filiere: true } } } },
           petits: { orderBy: { numero: 'asc' } },
         },
-        orderBy: { date: 'desc' },
+        orderBy: [{ date: 'desc' }, { id: 'desc' }],
         take: limit,
       }),
 
@@ -126,7 +130,16 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+function refusLotAutreEspece(): NextResponse {
+  return NextResponse.json(
+    { error: "Ce lot n'est pas de l'espèce de la mère : choisissez un autre lot pour les petits, ou aucun.", champ: 'lotId' },
+    { status: 422 },
+  )
+}
+
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -140,17 +153,22 @@ export async function POST(request: NextRequest) {
       )
     }
     const userId = session.user.id
+    if (parsed.data.date && apresDemain(parsed.data.date)) {
+      return NextResponse.json({ error: MESSAGE_NAISSANCE_FUTURE, champ: 'date' }, { status: 422 })
+    }
 
     // Audit élevage 2026-06-11 — validation tenant : la mère, le lot cible
     // et la saillie référencés doivent appartenir au user (avant : un POST
     // avec un lotId/saillieId arbitraire écrivait dans les données d'un
     // autre compte via tx.lotAnimaux.update / tx.saillie.update non scopés).
+    let especeMere: string | null = null
     if (parsed.data.mereId) {
       const mere = await prisma.animal.findFirst({
         where: { id: parsed.data.mereId, userId },
-        select: { id: true, statut: true, dateSortie: true, dateNaissance: true },
+        select: { id: true, statut: true, dateSortie: true, dateNaissance: true, especeAnimaleId: true },
       })
       if (!mere) return NextResponse.json({ error: 'Mère introuvable' }, { status: 404 })
+      especeMere = mere.especeAnimaleId
       // Ticket cmud1e386 — mise bas oubliée d'une mère sortie : acceptée si
       // antérieure à sa sortie, refusée sinon.
       const erreurSortie = erreurMereSortieAvantNaissance(mere, parsed.data.date ?? new Date())
@@ -165,13 +183,18 @@ export async function POST(request: NextRequest) {
         select: { id: true },
       })
       if (!lot) return NextResponse.json({ error: 'Lot introuvable' }, { status: 404 })
+      if (especeMere && !(await isAssignableAnimalLot(userId, parsed.data.lotId, especeMere, { lotConserve: true }))) return refusLotAutreEspece()
     }
     if (parsed.data.saillieId) {
       const saillie = await prisma.saillie.findFirst({
         where: { id: parsed.data.saillieId, userId },
-        select: { id: true, date: true },
+        select: { id: true, date: true, femelleId: true },
       })
       if (!saillie) return NextResponse.json({ error: 'Saillie introuvable' }, { status: 404 })
+      // La mise-bas d'une femelle ne clôt pas la saillie d'une autre.
+      if (parsed.data.mereId && saillie.femelleId !== parsed.data.mereId) {
+        return NextResponse.json({ error: "Cette saillie est celle d'une autre femelle : choisissez une saillie de la mère, ou aucune.", champ: 'saillieId' }, { status: 422 })
+      }
       // Une mise-bas ne clôt pas une saillie survenue après elle (équipe debug, D106).
       const refusSaillie = motifMiseBasAvantSaillie(parsed.data.date ?? new Date(), saillie.date)
       if (refusSaillie) return NextResponse.json({ error: refusSaillie, champ: 'saillieId' }, { status: 422 })
@@ -295,13 +318,20 @@ export async function PATCH(request: NextRequest) {
       )
     }
 
+    // Seulement si le jour change : une ancienne naissance mal datée garde ses notes corrigeables.
+    if (parsed.data.date && apresDemain(parsed.data.date) && jourChange(parsed.data.date, existing.date)) {
+      return NextResponse.json({ error: MESSAGE_NAISSANCE_FUTURE, champ: 'date' }, { status: 422 })
+    }
+
     // Audit élevage 2026-06-11 — validation tenant des références modifiées.
+    let especeMere: string | null = null
     if (parsed.data.mereId) {
       const mere = await prisma.animal.findFirst({
         where: { id: parsed.data.mereId, userId },
-        select: { id: true, statut: true, dateSortie: true, dateNaissance: true },
+        select: { id: true, statut: true, dateSortie: true, dateNaissance: true, especeAnimaleId: true },
       })
       if (!mere) return NextResponse.json({ error: 'Mère introuvable' }, { status: 404 })
+      especeMere = mere.especeAnimaleId
       // Ticket cmud1e386 — une mère sortie avant la mise bas est impossible.
       const erreurSortie = erreurMereSortieAvantNaissance(mere, parsed.data.date ?? existing.date)
       if (erreurSortie) return NextResponse.json({ error: erreurSortie }, { status: 400 })
@@ -317,6 +347,9 @@ export async function PATCH(request: NextRequest) {
         select: { id: true },
       })
       if (!lot) return NextResponse.json({ error: 'Lot introuvable' }, { status: 404 })
+      // Seulement si la mère ou le lot change : une ancienne naissance reste corrigeable.
+      const rattachementChange = parsed.data.lotId !== existing.lotId || parsed.data.mereId !== existing.mereId
+      if (especeMere && rattachementChange && !(await isAssignableAnimalLot(userId, parsed.data.lotId, especeMere, { lotConserve: true }))) return refusLotAutreEspece()
     }
 
     // Audit élevage 2026-06-11 — le POST crédite l'effectif du lot cible ;
@@ -330,10 +363,20 @@ export async function PATCH(request: NextRequest) {
       ? parsed.data.date
       : existing.date
 
-    // Une mise-bas rattachée à une saillie ne se redate pas avant elle (D106).
-    if (existing.saillieId && dateRetenue !== existing.date) {
-      const saillie = await prisma.saillie.findFirst({ where: { id: existing.saillieId, userId }, select: { date: true } })
-      const refusSaillie = saillie ? motifMiseBasAvantSaillie(dateRetenue, saillie.date) : null
+    // Une mise-bas rattachée à une saillie ne se redate pas avant elle (D106),
+    // et reste celle de la femelle saillie : la saillie resterait close pour une autre.
+    const mereChange = (parsed.data.mereId ?? null) !== existing.mereId
+    if (existing.saillieId && (dateRetenue !== existing.date || mereChange)) {
+      const saillie = await prisma.saillie.findFirst({ where: { id: existing.saillieId, userId }, select: { date: true, femelleId: true, femelle: { select: { nom: true, identifiant: true } } } })
+      if (saillie && mereChange && saillie.femelleId !== (parsed.data.mereId ?? null)) {
+        const femelle = saillie.femelle?.nom || saillie.femelle?.identifiant || `n° ${saillie.femelleId}`
+        return NextResponse.json({
+          error: `Cette mise bas clôt une saillie de ${femelle} : sa mère ne peut pas changer ici. Tant que ses petits n’ont pas de fiche, supprimez cette naissance (la saillie sera rouverte) et enregistrez-la pour la bonne mère ; sinon, corrigez la mère sur la fiche de chaque petit.`,
+          champ: 'mereId',
+          code: 'MISE_BAS_LIEE_A_UNE_SAILLIE',
+        }, { status: 409 })
+      }
+      const refusSaillie = saillie && dateRetenue !== existing.date ? motifMiseBasAvantSaillie(dateRetenue, saillie.date) : null
       if (refusSaillie) return NextResponse.json({ error: refusSaillie, champ: 'date' }, { status: 422 })
     }
 

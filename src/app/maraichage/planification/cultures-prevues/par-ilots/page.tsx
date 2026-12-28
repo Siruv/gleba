@@ -15,6 +15,7 @@ import { DataTable } from "@/components/tables/DataTable"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
+import { lienPlanche } from "@/lib/planches/lien"
 import { useAnneePlanification, useChargementPlanification } from "@/hooks/use-annee-planification"
 import {
   ErreurChargementPlanification,
@@ -22,9 +23,11 @@ import {
 } from "@/components/maraichage/SelecteurAnneePlanification"
 import { telechargerCsv, uneDecimale } from "../../export-csv"
 import { formatNombre } from "@/lib/format-utils"
+import { ListeRepliable } from "@/components/ui/liste-repliable"
 
 interface CulturePrevue {
   plancheId: string
+  plancheRef?: string | null
   ilot: string | null
   especeId: string | null
   especeNom?: string | null
@@ -62,7 +65,7 @@ const columns: ColumnDef<CulturePrevue>[] = [
     // lien vers une fiche planche inexistante.
     cell: ({ row }) =>
       row.original.plancheId ? (
-        <Link href={`/maraichage/planches/${encodeURIComponent(row.original.plancheId)}`}>
+        <Link href={lienPlanche(row.original)}>
           <Badge variant="secondary" className="cursor-pointer hover:bg-slate-200">
             {row.original.plancheId}
           </Badge>
@@ -145,10 +148,10 @@ function CulturesPrevuesParIlotsContent() {
   const data = resultat?.data ?? AUCUNE_CULTURE
   const stats = resultat?.stats ?? STATS_VIDES
 
-  const handleExport = () => {
+  const handleExport = (lignes: CulturePrevue[]) => {
     telechargerCsv(`cultures-prevues-ilots-${annee}.csv`, [
       ["Îlot", "Planche", "Espèce", "S.Semis", "S.Plantation", "S.Récolte", "Surface (m2)", "Statut"],
-      ...data.map((c) => [
+      ...lignes.map((c) => [
         c.ilot || "Sans îlot",
         c.plancheId,
         c.especeNom ?? c.especeId ?? "",
@@ -181,11 +184,11 @@ function CulturesPrevuesParIlotsContent() {
         {/* Responsive 360px — badges îlots + select ne tiennent pas sur une ligne */}
         <div className="flex items-center gap-4 flex-wrap">
           <div className="flex items-center gap-2 text-sm flex-wrap">
-            {Object.entries(stats.parIlot).slice(0, 3).map(([ilot, count]) => (
+            <ListeRepliable elements={Object.entries(stats.parIlot)} limite={3} nom="îlots">{([ilot, count]) => (
               <Badge key={ilot} variant="outline">
                 {ilot}: {count}
               </Badge>
-            ))}
+            )}</ListeRepliable>
           </div>
           <SelecteurAnneePlanification annee={annee} annees={annees} onChange={definirAnnee} />
         </div>

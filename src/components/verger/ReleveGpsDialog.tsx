@@ -19,10 +19,9 @@ import {
 import { Button } from "@/components/ui/button"
 import { useToast } from "@/hooks/use-toast"
 import { geolocationErrorMessage, roundCoord } from "@/lib/geolocation"
+import { detailArbre, type ArbreChoix } from "@/lib/verger/choix-arbre"
 
-export interface ArbreAReleve {
-  id: number
-  nom: string
+export interface ArbreAReleve extends ArbreChoix {
   espece: string | null
   variete: string | null
 }
@@ -33,7 +32,15 @@ interface ReleveGpsDialogProps {
   /** Arbres sans coordonnées, dans l'ordre de relevé. */
   arbres: ArbreAReleve[]
   /** Notifié après chaque enregistrement réussi (mise à jour de la liste parent). */
-  onSaved: (arbreId: number, lat: number, lng: number) => void
+  onSaved: (arbreId: number, fiche: FicheReleve) => void
+}
+
+/** Ce que le relevé a réellement écrit : la position, et la parcelle qu'elle a pu désigner. */
+export interface FicheReleve {
+  gpsLat: number
+  gpsLng: number
+  parcelleGeoId?: string | null
+  parcelleGeo?: { id: string; nom: string } | null
 }
 
 interface LiveFix {
@@ -68,18 +75,24 @@ export function ReleveGpsDialog({ open, onOpenChange, arbres, onSaved }: ReleveG
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  // Position en continu tant que la modale est ouverte : la précision
-  // s'affine pendant qu'on marche, pas de démarrage GPS à froid par arbre.
+  const current = index < queue.length ? queue[index] : null
+  const arbreCourant = open ? current?.id ?? null : null
+
+  // Position en continu, reprise à chaque arbre : une mesure prise au pied du
+  // précédent, ou d'avant la perte du signal, ne vaut jamais pour celui-ci.
+  // Tant qu'aucune mesure neuve n'arrive, le bouton reste inactif.
   React.useEffect(() => {
-    if (!open) return
+    setFix(null)
+    setGeoError(null)
+    if (arbreCourant === null) return
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGeoError("La géolocalisation n'est pas supportée par votre navigateur.")
       return
     }
-    setGeoError(null)
-    setFix(null)
+    let actif = true
     const watchId = navigator.geolocation.watchPosition(
       (position) => {
+        if (!actif) return
         setGeoError(null)
         setFix({
           lat: position.coords.latitude,
@@ -87,13 +100,19 @@ export function ReleveGpsDialog({ open, onOpenChange, arbres, onSaved }: ReleveG
           accuracy: position.coords.accuracy,
         })
       },
-      (error) => setGeoError(geolocationErrorMessage(error)),
+      (error) => {
+        if (!actif) return
+        setFix(null)
+        setGeoError(geolocationErrorMessage(error))
+      },
       { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
     )
-    return () => navigator.geolocation.clearWatch(watchId)
-  }, [open])
+    return () => {
+      actif = false
+      navigator.geolocation.clearWatch(watchId)
+    }
+  }, [arbreCourant])
 
-  const current = index < queue.length ? queue[index] : null
   const done = queue.length > 0 && index >= queue.length
 
   const handleSave = async () => {
@@ -109,7 +128,12 @@ export function ReleveGpsDialog({ open, onOpenChange, arbres, onSaved }: ReleveG
         body: JSON.stringify({ gpsLat: lat, gpsLng: lng }),
       })
       if (!res.ok) throw new Error("save failed")
-      onSaved(current.id, lat, lng)
+      const ecrite = await res.json().catch(() => null) as Partial<FicheReleve> | null
+      onSaved(current.id, {
+        gpsLat: lat,
+        gpsLng: lng,
+        ...(ecrite && "parcelleGeoId" in ecrite ? { parcelleGeoId: ecrite.parcelleGeoId, parcelleGeo: ecrite.parcelleGeo ?? null } : {}),
+      })
       setSavedCount((c) => c + 1)
       setIndex((i) => i + 1)
     } catch {
@@ -132,14 +156,16 @@ export function ReleveGpsDialog({ open, onOpenChange, arbres, onSaved }: ReleveG
             Relevé GPS en série
           </DialogTitle>
           <DialogDescription>
-            Placez-vous au pied de chaque arbre, attendez une bonne précision, puis
-            enregistrez. Les positions déjà enregistrées sont conservées si vous fermez.
+            Le relevé suit les arbres choisis, dans l’ordre de la liste, sans repasser ceux
+            qui ont déjà des coordonnées. Placez-vous
+            au pied de chaque arbre, attendez une bonne précision, puis enregistrez. Les
+            positions déjà enregistrées sont conservées si vous fermez.
           </DialogDescription>
         </DialogHeader>
 
         {queue.length === 0 ? (
           <p className="text-sm text-muted-foreground py-4">
-            Tous vos arbres ont déjà des coordonnées GPS. 🎉
+            Tous les arbres choisis ont déjà des coordonnées GPS.
           </p>
         ) : done ? (
           <div className="space-y-4 py-2">
@@ -184,11 +210,9 @@ export function ReleveGpsDialog({ open, onOpenChange, arbres, onSaved }: ReleveG
             {/* Arbre courant */}
             <div className="rounded-lg border bg-lime-50/50 border-lime-200 px-3 py-2.5">
               <p className="font-semibold">{current.nom}</p>
-              {(current.espece || current.variete) && (
-                <p className="text-sm text-muted-foreground">
-                  {[current.espece, current.variete].filter(Boolean).join(" — ")}
-                </p>
-              )}
+              <p className="text-sm text-muted-foreground">
+                {[current.espece, detailArbre(current)].filter(Boolean).join(", ")}
+              </p>
             </div>
 
             {/* Position live */}

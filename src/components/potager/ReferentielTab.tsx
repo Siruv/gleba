@@ -5,6 +5,7 @@
  */
 
 import * as React from "react"
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
 import { useExploitation } from "@/hooks/use-exploitation"
 import { useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
@@ -24,6 +25,7 @@ import {
   type FiltreOrigineValue,
 } from "@/components/referentiel/catalogue-communaute"
 import { formatRendement, libelleTypeEspece } from "@/lib/validations/espece"
+import { MentionVariete } from "@/components/referentiel/MentionVariete"
 import { lienVarieteFicheEspece } from "@/lib/especes/fiche-url"
 import { filtrerEspecesParRecherche, type VarieteRecherchable } from "@/lib/especes/recherche-varietes"
 
@@ -87,7 +89,9 @@ function BesoinsEau({ val }: { val: number | null }) {
 
 const columns: ColumnDef<EspeceWithRelations>[] = [
   {
-    accessorKey: "id",
+    // La recherche et le tri portent sur le nom affiché, pas sur la clé.
+    id: "espece",
+    accessorFn: (espece) => espece.nom ?? espece.id,
     header: "Espèce",
     cell: ({ row }) => {
       const espece = row.original
@@ -101,11 +105,7 @@ const columns: ColumnDef<EspeceWithRelations>[] = [
             <div className="w-3 h-3 rounded-full" style={{ backgroundColor: couleur }} />
           )}
           <span className="font-medium">{espece.nom ?? espece.id}</span>
-          {espece.varieteTrouvee && (
-            <Badge variant="outline" className="text-xs font-normal">
-              variété : {espece.varieteTrouvee.nom ?? espece.varieteTrouvee.id}
-            </Badge>
-          )}
+          <MentionVariete variete={espece.varieteTrouvee} />
         </div>
       )
     },
@@ -202,23 +202,27 @@ export function ReferentielTab({ year }: ReferentielTabProps) {
   // aussi une espèce par le nom d'une de ses variétés.
   const [recherche, setRecherche] = React.useState("")
 
+  const derniereDemande = useDerniereDemande()
   const fetchData = React.useCallback(async () => {
+    const actuelle = derniereDemande()
     setIsLoading(true)
     try {
-      const response = await fetch(`/api/especes?pageSize=500&annee=${year}`)
+      const response = await fetch(`/api/especes?pageSize=500&annee=${year}&varietes=1`)
       if (!response.ok) throw new Error("Erreur")
       const result = await response.json()
+      if (!actuelle()) return
       const items = Array.isArray(result) ? result : result.data || []
       setData(items)
       setFilteredData(items)
       setEchec(false)
     } catch {
+      if (!actuelle()) return
       setEchec(true)
       toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les espèces" })
     } finally {
-      setIsLoading(false)
+      if (actuelle()) setIsLoading(false)
     }
-  }, [toast, year])
+  }, [toast, year, derniereDemande])
 
   React.useEffect(() => {
     fetchData()
@@ -290,7 +294,7 @@ export function ReferentielTab({ year }: ReferentielTabProps) {
           )
         }
         onRowEdit={(row) => router.push(`/maraichage/especes/${encodeURIComponent(row.id)}`)}
-        searchPlaceholder="Rechercher une espèce..."
+        searchPlaceholder="Espèce ou variété..."
         emptyMessage={echec ? "Les espèces n’ont pas pu être chargées. Utilisez Actualiser pour réessayer." : "Aucune espèce trouvée."}
       />
     </div>

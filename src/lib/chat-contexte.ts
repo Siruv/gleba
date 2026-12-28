@@ -1,4 +1,5 @@
 import prisma from "@/lib/prisma"
+import { formatNombre } from "@/lib/format-utils"
 
 export async function construireContexteMeteo(userId: string): Promise<string | null> {
   try {
@@ -33,7 +34,7 @@ export async function construireContexteMeteo(userId: string): Promise<string | 
             : "Actuelle : Données indisponibles."
           const previsions = forecast.daily.map(
             (jour) =>
-              `- ${jour.date} : ${Math.round(jour.tempMin)}°C / ${Math.round(jour.tempMax)}°C, précipitations ${jour.precipitation.toFixed(1)} mm (probabilité ${jour.precipitationProba}%)`
+              `- ${jour.date} : ${Math.round(jour.tempMin)}°C / ${Math.round(jour.tempMax)}°C, précipitations ${formatNombre(jour.precipitation, 1)} mm (probabilité ${jour.precipitationProba}%)`
           )
 
           return [

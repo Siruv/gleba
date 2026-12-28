@@ -7,6 +7,8 @@
 import * as React from "react"
 import { Suspense } from "react"
 import Link from "next/link"
+import { ModeSemisDeduit } from "@/components/maraichage/ModeSemisDeduit"
+import { ListeRepliable } from "@/components/ui/liste-repliable"
 import { useAnneePlanification, useChargementPlanification } from "@/hooks/use-annee-planification"
 import {
   ErreurChargementPlanification,
@@ -21,9 +23,11 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { lienPlanche } from "@/lib/planches/lien"
 
 interface BesoinPlant {
   especeId: string
+  modeDeduit?: boolean
   especeNom?: string
   especeCouleur: string | null
   varieteId: string | null
@@ -32,7 +36,7 @@ interface BesoinPlant {
   semainePlantation: number | null
   stockActuel: number
   aCommander: number
-  cultures: { plancheId: string; surface: number; nbPlants: number }[]
+  cultures: { plancheId: string; plancheRef?: string | null; surface: number; nbPlants: number }[]
 }
 
 interface Stats {
@@ -136,9 +140,9 @@ const columns: ColumnDef<BesoinPlant>[] = [
           {/* Deux cultures d'une même ligne peuvent partager une planche, ou
               n'en avoir aucune : la clé porte le rang, et une culture sans
               planche n'a ni badge vide ni lien vers une fiche inexistante. */}
-          {cultures.slice(0, 4).map((c, i) =>
-            c.plancheId ? (
-              <Link key={`${c.plancheId}-${i}`} href={`/maraichage/planches/${encodeURIComponent(c.plancheId)}`}>
+          <ListeRepliable elements={cultures} limite={4} nom="planches">
+            {(c, i) => c.plancheId ? (
+              <Link key={`${c.plancheId}-${i}`} href={lienPlanche(c)}>
                 <Badge variant="secondary" className="text-xs cursor-pointer hover:bg-slate-200">
                   {c.plancheId} ({c.nbPlants})
                 </Badge>
@@ -147,13 +151,8 @@ const columns: ColumnDef<BesoinPlant>[] = [
               <Badge key={`sans-planche-${i}`} variant="secondary" className="text-xs">
                 sans planche ({c.nbPlants})
               </Badge>
-            ),
-          )}
-          {cultures.length > 4 && (
-            <Badge variant="outline" className="text-xs">
-              +{cultures.length - 4}
-            </Badge>
-          )}
+            )}
+          </ListeRepliable>
         </div>
       )
     },
@@ -161,6 +160,7 @@ const columns: ColumnDef<BesoinPlant>[] = [
 ]
 
 const AUCUN_BESOIN: BesoinPlant[] = []
+const nomsDistincts = (lignes: BesoinPlant[]) => [...new Set(lignes.map((b) => b.especeNom ?? b.especeId))]
 
 function PlantsContent() {
   // QA cmswwu5cc — l'année du hub Planification vit dans une seule source
@@ -178,10 +178,10 @@ function PlantsContent() {
   const data = resultat?.data ?? AUCUN_BESOIN
   const stats = resultat?.stats ?? null
 
-  const handleExport = () => {
+  const handleExport = (lignes: BesoinPlant[]) => {
     telechargerCsv(`plants-necessaires-${annee}.csv`, [
       ["Espèce", "Variété", "Semaine plantation", "Nb plants", "Stock", "À commander", "Planches"],
-      ...data.map((b) => [
+      ...lignes.map((b) => [
         b.especeNom ?? b.especeId,
         b.varieteNom ?? b.varieteId ?? "",
         b.semainePlantation?.toString() || "",
@@ -272,6 +272,8 @@ function PlantsContent() {
             «&nbsp;À commander&nbsp;» ajoute 10&nbsp;% de marge pour les pertes, puis déduit le stock de plants.
           </p>
         </div>
+
+        <ModeSemisDeduit enPlants={nomsDistincts(data.filter((b) => b.modeDeduit))} />
 
         {erreur && (
           <ErreurChargementPlanification

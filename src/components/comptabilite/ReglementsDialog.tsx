@@ -1,7 +1,7 @@
 'use client'
 import { formatJourPiece } from "@/lib/facture-regles"
 import * as React from 'react'
-import { useSession } from 'next-auth/react'
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -17,6 +17,7 @@ import {
 import { MODES_REGLEMENT } from '@/lib/validations/reglement'
 import { todayLocalISO } from '@/lib/format-utils'
 import type { TypeCibleReglement } from '@/lib/comptabilite/cle-reglement'
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 interface LigneReglement {
   id: string
   montant: number
@@ -90,26 +91,35 @@ export function ReglementsDialog({
     [charge, setCharge] = React.useState(false),
     [enCours, setEnCours] = React.useState(false)
   const [annuler, setAnnuler] = React.useState<string | null>(null),
-    [motif, setMotif] = React.useState('')
+    [motif, setMotif] = React.useState(''),
+    [natureAnnulation, setNatureAnnulation] = React.useState<'erreur' | 'rejet'>('erreur')
   // Correction en place de la référence et de la note : aucune écriture.
   const [aCorriger, setACorriger] = React.useState<LigneReglement | null>(null),
     [referenceCorrigee, setReferenceCorrigee] = React.useState(''),
     [noteCorrigee, setNoteCorrigee] = React.useState('')
-  const { data: session } = useSession()
-  const lectureSeule =
-    session?.user.peutEcrireExploitation === false || Boolean(session?.user.impersonatedBy)
+  // Refus d'un envoi, à part d'une lecture en échec : il s'efface à la correction.
+  const [refus, setRefus] = React.useState<string | null>(null)
+  const message = React.useRef<HTMLParagraphElement>(null)
+  // Les boutons sont sous le formulaire et l'historique : le refus vient à l'écran.
+  React.useEffect(() => { if (refus) message.current?.focus() }, [refus])
+  // La session du navigateur ne porte pas le droit d'écrire : la garde ne servait à rien.
+  const lectureSeule = !usePeutEcrire()
   const argent = (v: number) =>
     new Intl.NumberFormat('fr-FR', { style: 'currency', currency: suivi?.devise || 'EUR' }).format(
       v,
     )
+  const derniereDemande = useDerniereDemande()
   const charger = React.useCallback(async () => {
+    const actuelle = derniereDemande()
     setCharge(true)
     setErreur(null)
+    setRefus(null)
     try {
       const r = await fetch(
         '/api/comptabilite/reglements?' + new URLSearchParams({ type, id: String(id) }),
       )
       const d = await r.json()
+      if (!actuelle()) return
       if (!r.ok) throw new Error(d.error || 'Chargement impossible.')
       setSuivi(d)
       setMontant(
@@ -117,11 +127,12 @@ export function ReglementsDialog({
       )
       setHistorique(!d.detaille && d.historiquePaye)
     } catch (e) {
+      if (!actuelle()) return
       setErreur(e instanceof Error ? e.message : 'Chargement impossible.')
     } finally {
-      setCharge(false)
+      if (actuelle()) setCharge(false)
     }
-  }, [id, type])
+  }, [id, type, derniereDemande])
   React.useEffect(() => {
     if (ouvert) {
       void charger()
@@ -139,7 +150,7 @@ export function ReglementsDialog({
     event.preventDefault()
     if (!suivi) return
     setEnCours(true)
-    setErreur(null)
+    setRefus(null)
     try {
       const r = await fetch('/api/comptabilite/reglements', {
         method: 'POST',
@@ -147,6 +158,7 @@ export function ReglementsDialog({
         body: JSON.stringify({
           ...suivi.cible,
           montant,
+          devise: suivi.devise,
           date,
           modeReglement: mode,
           reference,
@@ -165,7 +177,7 @@ export function ReglementsDialog({
       await charger()
       onChange?.()
     } catch (e) {
-      setErreur(e instanceof Error ? e.message : 'Enregistrement impossible.')
+      setRefus(e instanceof Error ? e.message : 'Enregistrement impossible.')
     } finally {
       setEnCours(false)
     }
@@ -173,7 +185,7 @@ export function ReglementsDialog({
   const confirmerCorrection = async () => {
     if (!aCorriger) return
     setEnCours(true)
-    setErreur(null)
+    setRefus(null)
     try {
       const r = await fetch('/api/comptabilite/reglements', {
         method: 'PATCH',
@@ -192,19 +204,19 @@ export function ReglementsDialog({
       await charger()
       onChange?.()
     } catch (e) {
-      setErreur(e instanceof Error ? e.message : 'Correction impossible.')
+      setRefus(e instanceof Error ? e.message : 'Correction impossible.')
     } finally {
       setEnCours(false)
     }
   }
   const confirmerAnnulation = async () => {
     setEnCours(true)
-    setErreur(null)
+    setRefus(null)
     try {
       const r = await fetch('/api/comptabilite/reglements', {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: annuler, motif }),
+        body: JSON.stringify({ id: annuler, motif, nature: natureAnnulation }),
       })
       const d = await r.json()
       if (!r.ok) throw new Error(d.error || 'Annulation impossible.')
@@ -213,7 +225,7 @@ export function ReglementsDialog({
       await charger()
       onChange?.()
     } catch (e) {
-      setErreur(e instanceof Error ? e.message : 'Annulation impossible.')
+      setRefus(e instanceof Error ? e.message : 'Annulation impossible.')
     } finally {
       setEnCours(false)
     }
@@ -234,9 +246,9 @@ export function ReglementsDialog({
             {suivi?.libelle || 'Historique des versements, références et rapprochement.'}
           </DialogDescription>
         </DialogHeader>
-        {erreur && (
-          <p role="alert" className="rounded bg-red-50 p-3 text-sm text-red-800">
-            {erreur}
+        {(refus || erreur) && (
+          <p ref={message} tabIndex={-1} role="alert" className="rounded bg-red-50 p-3 text-sm text-red-800">
+            {refus || erreur}
           </p>
         )}
         {charge && <p className="text-sm">Chargement…</p>}
@@ -268,7 +280,7 @@ export function ReglementsDialog({
               </p>
             )}
             {!lectureSeule && (
-              <form onSubmit={enregistrer} className="space-y-3 border-t pt-3">
+              <form onSubmit={enregistrer} onChange={() => setRefus(null)} className="space-y-3 border-t pt-3">
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div>
                     <Label htmlFor={'reg-montant-' + id}>
@@ -392,6 +404,7 @@ export function ReglementsDialog({
                             variant="ghost"
                             disabled={enCours}
                             onClick={() => {
+                              setRefus(null)
                               setAnnuler(null)
                               setACorriger(r)
                               setReferenceCorrigee(r.reference ?? '')
@@ -406,9 +419,11 @@ export function ReglementsDialog({
                             variant="ghost"
                             disabled={enCours}
                             onClick={() => {
+                              setRefus(null)
                               setACorriger(null)
                               setAnnuler(r.id)
                               setMotif('')
+                              setNatureAnnulation('erreur')
                             }}
                           >
                             Annuler la saisie
@@ -456,7 +471,12 @@ export function ReglementsDialog({
             )}
             {annuler && (
               <div className="space-y-2 rounded border border-amber-300 p-3">
-                <Label htmlFor="annulation-reglement">Motif de correction de cette saisie</Label>
+                <Label htmlFor="annulation-nature">Que s’est-il passé ?</Label>
+                <SelectNatif id="annulation-nature" value={natureAnnulation} onChange={(e) => setNatureAnnulation(e.target.value === 'rejet' ? 'rejet' : 'erreur')}>
+                  <option value="erreur">La saisie était fausse (montant, date ou pièce)</option>
+                  <option value="rejet">Le paiement a été rejeté (chèque sans provision, virement refusé)</option>
+                </SelectNatif>
+                <Label htmlFor="annulation-reglement">Motif</Label>
                 <Input
                   id="annulation-reglement"
                   value={motif}

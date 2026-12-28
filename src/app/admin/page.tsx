@@ -2,6 +2,7 @@
  * Dashboard Admin
  */
 
+import { jourAffiche } from "@/lib/jour-civil"
 import { requireAdmin } from "@/lib/auth-utils"
 import prisma from "@/lib/prisma"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -327,7 +328,7 @@ export default async function AdminPage() {
                       {user.role === "ADMIN" && (
                         <Shield className="inline h-3 w-3 mr-1 text-amber-500" />
                       )}
-                      {new Date(user.createdAt).toLocaleDateString("fr-FR")}
+                      {jourAffiche(user.createdAt)}
                     </span>
                   </li>
                 ))}

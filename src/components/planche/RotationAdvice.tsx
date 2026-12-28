@@ -21,22 +21,26 @@ export function RotationAdvice({ plancheId, year }: RotationAdviceProps) {
   const targetYear = year || new Date().getFullYear()
 
   useEffect(() => {
+    // Le conseil d'une autre année ou d'une autre planche, arrivé après coup, est écarté.
+    let perimee = false
     async function fetchAdvice() {
       try {
         setLoading(true)
+        setError(null)
         const res = await fetch(
           `/api/planches/${encodeURIComponent(plancheId)}/rotation-advice?year=${targetYear}`
         )
         if (!res.ok) throw new Error('Erreur lors du chargement')
         const data = await res.json()
-        setAdvice(data)
+        if (!perimee) setAdvice(data)
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Erreur inconnue')
+        if (!perimee) setError(err instanceof Error ? err.message : 'Erreur inconnue')
       } finally {
-        setLoading(false)
+        if (!perimee) setLoading(false)
       }
     }
     fetchAdvice()
+    return () => { perimee = true }
   }, [plancheId, targetYear])
 
   if (loading) {
@@ -231,6 +235,8 @@ export function RotationAdviceCompact({
   const targetYear = year || new Date().getFullYear()
 
   useEffect(() => {
+    // La réponse lente de l'espèce choisie avant ne remplace pas celle affichée.
+    let actuelle = true
     async function fetchAdvice() {
       try {
         setLoading(true)
@@ -244,16 +250,18 @@ export function RotationAdviceCompact({
         const res = await fetch(url)
         if (!res.ok) throw new Error(`Lecture impossible (${res.status})`)
         const data = await res.json()
+        if (!actuelle) return
         setAdvice(data)
         onAdviceLoaded?.(data)
       } catch {
         // Sans réponse, aucun conseil : celui de l'espèce choisie avant restait affiché.
-        setAdvice(null)
+        if (actuelle) setAdvice(null)
       } finally {
-        setLoading(false)
+        if (actuelle) setLoading(false)
       }
     }
     fetchAdvice()
+    return () => { actuelle = false }
   }, [plancheId, especeId, targetYear, onAdviceLoaded])
 
   if (loading || !advice) return null

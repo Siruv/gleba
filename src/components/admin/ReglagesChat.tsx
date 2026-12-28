@@ -245,7 +245,7 @@ export function ReglagesChat() {
     setModelesMistralChargement(true)
     let annule = false
     fetch("/api/admin/chat/mistral-models", { cache: "no-store" })
-      .then((r) => r.json())
+      .then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
       .then((data) => {
         if (annule) return
         if (data && Array.isArray(data.modeles)) {
@@ -271,7 +271,7 @@ export function ReglagesChat() {
     _setModelesGeneriquesChargement(true)
     let annule = false
     fetch(`/api/admin/chat/models?provider=${providerValide}`, { cache: "no-store" })
-      .then((r) => r.json())
+      .then((r) => r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`)))
       .then((data) => {
         if (annule) return
         if (data && Array.isArray(data.modeles)) _setModelesGeneriques(data.modeles)

@@ -4,7 +4,6 @@ import * as React from 'react'
 import Link from 'next/link'
 import { FAMILLES_VIREMENT as VIREMENTS } from '@/lib/comptabilite/banque/familles-virement'
 import { octetsEnBase64 } from '@/lib/comptabilite/banque/decodage-releve'
-import { useSession } from 'next-auth/react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -21,6 +20,8 @@ import { MODES_REGLEMENT } from '@/lib/validations/reglement'
 import { ReglementsDialog } from '@/components/comptabilite/ReglementsDialog'
 import { useCandidatsBancaires } from '@/components/comptabilite/use-candidats-bancaires'
 import type { TypeCibleReglement } from '@/lib/comptabilite/cle-reglement'
+import { confirmDialog } from "@/lib/global-dialog"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 interface Compte {
   id: string
   nom: string
@@ -41,6 +42,8 @@ interface Connexion {
 interface Operation {
   virementId: string | null
   virementRapproche: boolean
+  especes: boolean
+  reglements: Array<{ id: string; libelle: string; montant: number }>
   id: string
   compteId: string
   date: string
@@ -98,9 +101,8 @@ interface Donnees {
 const argent = (n: number, devise = 'EUR') =>
   new Intl.NumberFormat('fr-FR', { style: 'currency', currency: devise }).format(n)
 export default function BanquePage() {
-  const { data: session } = useSession(),
-    lectureSeule =
-      session?.user.peutEcrireExploitation === false || Boolean(session?.user.impersonatedBy)
+  // La session du navigateur ne porte pas le droit d'écrire : la garde ne servait à rien.
+  const lectureSeule = !usePeutEcrire()
   const [donnees, setDonnees] = React.useState<Donnees | null>(null),
     [compteId, setCompteId] = React.useState(''),
     [charge, setCharge] = React.useState(false),
@@ -324,6 +326,16 @@ export default function BanquePage() {
       setOperation(null)
       setMessage('Rapprochement enregistré, reste à payer actualisé.')
     })
+  const defaireReglement = async (o: Operation, r: Operation['reglements'][number]) => {
+    if (!(await confirmDialog(
+      `« ${r.libelle} » reste réglé, à la même date et du même montant. Seul son lien avec la ligne « ${o.libelle} » du ${formatJourPiece(o.date)} est retiré.`,
+      { title: 'Défaire ce rapprochement ?', confirmLabel: 'Défaire le lien' },
+    ))) return
+    await executer(async () => {
+      await action({ action: 'defaire-rapprochement', operationId: o.id, reglementId: r.id })
+      setMessage('Lien défait. Le règlement et la ligne bancaire sont de nouveau proposés au rapprochement.')
+    })
+  }
   const importer = (file?: File) =>
     executer(async () => {
       if (!file || !compteId) throw new Error('Choisissez d’abord le compte du relevé.')
@@ -335,7 +347,8 @@ export default function BanquePage() {
         nomFichier: file.name,
       })
       setMessage(
-        d.importees + ' opérations importées, ' + d.dejaPresentes + ' déjà présentes.',
+        d.importees + ' opérations importées, ' + d.dejaPresentes + ' déjà présentes.'
+          + (d.corrigees ? ' ' + d.corrigees + (d.corrigees > 1 ? ' lignes importées' : ' ligne importée') + ' auparavant dans le mauvais sens : ' + (d.corrigees > 1 ? 'elles sont redressées.' : 'elle est redressée.') : ''),
       )
     })
   return (
@@ -356,7 +369,8 @@ export default function BanquePage() {
           </Button>
         </div>
       </header>
-      {erreur && (
+      {/* Une fenêtre ouverte montre elle-même son refus. */}
+      {erreur && !dialogStripe && !operation && !virement && !exclusion && (
         <p
           role="alert"
           className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800"
@@ -545,7 +559,7 @@ export default function BanquePage() {
                     <Button
                       variant="outline"
                       disabled={!donnees.configuration.chiffrementDisponible || enCours}
-                      onClick={() => setDialogStripe(true)}
+                      onClick={() => { setErreur(null); setDialogStripe(true) }}
                     >
                       Connecter avec une clé restreinte
                     </Button>
@@ -621,7 +635,7 @@ export default function BanquePage() {
                 )}
               </div>
               <p className="text-xs text-muted-foreground">
-                CSV UTF-8 : Date, Libellé, Montant (ou Débit et Crédit), Référence facultative.
+                CSV UTF-8 : Date, Libellé, Montant signé (ou Débit et Crédit, ou Montant et Sens), Référence facultative.
                 Sans référence bancaire, vérifiez les lignes identiques entre plusieurs
                 relevés.
               </p>
@@ -681,6 +695,44 @@ export default function BanquePage() {
                                 Défaire le rapprochement
                               </Button>
                             )}
+                            {o.especes && !lectureSeule && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={enCours || charge}
+                                onClick={() =>
+                                  executer(async () => {
+                                    await action({ action: 'especes', operationId: o.id, annuler: true })
+                                    setMessage('Ce mouvement est de nouveau disponible pour le rapprochement.')
+                                  })
+                                }
+                              >
+                                Ce n’était pas des espèces
+                              </Button>
+                            )}
+                            {o.reglements.length > 0 && (
+                              <ul className="w-full space-y-1 text-xs">
+                                {o.reglements.map((r) => (
+                                  <li key={r.id} className="flex flex-wrap items-center gap-x-2">
+                                    <span className="min-w-0 break-words">
+                                      {r.libelle} · {argent(r.montant, compte(o.compteId)?.devise)}
+                                    </span>
+                                    {!lectureSeule && (
+                                      <Button
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-auto px-2 py-1 text-xs underline"
+                                        disabled={enCours || charge}
+                                        aria-label={`Défaire le rapprochement de ${r.libelle}`}
+                                        onClick={() => void defaireReglement(o, r)}
+                                      >
+                                        Défaire le lien
+                                      </Button>
+                                    )}
+                                  </li>
+                                ))}
+                              </ul>
+                            )}
                             {o.aVerifier ? (
                               <>
                                 <span className="text-amber-800">
@@ -729,7 +781,7 @@ export default function BanquePage() {
                               <>
                                 {o.restePrincipal === 0 && o.resteFrais === 0 ? (
                                   <span className="text-green-700">
-                                    {o.virementRapproche ? 'Virement rapproché' : 'Rapprochée'}
+                                    {o.especes ? (o.brut > 0 ? 'Dépôt d’espèces' : 'Retrait d’espèces') : o.virementRapproche ? 'Virement rapproché' : 'Rapprochée'}
                                   </span>
                                 ) : (
                                   <>
@@ -767,12 +819,32 @@ export default function BanquePage() {
                                           variant="outline"
                                           disabled={enCours || charge}
                                           onClick={() => {
+                                            setErreur(null)
                                             setVirement(o)
                                             setRechercheVirement('')
                                             setContrepartie('')
                                           }}
                                         >
                                           Virement entre comptes
+                                        </Button>
+                                      )}
+                                    {o.famille === 'releve' &&
+                                      compte(o.compteId)?.source === 'releve' &&
+                                      !lectureSeule &&
+                                      !o.reglements.length &&
+                                      o.restePrincipal > 0 && (
+                                        <Button
+                                          size="sm"
+                                          variant="outline"
+                                          disabled={enCours || charge}
+                                          onClick={() =>
+                                            executer(async () => {
+                                              await action({ action: 'especes', operationId: o.id })
+                                              setMessage('Mouvement noté entre la caisse et la banque, sans recette ni dépense.')
+                                            })
+                                          }
+                                        >
+                                          {o.brut > 0 ? 'Dépôt d’espèces' : 'Retrait d’espèces'}
                                         </Button>
                                       )}
                                     {!lectureSeule &&
@@ -786,6 +858,7 @@ export default function BanquePage() {
                                           variant="ghost"
                                           disabled={enCours || charge}
                                           onClick={() => {
+                                            setErreur(null)
                                             setExclusion(o)
                                             setMotif(
                                               VIREMENTS.includes(o.famille)
@@ -837,7 +910,7 @@ export default function BanquePage() {
         open={dialogStripe}
         onOpenChange={(ouvert) => {
           setDialogStripe(ouvert)
-          if (!ouvert) setCleStripe('')
+          if (!ouvert) { setCleStripe(''); setErreur(null) }
         }}
       >
         <DialogContent>
@@ -866,10 +939,11 @@ export default function BanquePage() {
               type="password"
               autoComplete="off"
               value={cleStripe}
-              onChange={(e) => setCleStripe(e.target.value)}
+              onChange={(e) => { setErreur(null); setCleStripe(e.target.value) }}
               placeholder="rk_live_…"
               required
             />
+            {erreur && <p role="alert" className="text-sm text-red-700">{erreur}</p>}
             <Button disabled={enCours} type="submit">
               Connecter en lecture
             </Button>
@@ -879,7 +953,7 @@ export default function BanquePage() {
       <Dialog
         open={Boolean(operation)}
         onOpenChange={(v) => {
-          if (!v) setOperation(null)
+          if (!v) { setOperation(null); setErreur(null) }
         }}
       >
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
@@ -977,7 +1051,7 @@ export default function BanquePage() {
                 id="banque-montant"
                 inputMode="decimal"
                 value={montant}
-                onChange={(e) => setMontant(e.target.value)}
+                onChange={(e) => { setErreur(null); setMontant(e.target.value) }}
               />
               <Label htmlFor="banque-mode">Mode réellement utilisé</Label>
               <SelectNatif
@@ -986,7 +1060,8 @@ export default function BanquePage() {
                 onChange={(e) => setMode(e.target.value)}
               >
                 <option value="">Choisir…</option>
-                {MODES_REGLEMENT.filter((m) => m !== 'À crédit').map((m) => (
+                {/* Les espèces restent en caisse : leur dépôt est un mouvement à part. */}
+                {MODES_REGLEMENT.filter((m) => m !== 'À crédit' && m !== 'Espèces').map((m) => (
                   <option key={m} value={m}>
                     {m}
                   </option>
@@ -1022,14 +1097,17 @@ export default function BanquePage() {
             Confirmer le rapprochement
           </Button>
           <Button variant="outline" asChild>
-            <Link href="/comptabilite/transactions">Saisir une dépense ou une recette</Link>
+            {/* Le sens vient de l'opération : un débit se saisit en dépense (FB-M9ATGE). */}
+            <Link href={`/comptabilite/transactions?tab=saisie&type=${flux < 0 ? 'depense' : 'vente'}`}>
+              {flux < 0 ? 'Saisir la dépense' : 'Saisir la recette'}
+            </Link>
           </Button>
         </DialogContent>
       </Dialog>
       <Dialog
         open={Boolean(virement)}
         onOpenChange={(v) => {
-          if (!v) setVirement(null)
+          if (!v) { setVirement(null); setErreur(null) }
         }}
       >
         <DialogContent>
@@ -1129,7 +1207,7 @@ export default function BanquePage() {
       <Dialog
         open={Boolean(exclusion)}
         onOpenChange={(v) => {
-          if (!v) setExclusion(null)
+          if (!v) { setExclusion(null); setErreur(null) }
         }}
       >
         <DialogContent>
@@ -1144,9 +1222,10 @@ export default function BanquePage() {
           <Input
             id="banque-motif"
             value={motif}
-            onChange={(e) => setMotif(e.target.value)}
+            onChange={(e) => { setErreur(null); setMotif(e.target.value) }}
             maxLength={500}
           />
+          {erreur && <p role="alert" className="text-sm text-red-700">{erreur}</p>}
           <Button
             disabled={enCours || charge || motif.trim().length < 3}
             onClick={() =>

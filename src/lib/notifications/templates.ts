@@ -18,6 +18,7 @@ import type {
   ResumeQuotidien,
   TacheItpSemaine,
 } from "./types"
+import { formatNombre } from "@/lib/format-utils"
 
 /**
  * Écran d'atterrissage des rappels de tâches.
@@ -87,7 +88,7 @@ function tacheLigne(tache: ResumeQuotidien["taches"][number]): string {
   const variete = tache.varieteNom ? ` <span style="color:#64748b">(${escapeHtml(tache.varieteNom)})</span>` : ""
   const irrigationInfo =
     tache.type === "irrigation" && tache.probablementInutile
-      ? `<span style="color:#b45309;font-size:12px;"> — probablement inutile${tache.pluiePrevue != null ? ` (${tache.pluiePrevue} mm prévus)` : ""}</span>`
+      ? `<span style="color:#b45309;font-size:12px;"> — probablement inutile${tache.pluiePrevue != null ? ` (${formatNombre(tache.pluiePrevue, 1)} mm prévus)` : ""}</span>`
       : ""
   const badge = tache.fait
     ? `<span style="color:#059669;font-weight:600;">✓ fait</span>`
@@ -152,7 +153,7 @@ export function resumeQuotidienEmail(
     const lignes = resume.stocksBas
       .map(
         (stock) =>
-          `<li style="padding:8px 0;color:#1e293b;font-size:14px;">${escapeHtml(formaterStockBas(stock))}</li>`
+          `<li style="padding:8px 0;color:#1e293b;font-size:14px;">${escapeHtml(formaterStockBas(stock))}${stock.lien ? ` <a href="${escapeHtml(`${APP_URL}${stock.lien}`)}" style="color:#b45309;font-size:13px;">Voir la variété</a>` : ""}</li>`
       )
       .join("")
     sections.push(`
@@ -291,7 +292,7 @@ export function alerteUrgenteEmail(
         <table cellpadding="0" cellspacing="0" style="margin:24px 0 0;">
           <tr>
             <td style="background:linear-gradient(135deg,#059669,#0d9488);border-radius:10px;">
-              <a href="${estStockBas ? `${APP_URL}/comptabilite/stocks` : `${APP_URL}${CHEMIN_TACHES}`}" style="display:inline-block;padding:12px 28px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
+              <a href="${escapeHtml(`${APP_URL}${estStockBas ? alerte.lien ?? "/comptabilite/stocks" : CHEMIN_TACHES}`)}" style="display:inline-block;padding:12px 28px;font-size:14px;font-weight:600;color:#ffffff;text-decoration:none;">
                 ${estIrrigationRappel ? "Voir mes tâches →" : estStockBas ? "Gérer les stocks →" : "Gérer dans Gleba →"}
               </a>
             </td>

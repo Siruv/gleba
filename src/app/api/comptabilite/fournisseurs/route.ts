@@ -6,12 +6,14 @@
 import { typeFournisseurCanonique } from '@/lib/comptabilite/type-fournisseur'
 import { champsReellementEnvoyes } from '@/lib/validations/champs-envoyes'
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { requireAuthApi, requireAdminApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { FicheModifieeAilleurs, INCREMENT_VERSION, ecrireFicheVersionnee, lireVersionLue } from '@/lib/api/version-fiche'
 import { Prisma } from '@prisma/client'
 import { createFournisseurSchema, updateFournisseurSchema } from '@/lib/validations'
 import { sansChamps } from '@/lib/sans-champs'
+import { contientTexte } from '@/lib/recherche/texte'
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -26,15 +28,9 @@ export async function GET(request: NextRequest) {
     const where: Prisma.FournisseurWhereInput = {}
     if (type) where.type = type
     if (actif !== null && actif !== '') where.actif = actif === 'true'
-    if (search) {
-      where.OR = [
-        { id: { contains: search, mode: 'insensitive' } },
-        { contact: { contains: search, mode: 'insensitive' } },
-        { ville: { contains: search, mode: 'insensitive' } },
-      ]
-    }
 
-    const fournisseursRaw = await prisma.fournisseur.findMany({
+    // Texte comparé ici, sans accents : « pepiniere » retrouve « Pépinière ».
+    const fournisseursRaw = (await prisma.fournisseur.findMany({
       where,
       orderBy: { id: 'asc' },
       include: {
@@ -42,7 +38,7 @@ export async function GET(request: NextRequest) {
           select: { varietes: true, aliments: true }
         }
       }
-    })
+    })).filter((f) => !search || [f.id, f.contact, f.ville].some((texte) => contientTexte(texte, search)))
 
     // Sécurité (audit 2026-07 #42) : les coordonnées bancaires d'un référentiel
     // partagé ne sont visibles que par les admins. Un utilisateur standard n'a
@@ -82,7 +78,9 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { error } = await requireAdminApi()
   if (error) return error
 

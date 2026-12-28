@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { z } from 'zod'
 import { requireAuthApi } from '@/lib/auth-utils'
+import { nommerCibles } from '@/lib/elevage/cible.server'
 import prisma from '@/lib/prisma'
 
 const schema = z.object({
@@ -26,10 +28,10 @@ export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
   const inclureInactives = new URL(request.url).searchParams.get('toutes') === '1'
-  const data = await prisma.tacheTerrainElevage.findMany({
+  const data = await nommerCibles(session.user.id, await prisma.tacheTerrainElevage.findMany({
     where: { userId: session.user.id, ...(inclureInactives ? {} : { actif: true }) },
     orderBy: [{ prochaineEcheance: 'asc' }, { priorite: 'desc' }],
-  })
+  }))
   return NextResponse.json({ data })
 }
 
@@ -50,7 +52,7 @@ async function save(request: NextRequest, update: boolean) {
   const data = await prisma.tacheTerrainElevage.create({ data: { userId: session.user.id, ...d } })
   return NextResponse.json({ data }, { status: 201 })
 }
-export const POST = (request: NextRequest) => save(request, false)
+export const POST = creationRejouable((request: NextRequest) => save(request, false))
 export const PATCH = (request: NextRequest) => save(request, true)
 
 export async function DELETE(request: NextRequest) {

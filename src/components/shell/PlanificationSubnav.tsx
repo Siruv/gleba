@@ -9,6 +9,7 @@
  * l'onglet Planification de la home maraîchage.
  */
 
+import * as React from "react"
 import Link from "next/link"
 import { usePathname, useSearchParams } from "next/navigation"
 import {
@@ -20,7 +21,9 @@ import {
   Boxes,
   ListPlus,
   Bean,
+  ClipboardList,
 } from "lucide-react"
+import { useOngletVisible } from "@/hooks/use-onglet-visible"
 
 const BASE = "/maraichage/planification"
 
@@ -31,6 +34,7 @@ const SECTIONS = [
   { label: "Vue d'ensemble", href: "/maraichage?tab=planification", match: null, icon: LayoutDashboard },
   { label: "Cultures prévues", href: `${BASE}/cultures-prevues`, match: `${BASE}/cultures-prevues`, icon: Sprout },
   { label: "Récoltes prévues", href: `${BASE}/recoltes-prevues`, match: `${BASE}/recoltes-prevues`, icon: Apple },
+  { label: "Commandes", href: `${BASE}/commandes`, match: `${BASE}/commandes`, icon: ClipboardList },
   { label: "Semences", href: `${BASE}/semences`, match: `${BASE}/semences`, icon: Bean },
   { label: "Plants", href: `${BASE}/plants`, match: `${BASE}/plants`, icon: Package },
   { label: "Associations", href: `${BASE}/associations`, match: `${BASE}/associations`, icon: Users },
@@ -49,8 +53,13 @@ export function PlanificationSubnav() {
   const avecAnnee = (href: string) =>
     annee && href.startsWith(BASE) ? `${href}?annee=${encodeURIComponent(annee)}` : href
 
+  const barre = React.useRef<HTMLElement>(null)
+  useOngletVisible(barre, pathname)
+
   return (
     <nav
+      ref={barre}
+      data-onglets-defilants
       aria-label="Sections de planification"
       className="w-full lg:w-[210px] lg:flex-shrink-0 lg:sticky lg:top-[76px] bg-white/90 backdrop-blur-sm border rounded-lg p-1.5 flex lg:flex-col gap-0.5 overflow-x-auto scrollbar-hide"
     >

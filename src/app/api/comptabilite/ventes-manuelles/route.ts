@@ -5,18 +5,22 @@ import { verrouillerReglements } from '@/lib/comptabilite/verrou-reglements'
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { enrichirMiroirsReglements } from '@/lib/comptabilite/projection-reglements'
 import { deviseCouranteExploitation } from '@/lib/comptabilite/devise-reglement'
 import { monnaieVente, SELECT_CONTEXTE_FISCAL_VENTE } from '@/lib/comptabilite/devise-vente'
+import { avecDeviseVersee } from '@/lib/comptabilite/devise-ecritures'
+import { lignesAuCentime } from '@/lib/comptabilite/arrondi'
 import { sommerParDevise, totalSiUneDevise } from '@/lib/comptabilite/totaux-devise'
 import { cleMiroirReglement } from '@/lib/comptabilite/cle-reglement'
 import { suiviReglementActif } from '@/lib/comptabilite/suivi-reglement-source'
 import { ErreurReglement } from '@/lib/comptabilite/monnaie'
 import { Prisma } from '@prisma/client'
-import { createVenteManuelleSchema, updateVenteManuelleSchema } from '@/lib/validations/vente-manuelle'
+import { createVenteManuelleSchema, refusTotal, updateVenteManuelleSchema } from '@/lib/validations/vente-manuelle'
 import { invalidateKpi } from '@/lib/kpi'
+import { accorderCredit, REFUS_PAYEE_A_CREDIT } from '@/lib/comptabilite/encaissement-vente'
 import { ventilationRetenue } from '@/lib/comptabilite/ventilation-ttc'
 import { ventilationSousVerrou } from '@/lib/comptabilite/ventilation-sous-verrou'
 import { champsEnvoyes, refusModificationDerivee } from '@/lib/comptabilite/ecriture-derivee'
@@ -26,6 +30,8 @@ import {
   ensureClientForUser,
   exigerClientDuCompte,
 } from '@/lib/comptabilite/ensure-client'
+import { bornesPeriode } from '@/lib/api/dates-filtre'
+import { arrondiEuros } from '@/lib/comptabilite/arrondi'
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -45,11 +51,7 @@ export async function GET(request: NextRequest) {
 
     if (categorie) where.categorie = categorie
     if (paye !== null && paye !== '') where.paye = paye === 'true'
-    if (dateDebut || dateFin) {
-      where.date = {}
-      if (dateDebut) where.date.gte = new Date(dateDebut)
-      if (dateFin) where.date.lte = new Date(dateFin)
-    }
+    if (dateDebut || dateFin) where.date = bornesPeriode(dateDebut, dateFin)
 
     const [ventes, ventesStats, exploitation] = await Promise.all([
       prisma.venteManuelle.findMany({
@@ -59,17 +61,17 @@ export async function GET(request: NextRequest) {
       }),
       prisma.venteManuelle.findMany({
         where,
-        select: { montant: true, ...SELECT_CONTEXTE_FISCAL_VENTE },
+        select: { id: true, auto: true, sourceType: true, sourceId: true, sourceRef: true, montant: true, ...SELECT_CONTEXTE_FISCAL_VENTE },
       }),
       prisma.exploitation.findUnique({ where: { userId }, select: { devise: true, territoire: true } }),
     ])
     // Devise figée de chaque vente, lue par Impayées (QA180 / ADV181).
     const deviseCourante = deviseCouranteExploitation(exploitation)
-    const lignes = (await enrichirMiroirsReglements(userId, 'vente', ventes))
+    const lignes = (await enrichirMiroirsReglements(userId, 'vente', await avecDeviseVersee(userId, lignesAuCentime(ventes, 'montant'), deviseCourante)))
       .map((v) => ({ ...v, monnaie: monnaieVente(v, deviseCourante) }))
     // Même devise que les lignes, sur tout le filtre indépendamment de limit.
     const totalParDevise = sommerParDevise(
-      ventesStats, v => monnaieVente(v, deviseCourante), v => v.montant, deviseCourante,
+      await avecDeviseVersee(userId, lignesAuCentime(ventesStats, 'montant'), deviseCourante), v => monnaieVente(v, deviseCourante), v => v.montant, deviseCourante,
     )
 
     return NextResponse.json({
@@ -90,7 +92,9 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -99,7 +103,7 @@ export async function POST(request: NextRequest) {
     const parsed = createVenteManuelleSchema.safeParse(body)
     if (!parsed.success) {
       return NextResponse.json(
-        { error: 'Données invalides', details: parsed.error.flatten() },
+        { error: refusTotal(body?.quantite, body?.prixUnitaire, Number(body?.montant)) ?? 'Données invalides', details: parsed.error.flatten() },
         { status: 400 }
       )
     }
@@ -183,6 +187,32 @@ export async function POST(request: NextRequest) {
   }
 }
 
+/**
+ * Quantité, unité et prix unitaire suivent le total (revue du 2026-12-27) : le
+ * total changeait seul et 10 kg à 10,55 € faisaient 220 €. Un prix unitaire
+ * envoyé doit donner le total ; sans lui, il se déduit du nouveau total.
+ */
+function mesureSousVerrou(
+  courante: { quantite: number | null; prixUnitaire: number | null; montant: number },
+  envoyes: ReadonlySet<string>,
+  demande: { quantite?: number | null; unite?: string | null; prixUnitaire?: number | null; montant?: number },
+) {
+  const quantite = envoyes.has('quantite') ? demande.quantite ?? null : courante.quantite
+  let prixUnitaire = envoyes.has('prixUnitaire') ? demande.prixUnitaire ?? null : courante.prixUnitaire
+  const montant = envoyes.has('montant') ? demande.montant! : courante.montant
+  if (['quantite', 'prixUnitaire', 'montant'].some((c) => envoyes.has(c)) && quantite && prixUnitaire != null && arrondiEuros(quantite * prixUnitaire) !== arrondiEuros(montant)) {
+    if (envoyes.has('prixUnitaire')) {
+      const refus = refusTotal(quantite, prixUnitaire, montant)
+      if (refus) throw new ErreurReglement(refus, 400)
+    } else prixUnitaire = montant / quantite
+  }
+  return {
+    ...(envoyes.has('quantite') ? { quantite } : {}),
+    ...(envoyes.has('unite') ? { unite: demande.unite ?? null } : {}),
+    ...(prixUnitaire !== courante.prixUnitaire ? { prixUnitaire } : {}),
+  }
+}
+
 export async function PATCH(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
@@ -218,6 +248,10 @@ export async function PATCH(request: NextRequest) {
     const refus = refusModificationDerivee(existing, envoyes, 'vente')
     if (refus) {
       return NextResponse.json(refus, { status: 400 })
+    }
+
+    if (updates.paye && updates.modeReglement === 'À crédit') {
+      return NextResponse.json({ error: REFUS_PAYEE_A_CREDIT, champ: 'modeReglement' }, { status: 400 })
     }
 
     // Même contrôle d'appartenance qu'à la création : sans lui, le PATCH
@@ -274,10 +308,11 @@ export async function PATCH(request: NextRequest) {
     // l'écriture relue sous le verrou, pas sur la lecture d'avant : deux
     // corrections concurrentes du montant et du taux laissaient sinon une
     // ventilation fausse. Ventilation fournie contrôlée au même endroit (COM-02).
-    const vente = await enregistrerReglementVente(session.user.id, existing, (courante) => ({
+    const vente = await enregistrerReglementVente(session.user.id, existing, (courante) => accorderCredit({
       ...updateData,
+      ...mesureSousVerrou(courante, envoyes, updates),
       ...ventilationSousVerrou(courante, envoyes, updateData, updates, 5.5),
-    }))
+    }, courante))
 
     invalidateKpi(session.user.id)
     return NextResponse.json({ data: vente })

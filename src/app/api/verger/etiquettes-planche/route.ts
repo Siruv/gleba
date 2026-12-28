@@ -18,24 +18,14 @@
 
 import { NextRequest, NextResponse } from "next/server"
 import { dispositionDocument } from "@/lib/http/disposition-fichier"
+import { origineInstance } from "@/lib/http/origine"
 import { requireAuthApi } from "@/lib/auth-utils"
 import prisma from "@/lib/prisma"
-import PDFDocument from "pdfkit"
-import QRCode from "qrcode"
 import { TYPES_ARBRE_FRUITIERS } from "@/lib/verger/types-arbre"
+import { dessinerPlanche } from "@/lib/verger/planche-etiquettes"
+import { repereCourt } from "@/lib/verger/repere"
 
-const ROWS = 3
-const COLS = 2
 const MAX_ARBRES = 60 // 10 pages d'étiquettes max
-
-function getOrigin(request: NextRequest): string {
-  return (
-    (process.env.APP_URL && process.env.APP_URL.replace(/\/$/, "")) ||
-    (process.env.NEXTAUTH_URL && process.env.NEXTAUTH_URL.replace(/\/$/, "")) ||
-    request.headers.get("origin") ||
-    `https://${request.headers.get("host") ?? "gleba.fr"}`
-  )
-}
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -77,97 +67,30 @@ export async function GET(request: NextRequest) {
       espece: true,
       variete: true,
       datePlantation: true,
+      rang: true,
+      place: true,
+      parcelleGeo: { select: { nom: true } },
     },
     orderBy: { id: "asc" },
     take: MAX_ARBRES,
   })
+  // La planche suit l'ordre de la liste envoyée : c'est l'ordre de passage dans le rang.
+  if (ids.length > 0) {
+    const rang = new Map(ids.map((id, i) => [id, i]))
+    arbres.sort((a, b) => rang.get(a.id)! - rang.get(b.id)!)
+  }
 
   if (arbres.length === 0) {
     return NextResponse.json({ error: "Aucun arbre à étiqueter" }, { status: 404 })
   }
 
-  const origin = getOrigin(request)
+  const origin = origineInstance(request)
 
-  // Pré-générer les QR codes en parallèle.
-  const qrBuffers = await Promise.all(
-    arbres.map((a) =>
-      QRCode.toBuffer(`${origin}/verger/${a.id}`, {
-        type: "png",
-        margin: 1,
-        width: 200,
-        color: { dark: "#0f172a", light: "#ffffff" },
-      })
-    )
-  )
-
-  const buffer = await new Promise<Buffer>((resolve, reject) => {
-    const doc = new PDFDocument({ size: "A4", margin: 24 })
-    const chunks: Buffer[] = []
-    doc.on("data", (c: Buffer) => chunks.push(c))
-    doc.on("end", () => resolve(Buffer.concat(chunks)))
-    doc.on("error", reject)
-
-    const pageW = doc.page.width - 48
-    const pageH = doc.page.height - 48
-    const cellW = pageW / COLS
-    const cellH = pageH / ROWS
-    const PER_PAGE = ROWS * COLS
-
-    arbres.forEach((a, idx) => {
-      const idxOnPage = idx % PER_PAGE
-      if (idx > 0 && idxOnPage === 0) doc.addPage()
-      const col = idxOnPage % COLS
-      const row = Math.floor(idxOnPage / COLS)
-      const x0 = 24 + col * cellW
-      const y0 = 24 + row * cellH
-
-      // Bordure (pointillés pour découpe).
-      doc
-        .rect(x0 + 4, y0 + 4, cellW - 8, cellH - 8)
-        .dash(2, { space: 2 })
-        .strokeColor("#cbd5e1")
-        .lineWidth(0.5)
-        .stroke()
-        .undash()
-
-      // Texte gauche
-      doc.font("Helvetica-Bold").fontSize(13).fillColor("#0f172a")
-      doc.text(a.nom || `Arbre #${a.id}`, x0 + 14, y0 + 16, { width: cellW / 2 - 20 })
-
-      doc.font("Helvetica").fontSize(9).fillColor("#334155")
-      let textY = y0 + 40
-      if (a.espece) {
-        doc.text(a.espece, x0 + 14, textY, { width: cellW / 2 - 20 })
-        textY += 12
-      }
-      if (a.variete) {
-        doc.font("Helvetica-Oblique").text(a.variete, x0 + 14, textY, { width: cellW / 2 - 20 })
-        doc.font("Helvetica")
-        textY += 12
-      }
-      if (a.datePlantation) {
-        doc.fontSize(8).fillColor("#64748b")
-        doc.text(
-          `Planté ${new Date(a.datePlantation).toLocaleDateString("fr-FR")}`,
-          x0 + 14,
-          textY,
-          { width: cellW / 2 - 20 }
-        )
-      }
-
-      // QR à droite (carré centré dans la moitié droite).
-      const qrSize = Math.min(cellW / 2 - 24, cellH - 40)
-      const qrX = x0 + cellW / 2 + (cellW / 2 - qrSize) / 2
-      const qrY = y0 + (cellH - qrSize) / 2
-      doc.image(qrBuffers[idx], qrX, qrY, { width: qrSize, height: qrSize })
-
-      // URL sous le QR (très petite).
-      doc.fontSize(6).fillColor("#94a3b8")
-      doc.text(`/verger/${a.id}`, qrX, qrY + qrSize + 2, { width: qrSize, align: "center" })
-    })
-
-    doc.end()
-  })
+  const buffer = await dessinerPlanche(arbres.map((a) => ({
+    ...a,
+    repere: [repereCourt(a), a.parcelleGeo?.nom].filter(Boolean).join(", ") || null,
+    chemin: `/verger/${a.id}`,
+  })), origin)
 
   return new NextResponse(new Uint8Array(buffer), {
     status: 200,

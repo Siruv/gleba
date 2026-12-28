@@ -9,6 +9,8 @@ import * as React from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Sprout, Leaf, Package, Droplets } from "lucide-react"
+import { actionnable, FOCUS_INTERIEUR } from "@/lib/clavier"
+import { moisCivil } from "@/lib/jour-civil"
 
 interface CalendarEvent {
   id: number
@@ -35,9 +37,8 @@ export function YearView({ events, onMonthClick }: YearViewProps) {
     }
 
     events.forEach(event => {
-      const eventDate = new Date(event.date)
-      const month = eventDate.getMonth()
-      if (months[month]) {
+      const month = moisCivil(event.date)
+      if (month !== null && months[month]) {
         months[month].push(event)
       }
     })
@@ -71,10 +72,10 @@ export function YearView({ events, onMonthClick }: YearViewProps) {
         return (
           <Card
             key={index}
-            className={`cursor-pointer transition-all hover:shadow-md ${
+            className={`cursor-pointer transition-all hover:shadow-md ${FOCUS_INTERIEUR} ${
               hasEvents ? 'border-green-200 hover:border-green-400' : ''
             }`}
-            onClick={() => onMonthClick(index)}
+            {...actionnable(() => onMonthClick(index))}
           >
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-medium flex items-center justify-between">

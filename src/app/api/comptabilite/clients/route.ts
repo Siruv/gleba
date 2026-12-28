@@ -5,12 +5,14 @@
 
 import { champsReellementEnvoyes } from '@/lib/validations/champs-envoyes'
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { FicheModifieeAilleurs, INCREMENT_VERSION, ecrireFicheVersionnee, lireVersionLue } from '@/lib/api/version-fiche'
 import { Prisma } from '@prisma/client'
-import { createClientSchema, updateClientSchema } from '@/lib/validations/client'
+import { createClientSchema, refusIdentiteClient, updateClientSchema } from '@/lib/validations/client'
 import { compterVentesParClient } from '@/lib/comptabilite/ventes-client'
+import { contientTexte } from '@/lib/recherche/texte'
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -27,18 +29,12 @@ export async function GET(request: NextRequest) {
     const where: Prisma.ClientWhereInput = { userId }
     if (type) where.type = type
     if (actif !== null && actif !== '') where.actif = actif === 'true'
-    if (search) {
-      where.OR = [
-        { nom: { contains: search, mode: 'insensitive' } },
-        { email: { contains: search, mode: 'insensitive' } },
-        { ville: { contains: search, mode: 'insensitive' } },
-      ]
-    }
 
-    const fiches = await prisma.client.findMany({
+    // Texte comparé ici, sans accents : « helene » retrouve « Hélène ».
+    const fiches = (await prisma.client.findMany({
       where,
       orderBy: { nom: 'asc' },
-    })
+    })).filter((c) => !search || [c.nom, c.email, c.ville].some((texte) => contientTexte(texte, search)))
 
     // Ticket cmvgeecem (2026-10-20) — `nbVentes` compte toutes les ventes
     // rattachées par `clientId` (écritures et factures, dont une vente de
@@ -77,7 +73,9 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -220,7 +218,7 @@ export async function PATCH(request: NextRequest) {
     // Facturation électronique : un client professionnel garde un SIRET ou un
     // SIREN (identifiant de l'acheteur, BT-47) dès que la mise à jour touche
     // son type ou ses identifiants ; les autres champs restent modifiables.
-    if (updates.type !== undefined || updates.siret !== undefined || updates.siren !== undefined) {
+    if (updates.type !== undefined || updates.siret !== undefined || updates.siren !== undefined || updates.tvaIntra !== undefined) {
       const typeFinal = updateData.type ?? existing.type
       const siretFinal = updateData.siret !== undefined ? updateData.siret : existing.siret
       const sirenFinal = updateData.siren !== undefined ? updateData.siren : existing.siren
@@ -230,6 +228,11 @@ export async function PATCH(request: NextRequest) {
           { status: 400 }
         )
       }
+      const refus = refusIdentiteClient({
+        type: typeFinal as string, siret: siretFinal as string | null, siren: sirenFinal as string | null,
+        tvaIntra: updates.tvaIntra !== undefined ? updates.tvaIntra : existing.tvaIntra,
+      })
+      if (refus) return NextResponse.json({ error: refus.message, champ: refus.champ }, { status: 400 })
     }
 
     const client = await ecrireFicheVersionnee(prisma, 'clients', id, lecture.version, 'Client', (db) => db.client.update({

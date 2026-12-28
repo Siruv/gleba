@@ -4,12 +4,12 @@
  * Onglet Cultures - Liste des cultures avec actions rapides
  */
 
+import { libelleJourCivil } from "@/lib/jour-civil"
 import { TITRE_AVERTISSEMENT_CULTURE, avertissementsReponse } from "@/lib/cultures/avertissements-reponse"
 import * as React from "react"
 import { useRouter } from "next/navigation"
 import { ColumnDef } from "@tanstack/react-table"
 import { format } from "date-fns"
-import { fr } from "date-fns/locale"
 import { CloudRain, Droplets, Leaf, ListTodo, Sprout, TreeDeciduous, Apple, CheckCircle, CalendarClock, RefreshCw } from "lucide-react"
 
 import { DataTable } from "@/components/tables/DataTable"
@@ -23,10 +23,13 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { DeleteConfirmDialog } from "@/components/ui/delete-confirm-dialog"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import { useAccesService } from "@/hooks/use-acces-service"
 import { etatCulture } from "@/lib/cultures/etat"
 import type { PluviometrieBulkItem } from "@/app/api/meteo/pluviometrie-bulk/route"
 import { SourceOpenMeteo } from "@/components/meteo/SourceOpenMeteo"
+import { formatNombre } from "@/lib/format-utils"
+import { lireJson } from "@/hooks/use-chargement"
 
 const CULTURE_ETATS = [
   { value: "all", label: "Toutes", icon: Leaf },
@@ -138,7 +141,8 @@ const etatColors: Record<string, string> = {
 function createColumns(
   onQuickUpdate: (id: number, field: string, value: boolean) => void,
   onReport: (culture: CultureWithRelations, etape: EtapeReportable) => void,
-  updatingIds: ReadonlySet<number>
+  updatingIds: ReadonlySet<number>,
+  peutEcrire: boolean,
 ): ColumnDef<CultureWithRelations>[] {
   return [
     {
@@ -149,7 +153,10 @@ function createColumns(
       ),
     },
     {
-      accessorKey: "espece.id",
+      // La recherche et le tri portent sur le nom affiché : une espèce créée par
+      // la ferme a un identifiant illisible (même cause que FB-MOTQG6).
+      id: "espece",
+      accessorFn: (culture) => culture.espece?.nom ?? culture.espece?.id ?? "",
       header: "Espèce",
       cell: ({ row }) => {
         const espece = row.original.espece
@@ -163,7 +170,8 @@ function createColumns(
       },
     },
     {
-      accessorKey: "variete.id",
+      id: "variete",
+      accessorFn: ({ variete: v }) => (!v || v.isPlaceholder ? "À renseigner" : v.nom ?? v.id),
       header: "Variété",
       cell: ({ row }) => {
         const v = row.original.variete
@@ -235,7 +243,7 @@ function createColumns(
                     <TooltipTrigger asChild>
                       <button
                         aria-label={action}
-                        disabled={updatingIds.has(culture.id)}
+                        disabled={!peutEcrire || updatingIds.has(culture.id)}
                         onClick={(e) => {
                           e.stopPropagation()
                           onQuickUpdate(culture.id, champ, !faite)
@@ -253,7 +261,7 @@ function createColumns(
               })}
               {(() => {
                 const reportable = prochaineEtapeReportable(culture)
-                if (!reportable) return null
+                if (!reportable || !peutEcrire) return null
                 const libelle = `Reporter ${LIBELLE_ETAPE_REPORT[reportable.etape]}…`
                 return (
                   <Tooltip>
@@ -284,7 +292,7 @@ function createColumns(
       header: "Semis",
       cell: ({ getValue }) => {
         const date = getValue() as string | null
-        return date ? format(new Date(date), "dd/MM", { locale: fr }) : "-"
+        return libelleJourCivil(date, { day: "2-digit", month: "2-digit" }) ?? "-"
       },
     },
     {
@@ -292,7 +300,7 @@ function createColumns(
       header: "Plantation",
       cell: ({ getValue }) => {
         const date = getValue() as string | null
-        return date ? format(new Date(date), "dd/MM", { locale: fr }) : "-"
+        return libelleJourCivil(date, { day: "2-digit", month: "2-digit" }) ?? "-"
       },
     },
     {
@@ -300,7 +308,7 @@ function createColumns(
       header: "Récolte",
       cell: ({ getValue }) => {
         const date = getValue() as string | null
-        return date ? format(new Date(date), "dd/MM", { locale: fr }) : "-"
+        return libelleJourCivil(date, { day: "2-digit", month: "2-digit" }) ?? "-"
       },
     },
     {
@@ -335,6 +343,7 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
   const { acces } = useAccesService()
   const router = useRouter()
   const { toast } = useToast()
+  const peutEcrire = usePeutEcrire()
   const [data, setData] = React.useState<CultureWithRelations[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const updatesInFlight = React.useRef(new Set<number>())
@@ -358,6 +367,8 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
   const [reportDate, setReportDate] = React.useState("")
   const [reportLoading, setReportLoading] = React.useState(false)
   const latestRequestRef = React.useRef(0)
+  /** Lecture de la liste affichée, même si le filtre a changé pendant un envoi. */
+  const relire = React.useRef<(silencieux?: boolean) => Promise<void>>(async () => {})
   const pageSize = 50
 
   const executeQuickUpdate = React.useCallback(
@@ -397,6 +408,8 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
         } else {
           toast({ title: value ? "Fait !" : "Annulé" })
         }
+        // L'étape cochée décide du filtre, du total et des pages.
+        void relire.current(true)
       } catch (e) {
         toast({
           variant: "destructive",
@@ -445,8 +458,8 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
   }, [])
 
   const columns = React.useMemo(
-    () => createColumns(handleQuickUpdate, handleReport, updatingIds),
-    [handleQuickUpdate, handleReport, updatingIds]
+    () => createColumns(handleQuickUpdate, handleReport, updatingIds, peutEcrire),
+    [handleQuickUpdate, handleReport, updatingIds, peutEcrire]
   )
 
   // Bug 32 — Résumé pluie global (au lieu de la colonne dupliquée 19×).
@@ -460,9 +473,9 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
     return { total7j: Math.round(total7j * 10) / 10, joursSansPluie, nbPlanches: items.length }
   }, [pluieMap])
 
-  const fetchData = React.useCallback(async () => {
+  const fetchData = React.useCallback(async (silencieux = false) => {
     const requestId = ++latestRequestRef.current
-    setIsLoading(true)
+    if (!silencieux) setIsLoading(true)
     try {
       let url = `/api/cultures?page=${pageIndex + 1}&pageSize=${pageSize}`
       if (year) {
@@ -488,9 +501,8 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
         cultures.map(c => c.planche?.id).filter(Boolean) as string[]
       )]
       if (plancheIds.length > 0 && acces?.meteo) {
-        fetch(`/api/meteo/pluviometrie-bulk?ids=${plancheIds.join(',')}`)
-          .then(r => r.json())
-          .then((items: PluviometrieBulkItem[]) => {
+        lireJson<PluviometrieBulkItem[]>(`/api/meteo/pluviometrie-bulk?ids=${plancheIds.join(',')}`)
+          .then((items) => {
             if (requestId !== latestRequestRef.current) return
             const map = new Map<string, PluviometrieBulkItem>()
             items.forEach(item => map.set(item.plancheId, item))
@@ -501,7 +513,9 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
         setPluieMap(new Map())
       }
     } catch {
-      if (requestId !== latestRequestRef.current) return
+      // Relecture discrète après une étape cochée : la ligne est déjà à jour, et ce
+      // message remplacerait le « Fait ! » ou l'avertissement de la modification.
+      if (requestId !== latestRequestRef.current || silencieux) return
       toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les cultures" })
     } finally {
       if (requestId === latestRequestRef.current) {
@@ -513,6 +527,7 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
   React.useEffect(() => {
     fetchData()
   }, [fetchData])
+  relire.current = fetchData
 
   const executerReport = React.useCallback(async () => {
     if (!reportCible || !reportDate) return
@@ -530,7 +545,7 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
       }
       const payload = await res.json().catch(() => null)
       const fmt = (d: string | Date) =>
-        new Date(d).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" })
+        (libelleJourCivil(d, { day: "2-digit", month: "2-digit" }) ?? "")
       const suite = (payload?.decalages ?? [])
         .slice(1)
         .map((d: { etape: string; a: string }) => `${d.etape} au ${fmt(d.a)}`)
@@ -566,7 +581,7 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
           )}
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
             <span>
-              <strong>{pluieResume.total7j} mm</strong> de pluie cumulée sur 7 j
+              <strong>{formatNombre(pluieResume.total7j, 3)} mm</strong> de pluie cumulée sur 7 j
               {/* Aujourd'hui compris : 1 veut dire qu'il a plu hier. */}
               {pluieResume.joursSansPluie > 1 && (
                 <> · {pluieResume.joursSansPluie} jours sans pluie significative</>
@@ -609,7 +624,7 @@ export function CulturesTab({ year }: CulturesTabProps = {}) {
             ? `/maraichage/cultures/new?annee=${year}`
             : "/maraichage/cultures/new"
         )}
-        onRefresh={fetchData}
+        onRefresh={() => void fetchData()}
         onRowClick={(row) => router.push(`/maraichage/cultures/${row.id}`)}
         onRowEdit={(row) => router.push(`/maraichage/cultures/${row.id}`)}
         onRowDelete={(row) => setCultureToDelete(row)}

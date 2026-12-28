@@ -61,7 +61,8 @@ export async function preparerRecoltes(userId: string, entrees: unknown[], unite
     const unite = uniteQuantiteRecolte(rendementEffectif(culture.espece, surcharges.get(culture.especeId)).uniteRendement)
     const uniteSaisie = donnee.unite ?? unite
     if (uniteSaisie !== unite && !(uniteSaisie === 'g' && unite === 'kg')) {
-      return { ok: false as const, error: `Cette culture se récolte en ${unite}. Quelle quantité dans cette unité ? Je ne peux pas convertir des pièces, bottes ou tiges en poids.` }
+      const laquelle = donnees.length > 1 ? `Récolte ${i + 1}, ${culture.espece.nom || culture.especeId} : cette` : 'Cette'
+      return { ok: false as const, error: `${laquelle} culture se récolte en ${unite}. Quelle quantité dans cette unité ? Je ne peux pas convertir des pièces, bottes ou tiges en poids.` }
     }
     const quantite = uniteSaisie === 'g' ? donnee.quantite / 1000 : donnee.quantite
     if (quantite <= 0) return { ok: false as const, error: `Récolte ${i + 1} : la quantité est trop petite pour être enregistrée.` }
@@ -142,7 +143,9 @@ export async function creerRecoltes(userId: string, entrees: unknown[], uniteReq
   // Récolte datée du jour du dernier comptage de l'espèce ou d'avant : le
   // comptage l'a peut-être déjà comptée (décision B du 2026-11-25). Signalé,
   // jamais refusé : `avertissementComptage`, à part des délais avant récolte.
-  const comptages = await chargerDatesComptage(prisma, userId, ecrites.map(r => r.especeId))
+  // Lecture ratée : la récolte est déjà enregistrée, on tait l'avertissement au
+  // lieu d'annoncer un échec qui la ferait saisir deux fois.
+  const comptages = await chargerDatesComptage(prisma, userId, ecrites.map(r => r.especeId)).catch(() => new Map<string, Date>())
   const recoltes = ecrites.map(r => {
     const avertissementComptage = avertissementSaisieComptee('recolte', { date: r.date, nomEspece: r.espece?.nom ?? r.especeId }, comptages.get(r.especeId))
     return avertissementComptage ? { ...r, avertissementComptage } : r

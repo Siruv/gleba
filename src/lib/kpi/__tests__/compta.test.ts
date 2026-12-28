@@ -57,7 +57,8 @@ describe('getKpiCompta', () => {
     mocked.venteManuelle.findMany.mockImplementation(async (q: { where: { date: { gte: Date } } }) => n1(q)
       ? [{ date: new Date('2025-03-01'), montant: 800 }, { date: new Date('2025-09-01'), montant: 700 }]
       : [{ montant: 1000, module: 'potager', categorie: 'legumes' }])
-    mocked.facture.findMany.mockImplementation(async (q: { where: { date: { gte: Date } } }) => n1(q) ? [] : [
+    // Sans période : les avoirs émis avant celui-ci, aucun.
+    mocked.facture.findMany.mockImplementation(async (q: { where: { date: { gte: Date } } }) => !q.where.date || n1(q) ? [] : [
       { id: 1, type: 'facture', totalTTC: 500, factureOrigineId: null, date: new Date('2026-02-01'), emetteurSnapshot: { devise: 'EUR' }, lignes: [], _count: {} },
       { id: 2, type: 'avoir', totalTTC: 100, factureOrigineId: 1, date: new Date('2026-02-02'), emetteurSnapshot: { devise: 'EUR' }, lignes: [], _count: {} }, // soustrait
     ])
@@ -117,14 +118,14 @@ describe('getKpiCompta', () => {
     expect(kpi.depensesNonPayeesYtdParDevise).toEqual([{ monnaie: null, total: 80, count: 1 }])
   })
 
-  it("calcule bénéfice et marge à 0 quand aucun revenu n'est saisi", async () => {
+  it("sans aucun revenu : un bénéfice négatif, et pas de taux de marge (FB-9IVY7V)", async () => {
     mocked.depenseManuelle.findMany.mockResolvedValue([depense(2, 250)])
 
     const kpi = await getKpiCompta('user-2', 2026, new Date('2026-05-14'))
 
     expect(kpi.revenusYtd).toBe(0)
     expect(kpi.beneficeYtd).toBe(-250) // dépense sans revenu = perte
-    expect(kpi.margePercentYtd).toBe(0) // division par 0 → 0, pas NaN
+    expect(kpi.margePercentYtd).toBeNull() // ni 0 % ni −100 % : le taux ne se calcule pas
   })
 
   it("ignore les factures annulées et brouillon — exclusion au niveau requête", async () => {

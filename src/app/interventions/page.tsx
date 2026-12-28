@@ -5,7 +5,10 @@
  * Semis, plantation, traitements, recoltes, etc.
  */
 
+import { jourAffiche } from "@/lib/jour-civil"
 import { useAffichageProgressif } from "@/hooks/use-affichage-progressif"
+import { lireJson, useChargement } from "@/hooks/use-chargement"
+import { BORNES_FILTRE, jourDeFiltre } from "@/lib/saisie/jour-de-filtre"
 import { AfficherPlus } from "@/components/ui/afficher-plus"
 import * as React from "react"
 import { useDevise } from "@/hooks/use-devise"
@@ -38,6 +41,8 @@ import { AppHeader } from "@/components/shell/AppHeader"
 import { useToast } from "@/hooks/use-toast"
 import { confirmDialog } from "@/lib/global-dialog"
 import { libelleCulture } from "@/lib/cultures/label"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 import { CHAMPS_SEMENCES_VIDES, ErreurChampIntervention, UtilisationPhytoFields, type ErreurSaisieIntervention } from "@/components/phyto/UtilisationPhytoFields"
 import { refusUtilisation, UTILISATION_SEMIS_TRAITE, UTILISATION_TRAITEMENT_SEMENCES } from "@/lib/tracabilite/utilisation-semences"
 import { ZntFieldset } from "@/components/phyto/ZntFieldset"
@@ -45,6 +50,7 @@ import { DarField } from "@/components/phyto/DarField"
 import { MotifRectificationField } from "@/components/phyto/MotifRectificationField"
 import { interventionAuRegistre } from "@/lib/tracabilite/historique-phyto"
 import { formatMontantDevise, todayLocalISO, formatNombre } from '@/lib/format-utils'
+import { AIDE_COUT_TRAVAIL } from "@/lib/interventions/couts"
 import { TYPES_INTERVENTION, libelleTypeIntervention } from "@/lib/interventions/types"
 import type { StatsInterventions } from "@/lib/interventions/stats"
 import {
@@ -70,6 +76,8 @@ import {
   ClipboardList,
   X,
 } from "lucide-react"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
+import { avecEtatVu, vueVersion } from "@/lib/api/etat-vu"
 
 // ============================================================
 // Types
@@ -259,7 +267,7 @@ function jourSaisi(iso: string): string {
 }
 
 function formatDate(dateStr: string) {
-  return new Date(dateStr).toLocaleDateString("fr-FR")
+  return jourAffiche(dateStr)
 }
 
 function formatDuration(minutes: number | null) {
@@ -275,15 +283,15 @@ function formatDuration(minutes: number | null) {
 // Main component
 // ============================================================
 
+const AUCUNE_INTERVENTION: Intervention[] = []
+
 export default function InterventionsPage() {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
   const { data: session } = useSession()
   const { toast } = useToast()
   // Data state
-  const [interventions, setInterventions] = React.useState<Intervention[]>([])
-  const [stats, setStats] = React.useState<StatsInterventions | null>(null)
-  const [isLoading, setIsLoading] = React.useState(true)
   const [cultures, setCultures] = React.useState<Culture[]>([])
   const [planches, setPlanches] = React.useState<Planche[]>([])
   // D366 : arbres du verger, chargés seulement quand une fiche porte un arbre
@@ -301,6 +309,10 @@ export default function InterventionsPage() {
   const [anneeRestauree, setAnneeRestauree] = React.useState(false)
   const changerAnnee = React.useCallback((annee: number) => {
     setSelectedYear(annee)
+    // La période Du / Au prime sur l'année : gardée, « 2025 » affichait encore
+    // décembre 2026 (FB-VCOODJ). Choisir une année la remplace.
+    setFilterDateFrom("")
+    setFilterDateTo("")
     const sp = new URLSearchParams(window.location.search)
     sp.set("annee", String(annee))
     // Un filtre n'encombre pas l'historique (replace) ; l'API History suffit,
@@ -311,6 +323,25 @@ export default function InterventionsPage() {
     window.history.replaceState(null, "", `${window.location.pathname}?${sp.toString()}`)
   }, [])
   const [searchText, setSearchText] = React.useState("")
+
+  // La dernière demande gagne : une réponse lente pour d'autres dates
+  // remplaçait la liste des dates affichées (suites de FB-VCOODJ).
+  const demande = new URLSearchParams({ annee: String(selectedYear) })
+  if (filterType) demande.set("type", filterType)
+  if (jourDeFiltre(filterDateFrom)) demande.set("dateFrom", filterDateFrom)
+  if (jourDeFiltre(filterDateTo)) demande.set("dateTo", filterDateTo)
+  if (filterFait !== "all") demande.set("fait", filterFait)
+  const urlListe = `/api/interventions?${demande}`
+  const { donnees, erreur: erreurListe, enChargement: isLoading, recharger: fetchInterventions } = useChargement(
+    session?.user && anneeRestauree ? urlListe : null,
+    (signal) => lireJson<{ data: Intervention[]; stats: StatsInterventions | null; total?: number }>(urlListe, signal),
+  )
+  const interventions = donnees?.data ?? AUCUNE_INTERVENTION
+  const stats = donnees?.stats ?? null
+  const nonAffichees = Math.max(0, (donnees?.total ?? 0) - interventions.length)
+  React.useEffect(() => {
+    if (erreurListe) toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les interventions" })
+  }, [erreurListe, toast])
 
   // UI state
   const [expandedRow, setExpandedRow] = React.useState<number | null>(null)
@@ -366,6 +397,7 @@ export default function InterventionsPage() {
   }
   const [form, setForm] = React.useState(emptyForm)
   const [erreurSaisie, setErreurSaisie] = React.useState<ErreurSaisieIntervention>(null)
+  const [arbresNonLus, setArbresNonLus] = React.useState<string[]>([])
   const erreurChamp = (champ: string) => <ErreurChampIntervention champ={champ} erreur={erreurSaisie} />
   React.useEffect(() => { setErreurSaisie(null) }, [form, dialogOpen])
 
@@ -373,10 +405,12 @@ export default function InterventionsPage() {
   React.useEffect(() => {
     if (!ficheAvecArbre || arbres !== null) return
     let actif = true
-    fetch("/api/arbres")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((data) => { if (actif) setArbres(Array.isArray(data) ? data : data?.data ?? []) })
-      .catch(() => { if (actif) setArbres([]) })
+    void lireListesDeChoix({ "arbres": { url: "/api/arbres", recevoir: (json) => setArbres(lignesDe<{ id: number; nom: string | null }>(json)) } }, () => actif)
+      .then((echecs) => {
+        if (!actif) return
+        setArbresNonLus(echecs)
+        if (echecs.length > 0) setArbres([])
+      })
     return () => { actif = false }
   }, [ficheAvecArbre, arbres])
   React.useEffect(() => {
@@ -416,6 +450,22 @@ export default function InterventionsPage() {
       cibleTraitement: params.get("cible") || "",
       justification: params.get("justification") || "",
       observationLieeId: params.get("observationLieeId") || "",
+      // Traitement daté de l'avenir, saisi depuis Verger > Santé : il arrive planifié, avec sa saisie.
+      ...(params.get("planifie") === "1" ? {
+        fait: false,
+        date: params.get("date") || f.date,
+        description: params.get("description") || "",
+        notes: params.get("notes") || "",
+        produitPhyto: params.get("produit") || "",
+        natureProduit: params.get("nature") || "",
+        numAMM: params.get("amm") || "",
+        doseAppliquee: params.get("dose") || "",
+        uniteDose: params.get("unite") || f.uniteDose,
+        surfaceTraitee: params.get("surface") || "",
+        dar: params.get("dar") || "",
+        zntDistanceM: /^\d+$/.test(params.get("znt") ?? "") ? Number(params.get("znt")) : null,
+        zntRespectee: params.has("zntRespectee") ? params.get("zntRespectee") === "1" : null,
+      } : {}),
     }))
     setDialogOpen(true)
     // QA cmsno1hct — sans nettoyage, `?prefill=` survivait au reload : la
@@ -469,60 +519,16 @@ export default function InterventionsPage() {
   // Data fetching
   // ============================================================
 
-  const fetchInterventions = React.useCallback(async () => {
-    setIsLoading(true)
-    try {
-      const params = new URLSearchParams({ annee: selectedYear.toString() })
-      if (filterType) params.set("type", filterType)
-      if (filterDateFrom) params.set("dateFrom", filterDateFrom)
-      if (filterDateTo) params.set("dateTo", filterDateTo)
-      if (filterFait !== "all") params.set("fait", filterFait)
+  // Planche absente de la liste (non lue, ou au-delà de 500) : son nom enregistré, jamais son identifiant.
+  const nomPlancheOuverte = (ref: string) => (editingIntervention?.plancheId && valeurOptionPlancheRef(editingIntervention.plancheId, planches) === ref ? editingIntervention.plancheNom : null) ?? "Planche enregistrée"
 
-      const res = await fetch(`/api/interventions?${params}`)
-      if (res.ok) {
-        const result = await res.json()
-        setInterventions(result.data)
-        setStats(result.stats)
-      } else {
-        toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les interventions" })
-      }
-    } catch {
-      toast({ variant: "destructive", title: "Erreur", description: "Erreur de connexion" })
-    } finally {
-      setIsLoading(false)
-    }
-  }, [selectedYear, filterType, filterDateFrom, filterDateTo, filterFait, toast])
-
-  const fetchReferenceData = React.useCallback(async () => {
-    try {
-      const [cultRes, plRes] = await Promise.all([
-        fetch("/api/cultures?pageSize=500"),
-        fetch("/api/planches?pageSize=500"),
-      ])
-      if (cultRes.ok) {
-        const data = await cultRes.json()
-        setCultures(data.data || data || [])
-      }
-      if (plRes.ok) {
-        const data = await plRes.json()
-        setPlanches(data.data || data || [])
-      }
-    } catch {
-      // Non-blocking - reference data is optional
-    }
-  }, [])
-
-  React.useEffect(() => {
-    if (session?.user && anneeRestauree) {
-      fetchInterventions()
-    }
-  }, [session?.user, fetchInterventions, anneeRestauree])
-
-  React.useEffect(() => {
-    if (session?.user) {
-      fetchReferenceData()
-    }
-  }, [session?.user, fetchReferenceData])
+  const connecte = !!session?.user
+  const listes = useListesDeChoix(React.useCallback(async () => connecte
+    ? lireListesDeChoix({
+        "cultures": { url: "/api/cultures?pageSize=500", recevoir: (json) => setCultures(lignesDe<Culture>(json)) },
+        "planches": { url: "/api/planches?pageSize=500", recevoir: (json) => setPlanches(lignesDe<Planche>(json)) },
+      })
+    : [], [connecte]))
 
   // ============================================================
   // Actions
@@ -568,9 +574,7 @@ export default function InterventionsPage() {
 
     // D362 — « 2,50 » se lit comme « 2.50 » : le champ numérique du navigateur
     // avalait la virgule et la dose partait à 250.
-    const intrantCout = lireNombreSaisi(form.intrantCout) || 0
     const coutMainOeuvre = lireNombreSaisi(form.coutMainOeuvre) || 0
-    const coutTotal = coutMainOeuvre + intrantCout
 
     const body = {
       date: form.date,
@@ -580,8 +584,9 @@ export default function InterventionsPage() {
       description: form.description,
       dureeMinutes: dureeMinutes || null,
       nbPersonnes: form.nbPersonnes ? parseInt(form.nbPersonnes) : 1,
+      // Le total se calcule au serveur : l'envoyer d'ici effacerait un montant
+      // global enregistré sans détail (FB-9TU9GV).
       coutMainOeuvre: coutMainOeuvre || null,
-      coutTotal: coutTotal || null,
       fait: form.fait,
       // Phyto : les chaînes numériques sont normalisées par le schéma de l’API.
       utilisationPhyto: form.utilisationPhyto || null,
@@ -716,7 +721,7 @@ export default function InterventionsPage() {
         body: JSON.stringify({
           id: intervention.id,
           fait: true,
-          date: new Date().toISOString(),
+          date: todayLocalISO(),
         }),
       })
       if (res.ok) {
@@ -744,7 +749,7 @@ export default function InterventionsPage() {
     setArrosageAComplete(intervention.irrigationId)
     setForm({
       ...emptyForm,
-      date: intervention.date ? new Date(intervention.date).toLocaleDateString("sv-SE") : todayLocalISO(),
+      date: intervention.date ? jourSaisi(intervention.date) : todayLocalISO(),
       type: "arrosage",
       cultureId: intervention.cultureId?.toString() || "",
       plancheId: valeurOptionPlancheRef(intervention.plancheId, planches),
@@ -777,19 +782,23 @@ export default function InterventionsPage() {
     }
   }
 
-  const handleDelete = async (id: number) => {
+  const handleDelete = async (fiche: Pick<Intervention, "id" | "version">) => {
+    // La version affichée part avec la réponse : corrigée ou réalisée depuis, l'intervention n'est pas emportée.
+    const url = `/api/interventions?id=${fiche.id}`
     if (!(await confirmDialog("Supprimer cette intervention ?"))) return
 
     try {
-      const res = await fetch(`/api/interventions?id=${id}`, { method: "DELETE" })
+      const res = await fetch(typeof fiche.version === "number" ? avecEtatVu(url, vueVersion(fiche)) : url, { method: "DELETE" })
       if (res.ok) {
         toast({ title: "Supprimé", description: "Intervention supprimée" })
         fetchInterventions()
       } else {
-        throw new Error()
+        const corps = await res.json().catch(() => null)
+        if (res.status === 409 || res.status === 404) fetchInterventions()
+        throw new Error(corps?.error || "Impossible de supprimer l'intervention.")
       }
-    } catch {
-      toast({ variant: "destructive", title: "Erreur", description: "Impossible de supprimer" })
+    } catch (e) {
+      toast({ variant: "destructive", title: "Suppression impossible", description: e instanceof TypeError || !(e instanceof Error) ? "Vérifiez votre connexion, puis réessayez." : e.message })
     }
   }
 
@@ -913,7 +922,7 @@ export default function InterventionsPage() {
   }, [interventions, lignesRecherche, searchText])
   // Liste longue (près de 300 lignes sur la démo) : 50 lignes, puis à la demande.
   const interventionsAffichees = useAffichageProgressif(
-    filteredInterventions, `${selectedYear}:${filterType}:${filterFait}:${searchText}`)
+    filteredInterventions, `${selectedYear}:${filterType}:${filterDateFrom}:${filterDateTo}:${filterFait}:${searchText}`)
 
   // ============================================================
   // Render
@@ -952,7 +961,7 @@ export default function InterventionsPage() {
                 setForm(emptyForm)
               }
             }}>
-              <DialogTrigger asChild>
+              {peutEcrire && <DialogTrigger asChild>
                 <Button
                   className="bg-orange-600 hover:bg-orange-700 text-white"
                   onClick={handleOpenNew}
@@ -960,7 +969,7 @@ export default function InterventionsPage() {
                   <Plus className="h-4 w-4 mr-1" />
                   Nouvelle intervention
                 </Button>
-              </DialogTrigger>
+              </DialogTrigger>}
               <DialogContent className="max-w-2xl max-h-[90dvh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>
@@ -1057,6 +1066,9 @@ export default function InterventionsPage() {
                     </div>
                   </div>
 
+                  <ListesNonLues listes={listes} />
+                  {ficheAvecArbre && <ListesNonLues listes={{ nonLues: arbresNonLus, enCours: false, reessayer: () => { setArbresNonLus([]); setArbres(null) } }} />}
+
                   {/* Row 2: Culture, Planche */}
                   <div className="grid gap-4 sm:grid-cols-2">
                     <div>
@@ -1070,6 +1082,10 @@ export default function InterventionsPage() {
                         className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                       >
                         <option value="">-- Aucune --</option>
+                        {/* Liste non lue, ou de plus de 500 cultures : la valeur enregistrée reste affichée. */}
+                        {form.cultureId && !cultures.some((c) => String(c.id) === form.cultureId) && (
+                          <option value={form.cultureId}>Culture n° {form.cultureId}</option>
+                        )}
                         {cultures.map((c) => (
                           <option key={c.id} value={c.id}>
                             {libelleCultureUnique(c)}
@@ -1089,6 +1105,9 @@ export default function InterventionsPage() {
                         className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
                       >
                         <option value="">-- Aucune --</option>
+                        {form.plancheId && !planches.some((p) => p.id === form.plancheId) && (
+                          <option value={form.plancheId}>{nomPlancheOuverte(form.plancheId)}</option>
+                        )}
                         {planches.map((p) => (
                           <option key={p.id} value={p.id}>
                             {p.nom || p.id}
@@ -1190,7 +1209,7 @@ export default function InterventionsPage() {
                       <ChampDecimal
                         name="coutMainOeuvre"
                         aria-invalid={erreurSaisie?.champ === "coutMainOeuvre" || undefined}
-                        aria-describedby={erreurSaisie?.champ === "coutMainOeuvre" ? "erreur-intervention-coutMainOeuvre" : undefined}
+                        aria-describedby={`${erreurSaisie?.champ === "coutMainOeuvre" ? "erreur-intervention-coutMainOeuvre " : ""}aide-cout-main-oeuvre`}
                         value={form.coutMainOeuvre}
                         onValeur={(v) => setForm({ ...form, coutMainOeuvre: v })}
                         placeholder="0.00"
@@ -1198,6 +1217,8 @@ export default function InterventionsPage() {
                       {erreurChamp("coutMainOeuvre")}
                     </div>
                   </div>
+                  {/* Sous la grille : ses colonnes sont trop étroites pour ce texte. */}
+                  <p id="aide-cout-main-oeuvre" className="!mt-1.5 text-xs text-muted-foreground sm:text-right">{AIDE_COUT_TRAVAIL}</p>
 
                   {["traitement_phyto", "semis", "plantation"].includes(form.type) && (
                     <UtilisationPhytoFields
@@ -1691,6 +1712,7 @@ export default function InterventionsPage() {
               </div>
               <div>
                 <select
+                  aria-label="Type d'intervention"
                   value={filterType}
                   onChange={(e) => setFilterType(e.target.value)}
                   className="h-9 rounded-md border border-input bg-background px-3 text-sm"
@@ -1706,6 +1728,8 @@ export default function InterventionsPage() {
               <div>
                 <Input
                   type="date"
+                  {...BORNES_FILTRE}
+                  aria-label="Du"
                   value={filterDateFrom}
                   onChange={(e) => setFilterDateFrom(e.target.value)}
                   className="h-9 w-[150px]"
@@ -1715,6 +1739,8 @@ export default function InterventionsPage() {
               <div>
                 <Input
                   type="date"
+                  {...BORNES_FILTRE}
+                  aria-label="Au"
                   value={filterDateTo}
                   onChange={(e) => setFilterDateTo(e.target.value)}
                   className="h-9 w-[150px]"
@@ -1723,6 +1749,7 @@ export default function InterventionsPage() {
               </div>
               <div>
                 <select
+                  aria-label="Planifiées ou réalisées"
                   value={filterFait}
                   onChange={(e) => setFilterFait(e.target.value)}
                   className="h-9 rounded-md border border-input bg-background px-3 text-sm"
@@ -1735,6 +1762,7 @@ export default function InterventionsPage() {
               <div className="relative">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
+                  aria-label="Rechercher une intervention"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
                   placeholder="Rechercher..."
@@ -1746,6 +1774,11 @@ export default function InterventionsPage() {
                   <X className="h-4 w-4 mr-1" />
                   Effacer
                 </Button>
+              )}
+              {(jourDeFiltre(filterDateFrom) || jourDeFiltre(filterDateTo)) && (
+                <p role="status" className="basis-full text-sm text-muted-foreground">
+                  Dates saisies : elles remplacent l&apos;année {selectedYear}.
+                </p>
               )}
             </div>
           </CardContent>
@@ -1759,22 +1792,32 @@ export default function InterventionsPage() {
             </CardTitle>
             {/* QA cmswueqe1 — le registre réglementaire complet (AMM, dose,
                 DAR, ZNT en colonnes) vit sur /tracabilite : lien explicite. */}
-            <Link href="/tracabilite" className="text-xs text-primary underline underline-offset-2 whitespace-nowrap">
+            <Link href={`/tracabilite?registre=phyto&annee=${selectedYear}`} className="text-xs text-primary underline underline-offset-2 whitespace-nowrap">
               Registre phyto complet
             </Link>
           </CardHeader>
           <CardContent className="p-0">
+            {nonAffichees > 0 && (
+              <p role="status" className="border-y bg-amber-50 px-4 py-2 text-sm text-amber-900">
+                Seules les {interventions.length} interventions les plus récentes sont listées et recherchées ici, sur {formatNombre(interventions.length + nonAffichees, 0)}.
+                Choisissez des dates plus rapprochées ou un type pour voir les autres.
+              </p>
+            )}
             {isLoading ? (
               <div className="p-8 space-y-4">
                 {[...Array(5)].map((_, i) => (
                   <Skeleton key={i} className="h-12 w-full" />
                 ))}
               </div>
+            ) : erreurListe ? (
+              <p role="alert" className="py-12 text-center text-muted-foreground">
+                Impossible de charger les interventions. Actualisez la page.
+              </p>
             ) : filteredInterventions.length === 0 ? (
               <div className="text-center py-12 text-muted-foreground">
                 <Hammer className="h-12 w-12 mx-auto mb-3 text-slate-300" />
                 <p>Aucune intervention trouvée</p>
-                <Button
+                {peutEcrire && <Button
                   variant="outline"
                   size="sm"
                   className="mt-4"
@@ -1782,7 +1825,7 @@ export default function InterventionsPage() {
                 >
                   <Plus className="h-4 w-4 mr-1" />
                   Ajouter une intervention
-                </Button>
+                </Button>}
               </div>
             ) : (
               <div className="overflow-x-auto">
@@ -1814,6 +1857,9 @@ export default function InterventionsPage() {
                       // Mêmes libellés que la recherche (`libellesEmplacement`).
                       const { culture: cultureLabel, planche: plancheLabel } =
                         libellesEmplacement(intervention, culture)
+                      // Nom de la ligne pour ses boutons-icônes : « Arrosage du 12/02/2026, Carotte ».
+                      const nomLigne = [`${typeLabel} du ${formatDate(intervention.date)}`, cultureLabel || plancheLabel]
+                        .filter(Boolean).join(", ")
 
                       return (
                         <React.Fragment key={intervention.id}>
@@ -1824,11 +1870,19 @@ export default function InterventionsPage() {
                             }
                           >
                             <TableCell className="px-2">
-                              {isExpanded ? (
-                                <ChevronUp className="h-4 w-4 text-muted-foreground" />
-                              ) : (
-                                <ChevronDown className="h-4 w-4 text-muted-foreground" />
-                              )}
+                              {/* Pour le clavier : son clic remonte à la ligne, qui ouvre le détail (FB-Y82UNE). */}
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                aria-label={`Détail : ${nomLigne}`}
+                                className="flex h-6 w-6 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                {isExpanded ? (
+                                  <ChevronUp className="h-4 w-4 text-muted-foreground" />
+                                ) : (
+                                  <ChevronDown className="h-4 w-4 text-muted-foreground" />
+                                )}
+                              </button>
                             </TableCell>
                             <TableCell className="whitespace-nowrap">
                               {formatDate(intervention.date)}
@@ -1840,7 +1894,7 @@ export default function InterventionsPage() {
                                 </Badge>
                                 {isVirtual && (
                                   <Badge variant="outline" className="text-[10px] px-1 py-0 text-muted-foreground border-dashed">
-                                    {intervention.source === 'culture' ? 'Culture' : intervention.source === 'irrigation' ? 'Irrig.' : intervention.source === 'fertilisation' ? 'Fertil.' : intervention.source === 'operation_arbre' ? 'Arbre' : intervention.source === 'soin_animal' ? 'Elevage' : ''}
+                                    {intervention.source === 'culture' ? 'Culture' : intervention.source === 'irrigation' ? 'Irrig.' : intervention.source === 'fertilisation' ? 'Fertil.' : intervention.source === 'operation_arbre' ? 'Arbre' : intervention.source === 'soin_animal' ? 'Élevage' : ''}
                                   </Badge>
                                 )}
                               </div>
@@ -1877,7 +1931,7 @@ export default function InterventionsPage() {
                                 className="flex items-center justify-end gap-1"
                                 onClick={(e) => e.stopPropagation()}
                               >
-                                {intervention.source === 'irrigation' && intervention.irrigationId ? (
+                                {!peutEcrire && !isVirtual ? null : peutEcrire && intervention.source === 'irrigation' && intervention.irrigationId ? (
                                   <>
                                     <Button
                                       variant="ghost"
@@ -1885,6 +1939,7 @@ export default function InterventionsPage() {
                                       className="h-7 px-2 text-blue-700 hover:text-blue-800 hover:bg-blue-50"
                                       onClick={() => handleCompleterArrosage(intervention)}
                                       title="Compléter (volume, durée, méthode)"
+                                      aria-label={`Compléter : ${nomLigne}`}
                                     >
                                       <Pencil className="h-4 w-4" />
                                     </Button>
@@ -1894,13 +1949,14 @@ export default function InterventionsPage() {
                                       className="h-7 px-2 text-red-700 hover:text-red-800 hover:bg-red-50"
                                       onClick={() => handleSupprimerArrosage(intervention)}
                                       title="Supprimer l'arrosage noté"
+                                      aria-label={`Supprimer : ${nomLigne}`}
                                     >
                                       <Trash2 className="h-4 w-4" />
                                     </Button>
                                   </>
                                 ) : isVirtual ? (
                                   <span className="text-xs text-muted-foreground italic">
-                                    {intervention.source === 'culture' ? 'via Cultures' : intervention.source === 'irrigation' ? 'via Irrigations' : intervention.source === 'fertilisation' ? 'via Fertilisations' : intervention.source === 'operation_arbre' ? 'via Verger' : intervention.source === 'soin_animal' ? 'via Elevage' : ''}
+                                    {intervention.source === 'culture' ? 'via Cultures' : intervention.source === 'irrigation' ? 'via Irrigations' : intervention.source === 'fertilisation' ? 'via Fertilisations' : intervention.source === 'operation_arbre' ? 'via Verger' : intervention.source === 'soin_animal' ? 'via Élevage' : ''}
                                   </span>
                                 ) : (
                                   <>
@@ -1911,6 +1967,7 @@ export default function InterventionsPage() {
                                         className="h-7 px-2 text-green-700 hover:text-green-800 hover:bg-green-50"
                                         onClick={() => handleMarkDone(intervention)}
                                         title="Marquer comme fait"
+                                        aria-label={`Marquer comme fait : ${nomLigne}`}
                                       >
                                         <CheckCircle className="h-4 w-4" />
                                       </Button>
@@ -1921,6 +1978,7 @@ export default function InterventionsPage() {
                                       className="h-7 px-2 text-blue-700 hover:text-blue-800 hover:bg-blue-50"
                                       onClick={() => handleEdit(intervention)}
                                       title="Modifier"
+                                      aria-label={`Modifier : ${nomLigne}`}
                                     >
                                       <Pencil className="h-4 w-4" />
                                     </Button>
@@ -1928,8 +1986,9 @@ export default function InterventionsPage() {
                                       variant="ghost"
                                       size="sm"
                                       className="h-7 px-2 text-red-700 hover:text-red-800 hover:bg-red-50"
-                                      onClick={() => handleDelete(intervention.id)}
+                                      onClick={() => handleDelete(intervention)}
                                       title="Supprimer"
+                                      aria-label={`Supprimer : ${nomLigne}`}
                                     >
                                       <Trash2 className="h-4 w-4" />
                                     </Button>
@@ -1972,17 +2031,19 @@ export default function InterventionsPage() {
                                   </div>
 
                                   {/* Intrant info */}
-                                  {intervention.intrantNom && (
+                                  {(intervention.intrantNom || intervention.intrantNumLot) && (
                                     <div className="space-y-1">
                                       <p className="font-medium text-slate-700">Intrant</p>
-                                      <p>
-                                        <span className="text-muted-foreground">Nom :</span>{" "}
-                                        {intervention.intrantNom}
-                                      </p>
+                                      {intervention.intrantNom && (
+                                        <p>
+                                          <span className="text-muted-foreground">Nom :</span>{" "}
+                                          {intervention.intrantNom}
+                                        </p>
+                                      )}
                                       {intervention.intrantQuantite !== null && (
                                         <p>
                                           <span className="text-muted-foreground">Quantité :</span>{" "}
-                                          {intervention.intrantQuantite} {intervention.intrantUnite}
+                                          {formatNombre(intervention.intrantQuantite, 6)} {intervention.intrantUnite}
                                         </p>
                                       )}
                                       {intervention.intrantCout !== null && (
@@ -2034,13 +2095,13 @@ export default function InterventionsPage() {
                                       {intervention.doseAppliquee !== null && (
                                         <p>
                                           <span className="text-muted-foreground">Dose :</span>{" "}
-                                          {intervention.doseAppliquee} {intervention.uniteDose}
+                                          {formatNombre(intervention.doseAppliquee, 6)} {intervention.uniteDose}
                                         </p>
                                       )}
                                       {intervention.surfaceTraitee !== null && (
                                         <p>
                                           <span className="text-muted-foreground">Surface :</span>{" "}
-                                          {intervention.surfaceTraitee} m2
+                                          {formatNombre(intervention.surfaceTraitee, 3)} m2
                                         </p>
                                       )}
                                       {intervention.dar !== null && (
@@ -2058,7 +2119,7 @@ export default function InterventionsPage() {
                                       {(intervention.zntDistanceM != null || intervention.zntRespectee != null) && (
                                         <p>
                                           <span className="text-muted-foreground">ZNT cours d&apos;eau :</span>{" "}
-                                          {intervention.zntDistanceM != null ? `${intervention.zntDistanceM} m` : "—"}
+                                          {intervention.zntDistanceM != null ? `${formatNombre(intervention.zntDistanceM, 2)} m` : "—"}
                                           {intervention.zntRespectee != null && (
                                             <Badge
                                               variant="outline"

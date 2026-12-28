@@ -12,12 +12,14 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { FicheModifieeAilleurs, INCREMENT_VERSION, ecrireFicheVersionnee, lireVersionLue } from '@/lib/api/version-fiche'
 import { Prisma } from '@prisma/client'
 import { saillieSchema, updateSaillieSchema } from '@/lib/validations/saillie'
-import { jourChange, motifSaillieAvantNaissance } from '@/lib/elevage/chronologie'
+import { jourChange, motifSaillieApresSuites, motifSaillieAvantNaissance } from '@/lib/elevage/chronologie'
+import { peuventSeReproduire } from '@/lib/elevage/espece-base'
 import {
   dateMiseBasAttendue,
   dateTarissementPrevue,
@@ -25,6 +27,7 @@ import {
   detecterConsanguinite,
   dureeGestationEspece,
 } from '@/lib/reproduction'
+import { bornesPeriode } from '@/lib/api/dates-filtre'
 
 /**
  * Refus d'une campagne de lutte qui n'appartient pas au compte, sinon `null`.
@@ -44,6 +47,22 @@ async function refusCampagneHorsCompte(campagneId: string, userId: string, espec
   return null
 }
 
+/** Refus d'un mâle d'une espèce qui ne se reproduit pas avec celle de la femelle, sinon `null`. */
+function refusEspeceMale(especeFemelleId: string, especeMaleId: string | null | undefined): NextResponse | null {
+  return peuventSeReproduire(especeFemelleId, especeMaleId)
+    ? null
+    : NextResponse.json({ error: "Ce mâle n'est pas de la même espèce que la femelle : choisissez-en un autre.", champ: 'maleId' }, { status: 422 })
+}
+
+function refusDureeInconnue(espece: { nom: string } & Parameters<typeof estVolaille>[0]): NextResponse {
+  return NextResponse.json(
+    { error: estVolaille(espece)
+      ? `Durée de couvaison inconnue pour l'espèce ${espece.nom}. Renseignez-la dans Espèces (une espèce du référentiel se copie d'abord en espèce personnelle).`
+      : `Durée de gestation inconnue pour l'espèce ${espece.nom}. Configurez-la dans Espèces.` },
+    { status: 400 },
+  )
+}
+
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
@@ -57,11 +76,7 @@ export async function GET(request: NextRequest) {
   const where: Prisma.SaillieWhereInput = { userId: session.user.id }
   if (statut) where.statut = statut
   if (femelleId) where.femelleId = parseInt(femelleId, 10)
-  if (from || to) {
-    where.date = {}
-    if (from) where.date.gte = new Date(from)
-    if (to) where.date.lte = new Date(to)
-  }
+  if (from || to) where.date = bornesPeriode(from, to)
 
   const saillies = await prisma.saillie.findMany({
     where,
@@ -78,7 +93,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ data: saillies })
 }
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -105,9 +122,11 @@ export async function POST(request: NextRequest) {
     if (data.maleId) {
       const male = await prisma.animal.findFirst({
         where: { id: data.maleId, userId: session.user.id },
-        select: { id: true, dateNaissance: true },
+        select: { id: true, dateNaissance: true, especeAnimaleId: true },
       })
       if (!male) return NextResponse.json({ error: 'Mâle introuvable' }, { status: 404 })
+      const refusEspece = refusEspeceMale(femelle.especeAnimaleId, male.especeAnimaleId)
+      if (refusEspece) return refusEspece
       const refusMale = motifSaillieAvantNaissance(data.date, male, 'mâle')
       if (refusMale) return NextResponse.json({ error: refusMale, champ: 'date' }, { status: 422 })
     }
@@ -116,14 +135,7 @@ export async function POST(request: NextRequest) {
     if (refusFemelle) return NextResponse.json({ error: refusFemelle, champ: 'date' }, { status: 422 })
 
     const duree = dureeGestationEspece(femelle.especeAnimale)
-    if (!duree) {
-      return NextResponse.json(
-        { error: estVolaille(femelle.especeAnimale)
-          ? `Durée de couvaison inconnue pour l'espèce ${femelle.especeAnimale.nom}. Renseignez-la dans Espèces (une espèce du référentiel se copie d'abord en espèce personnelle).`
-          : `Durée de gestation inconnue pour l'espèce ${femelle.especeAnimale.nom}. Configurez-la dans Espèces.` },
-        { status: 400 }
-      )
-    }
+    if (!duree) return refusDureeInconnue(femelle.especeAnimale)
 
     const dateMb = dateMiseBasAttendue(data.date, duree)
     const dateTar = estVolaille(femelle.especeAnimale) ? null : dateTarissementPrevue(dateMb, femelle.especeAnimale.production)
@@ -200,15 +212,42 @@ export async function PATCH(request: NextRequest) {
       where: { id, userId: session.user.id },
       include: {
         femelle: { include: { especeAnimale: true } },
-        male: { select: { dateNaissance: true } },
-        miseBas: { select: { id: true } },
+        male: { select: { dateNaissance: true, especeAnimaleId: true } },
+        miseBas: { select: { id: true, date: true } },
       },
     })
     if (!existing) return NextResponse.json({ error: 'Saillie non trouvée' }, { status: 404 })
 
-    // Même validation tenant qu'à la création.
-    if (updates.campagneId) {
-      const refusCampagne = await refusCampagneHorsCompte(updates.campagneId, session.user.id, existing.femelle.especeAnimaleId)
+    // Femelle ou mâle corrigé : mêmes vérifications qu'à la création. Inchangés,
+    // ils ne sont pas relus : une saillie ancienne garde un animal parti depuis.
+    const nouvelleFemelle = updates.femelleId !== undefined && updates.femelleId !== existing.femelleId
+      ? await prisma.animal.findFirst({ where: { id: updates.femelleId, userId: session.user.id }, include: { especeAnimale: true } })
+      : undefined
+    if (nouvelleFemelle === null) return NextResponse.json({ error: 'Femelle introuvable', champ: 'femelleId' }, { status: 404 })
+    if (nouvelleFemelle?.sexe && nouvelleFemelle.sexe !== 'femelle') {
+      return NextResponse.json({ error: 'L\'animal sélectionné n\'est pas une femelle', champ: 'femelleId' }, { status: 400 })
+    }
+    if (nouvelleFemelle && existing.miseBas) {
+      return NextResponse.json(
+        { error: 'Une mise-bas est enregistrée pour cette saillie : supprimez d\'abord la naissance pour changer la femelle.', champ: 'femelleId' },
+        { status: 409 }
+      )
+    }
+    const femelle = nouvelleFemelle ?? existing.femelle
+    const nouveauMale = updates.maleId != null && updates.maleId !== existing.maleId
+      ? await prisma.animal.findFirst({ where: { id: updates.maleId, userId: session.user.id }, select: { dateNaissance: true, especeAnimaleId: true } })
+      : undefined
+    if (nouveauMale === null) return NextResponse.json({ error: 'Mâle introuvable', champ: 'maleId' }, { status: 404 })
+    if (updates.maleId !== null && (nouveauMale || nouvelleFemelle)) {
+      const refusEspece = refusEspeceMale(femelle.especeAnimaleId, (nouveauMale ?? existing.male)?.especeAnimaleId)
+      if (refusEspece) return refusEspece
+    }
+
+    // Même validation tenant qu'à la création. La campagne gardée est aussi
+    // relue quand la femelle change : elle peut être d'une autre espèce.
+    const campagneId = updates.campagneId !== undefined ? updates.campagneId : nouvelleFemelle ? existing.campagneId : null
+    if (campagneId) {
+      const refusCampagne = await refusCampagneHorsCompte(campagneId, session.user.id, femelle.especeAnimaleId)
       if (refusCampagne) return refusCampagne
     }
 
@@ -230,14 +269,21 @@ export async function PATCH(request: NextRequest) {
       }
     }
 
-    // Même garde qu'à la création, seulement quand le jour change : une saillie
-    // ancienne déjà incohérente reste modifiable sur ses autres champs (D347).
-    if (updates.date && jourChange(updates.date, existing.date)) {
-      const refus =
-        motifSaillieAvantNaissance(updates.date, existing.femelle, 'femelle') ??
-        motifSaillieAvantNaissance(updates.date, existing.male, 'mâle')
-      if (refus) return NextResponse.json({ error: refus, champ: 'date' }, { status: 422 })
-    }
+    // Même garde qu'à la création, seulement quand le jour ou l'animal change : une
+    // saillie ancienne déjà incohérente reste modifiable sur ses autres champs (D347).
+    const jourModifie = !!updates.date && jourChange(updates.date, existing.date)
+    const date = updates.date ?? existing.date
+    const refusAge =
+      (jourModifie || nouvelleFemelle ? motifSaillieAvantNaissance(date, femelle, 'femelle') : null) ??
+      (updates.maleId !== null && (jourModifie || nouveauMale) ? motifSaillieAvantNaissance(date, nouveauMale ?? existing.male, 'mâle') : null)
+    if (refusAge) return NextResponse.json({ error: refusAge, champ: 'date' }, { status: 422 })
+    // La mise-bas liée et la gestation constatée suivent la saillie : la redater
+    // après elles laissait un terme calculé six mois après la naissance.
+    const refusSuites = jourModifie ? motifSaillieApresSuites(date, {
+      miseBas: existing.miseBas?.date,
+      gestation: updates.confirmationGestation !== undefined ? updates.confirmationGestation : existing.confirmationGestation,
+    }) : null
+    if (refusSuites) return NextResponse.json({ error: refusSuites, champ: 'date' }, { status: 422 })
 
     const data: Prisma.SaillieUncheckedUpdateInput = { ...updates }
     if (updates.confirmationGestation && existing.statut === 'En attente') {
@@ -245,12 +291,14 @@ export async function PATCH(request: NextRequest) {
     }
     // POSTREVIEW Sprint 5 — Si la date change, recalculer dateMiseBasAttendue
     // et dateTarissementPrevue (avant : impossible de corriger une date saisie
-    // par erreur sans DELETE+POST)
-    if (updates.date) {
-      const espece = existing.femelle.especeAnimale
+    // par erreur sans DELETE+POST). La femelle compte autant : une autre espèce
+    // n'a pas la même durée.
+    if (updates.date || nouvelleFemelle) {
+      const espece = femelle.especeAnimale
       const duree = dureeGestationEspece(espece)
+      if (!duree && nouvelleFemelle) return refusDureeInconnue(espece)
       if (duree) {
-        const dateMb = dateMiseBasAttendue(updates.date, duree)
+        const dateMb = dateMiseBasAttendue(date, duree)
         data.dateMiseBasAttendue = dateMb
         data.dateTarissementPrevue = estVolaille(espece) ? null : dateTarissementPrevue(dateMb, espece.production)
       }

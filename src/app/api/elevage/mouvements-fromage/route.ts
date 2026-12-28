@@ -7,10 +7,12 @@
 
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { z } from 'zod'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { arrondirKg } from '@/lib/elevage/cave-fromage'
+import { apresDemain, MESSAGE_SORTIE_STOCK_FUTURE } from '@/lib/interventions/date-realisee'
 import {
   INFO_FROMAGE_REVENU_EN_AFFINAGE,
   StockFromageError,
@@ -42,7 +44,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ data: mouvements })
 }
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
   try {
@@ -59,6 +63,9 @@ export async function POST(request: NextRequest) {
         { error: 'Une vente de fromage se saisit dans Élevage > Ventes, qui sort le lot de la cave et enregistre la recette.', champ: 'type' },
         { status: 400 },
       )
+    }
+    if (apresDemain(d.date)) {
+      return NextResponse.json({ error: MESSAGE_SORTIE_STOCK_FUTURE, champ: 'date' }, { status: 422 })
     }
     // Le poids s'enregistre au gramme : 0,0004 kg ferait un mouvement vide.
     const poidsKg = arrondirKg(d.poidsKg)

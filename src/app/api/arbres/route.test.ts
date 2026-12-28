@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
   arbreCreate: vi.fn(),
   parcelleFindFirst: vi.fn(),
   parcelleFindMany: vi.fn(),
-  lotArbresFindFirst: vi.fn(),
+  lotArbresFindMany: vi.fn(),
   especeFindFirst: vi.fn(),
   especeFindMany: vi.fn(),
   zoneFindFirst: vi.fn(),
@@ -29,7 +29,7 @@ vi.mock("@/lib/prisma", () => {
       findFirst: mocks.parcelleFindFirst,
       findMany: mocks.parcelleFindMany,
     },
-    lotArbres: { findFirst: mocks.lotArbresFindFirst },
+    lotArbres: { findMany: mocks.lotArbresFindMany },
     espece: { findFirst: mocks.especeFindFirst, findMany: mocks.especeFindMany },
     zoneVerger: { findFirst: mocks.zoneFindFirst },
     porteGreffe: { findFirst: mocks.porteGreffeFindFirst },
@@ -64,7 +64,7 @@ beforeEach(() => {
     error: null,
     session: { user: { id: "user-1" } },
   })
-  mocks.lotArbresFindFirst.mockResolvedValue(null)
+  mocks.lotArbresFindMany.mockResolvedValue([])
   mocks.especeFindFirst.mockResolvedValue(null)
   mocks.especeFindMany.mockResolvedValue([
     { id: "Pommier", nom: "Pommier", userId: null, type: "arbre_fruitier" },
@@ -214,5 +214,19 @@ describe("POST /api/arbres — porte-greffe visible du compte", () => {
     const res = await POST(request({ ...arbreValide, porteGreffeId: "pg-prunier-saint-julien" }))
     expect(res.status).toBe(201)
     expect(mocks.arbreCreate.mock.calls[0][0].data.porteGreffeId).toBe("pg-prunier-saint-julien")
+  })
+})
+
+describe("POST /api/arbres : espèce suivie en lot sur la parcelle", () => {
+  beforeEach(() => {
+    mocks.parcelleFindMany.mockResolvedValue([{ id: "p1", usage: "verger", couches: [] }])
+    mocks.lotArbresFindMany.mockResolvedValue([{ espece: arbreValide.espece }])
+  })
+  it("refuse un arbre vivant, accepte la fiche d'un arbre déjà mort", async () => {
+    // Une seule parcelle verger : l'arbre lui est rattaché d'office.
+    expect((await POST(request(arbreValide))).status).toBe(409)
+    expect(mocks.arbreCreate).not.toHaveBeenCalled()
+    expect((await POST(request({ ...arbreValide, etat: "mort" }))).status).toBe(201)
+    expect(mocks.arbreCreate.mock.calls[0][0].data).toMatchObject({ etat: "mort", parcelleGeoId: "p1" })
   })
 })

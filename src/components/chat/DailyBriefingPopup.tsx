@@ -20,19 +20,25 @@ export function DailyBriefingPopup() {
   const [open, setOpen] = useState(false)
   const contenuRef = useRef<HTMLDivElement>(null)
 
+  // L'identifiant, pas l'objet session : un rafraîchissement ne doit pas perdre le briefing en cours.
+  const userId = session?.user?.id
+
   useEffect(() => {
-    if (!session?.user?.id) {
+    if (!userId) {
       return
     }
+    let annule = false
 
     const init = async () => {
       try {
         const res = await fetch("/api/user/preferences")
+        if (!res.ok) return
         const prefs = await res.json()
-        
+        if (annule) return
+
         if (briefingAutoActive(prefs)) {
           const data = await fetchDailyBriefing()
-          if (data && !briefingEstVide(data)) {
+          if (!annule && data && !briefingEstVide(data)) {
             setBriefing(data)
             setOpen(true)
           }
@@ -43,7 +49,8 @@ export function DailyBriefingPopup() {
     }
     
     void init()
-  }, [session])
+    return () => { annule = true }
+  }, [userId])
 
   if (!briefing) return null
 

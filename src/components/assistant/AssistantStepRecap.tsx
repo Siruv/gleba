@@ -37,6 +37,7 @@ import { nomAffichableItp } from "@/lib/itp-label"
 import { avertissementsReponse } from "@/lib/cultures/avertissements-reponse"
 import { confirmDialog } from "@/lib/global-dialog"
 import { formatNombre } from "@/lib/format-utils"
+import { DEJA_ENREGISTRE, ENTETE_CREATION_EN_COURS } from "@/lib/creation-cliente"
 
 interface AssistantStepRecapProps {
   state: AssistantState
@@ -100,6 +101,9 @@ export function AssistantStepRecap({ state, onPlancheCreee, onSuccess }: Assista
 
   // Charger les associations recommandees
   React.useEffect(() => {
+    // Les associations d'une espèce quittée ne restent pas sous la nouvelle.
+    let perimee = false
+    setAssociations([])
     async function fetchAssociations() {
       const especeId = espece?.id || culture.especeId
       if (!especeId) return
@@ -109,13 +113,14 @@ export function AssistantStepRecap({ state, onPlancheCreee, onSuccess }: Assista
         if (res.ok) {
           const data = await res.json()
           const associationsList = Array.isArray(data) ? data : (data.data || [])
-          setAssociations(associationsList.slice(0, 3))
+          if (!perimee) setAssociations(associationsList.slice(0, 3))
         }
       } catch (e) {
         console.error('Error fetching associations:', e)
       }
     }
     fetchAssociations()
+    return () => { perimee = true }
   }, [espece?.id, culture.especeId])
 
   // Creer la planche et/ou la culture
@@ -161,6 +166,9 @@ export function AssistantStepRecap({ state, onPlancheCreee, onSuccess }: Assista
             description: `La planche "${plancheName}" a été créée`,
           })
         } else if (plancheRes.status === 409) {
+          const refus = await plancheRes.json().catch(() => null)
+          // Un premier envoi déjà enregistré, ou encore en cours : son message, pas « nom déjà pris ».
+          if (refus?.code === DEJA_ENREGISTRE || plancheRes.headers?.has(ENTETE_CREATION_EN_COURS)) throw new Error(refus?.error)
           // « Nouvelle planche » ne se rattache jamais en silence à une planche
           // existante du même nom (nom repris d'un choix précédent) : la culture
           // partait sur l'ancienne planche (équipe debug, D285).
@@ -340,8 +348,8 @@ export function AssistantStepRecap({ state, onPlancheCreee, onSuccess }: Assista
           <div className="flex items-center gap-4 text-sm">
             <Grid3X3 className="h-4 w-4 text-muted-foreground" />
             <span>
-              {plants.nbRangs ?? '-'} rangs x {plants.longueur ?? '-'}m
-              ({plants.espacement ?? '-'}cm esp.)
+              {plants.nbRangs ?? '-'} rangs × {plants.longueur != null ? formatNombre(plants.longueur, 2) : '-'} m
+              ({plants.espacement != null ? formatNombre(plants.espacement, 1) : '-'} cm d&apos;écart)
               {quantitePlants != null
                 ? ` = ~${quantitePlants} plants`
                 : plants.manquants.length > 0
@@ -364,34 +372,34 @@ export function AssistantStepRecap({ state, onPlancheCreee, onSuccess }: Assista
           <AlertDescription>
             {stockCheck.unite === 'graines-non-converti' ? (
               <>
-                Stock actuel : {stockCheck.stockActuel} g de semences. Besoin estimé :{" "}
+                Stock actuel : {formatNombre(stockCheck.stockActuel, 3)} g de semences. Besoin estimé :{" "}
                 {stockCheck.besoin.toFixed(0)} graines — le nombre de graines par gramme
                 n&apos;est pas renseigné sur cette variété, la comparaison n&apos;est donc pas
                 possible.
               </>
             ) : stockCheck.unite === 'poids-non-converti' ? (
               <>
-                Stock actuel : {stockCheck.stockActuel} {accorderGraines(stockCheck.stockActuel)}. Besoin estimé :{" "}
-                {stockCheck.besoin.toFixed(stockCheck.besoin < 10 ? 1 : 0)} g. Le nombre de graines par gramme
+                Stock actuel : {formatNombre(stockCheck.stockActuel)} {accorderGraines(stockCheck.stockActuel)}. Besoin estimé :{" "}
+                {formatNombre(stockCheck.besoin, stockCheck.besoin < 10 ? 1 : 0)} g. Le nombre de graines par gramme
                 n&apos;est pas renseigné sur cette variété, la comparaison n&apos;est donc pas possible.
               </>
             ) : stockCheck.unite === 'graines' ? (
               <>
-                Stock actuel : {stockCheck.stockActuel} {accorderGraines(stockCheck.stockActuel)}. Besoin estimé :{" "}
-                {Math.ceil(stockCheck.besoin)} {accorderGraines(Math.ceil(stockCheck.besoin))}.
+                Stock actuel : {formatNombre(stockCheck.stockActuel)} {accorderGraines(stockCheck.stockActuel)}. Besoin estimé :{" "}
+                {formatNombre(Math.ceil(stockCheck.besoin))} {accorderGraines(Math.ceil(stockCheck.besoin))}.
               </>
             ) : stockCheck.nbGrainesEstime ? (
               <>
                 Stock actuel : {libelleStockEstime(stockCheck.stockActuel, stockCheck.nbGrainesEstime)}. Besoin estimé :{" "}
-                {stockCheck.besoin.toFixed(stockCheck.besoin < 10 ? 1 : 0)} g.
+                {formatNombre(stockCheck.besoin, stockCheck.besoin < 10 ? 1 : 0)} g.
               </>
             ) : (
               <>
-                Stock actuel : {stockCheck.stockActuel}
+                Stock actuel : {formatNombre(stockCheck.stockActuel, 3)}
                 {stockCheck.unite === 'g' ? ' g' : ' plants'} — besoin estimé :{" "}
                 {stockCheck.unite === 'g'
-                  ? stockCheck.besoin.toFixed(stockCheck.besoin < 10 ? 1 : 0)
-                  : stockCheck.besoin.toFixed(0)}
+                  ? formatNombre(stockCheck.besoin, stockCheck.besoin < 10 ? 1 : 0)
+                  : formatNombre(stockCheck.besoin)}
                 {stockCheck.unite === 'g' ? ' g' : ' plants'}
               </>
             )}
@@ -405,7 +413,7 @@ export function AssistantStepRecap({ state, onPlancheCreee, onSuccess }: Assista
           <CardHeader className="py-2 px-3">
             <CardTitle className="text-sm flex items-center gap-2">
               <Heart className="h-4 w-4 text-pink-600" />
-              Associations recommandees
+              Associations recommandées
             </CardTitle>
           </CardHeader>
           <CardContent className="py-2 px-3">

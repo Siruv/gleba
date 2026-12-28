@@ -13,7 +13,7 @@ export default async function ChatSettingsPage() {
         <div className="container mx-auto flex items-center justify-between px-4 py-4">
           <div className="flex items-center gap-4">
             <Link href="/admin">
-              <Button variant="ghost" size="sm">
+              <Button variant="ghost" size="sm" aria-label="Retour à l'administration">
                 <ArrowLeft className="h-4 w-4" />
               </Button>
             </Link>

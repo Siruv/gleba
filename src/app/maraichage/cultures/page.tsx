@@ -19,6 +19,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import { confirmDialog } from "@/lib/global-dialog"
 import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import { masquerActionPlantation } from "@/components/potager/CulturesTab"
@@ -86,7 +87,8 @@ const etatColors: Record<string, string> = {
 // Fonction pour creer les colonnes avec les callbacks
 function createColumns(
   onQuickUpdate: (id: number, field: string, value: boolean) => void,
-  updatingIds: ReadonlySet<number>
+  updatingIds: ReadonlySet<number>,
+  peutEcrire: boolean,
 ): ColumnDef<CultureWithRelations>[] {
   return [
     {
@@ -154,7 +156,7 @@ function createColumns(
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    disabled={updatingIds.has(culture.id)}
+                    disabled={!peutEcrire || updatingIds.has(culture.id)}
                     aria-label={`${culture.semisFait ? 'Annuler' : 'Marquer'} le semis fait — confirmation requise`}
                     onClick={(e) => {
                       e.stopPropagation()
@@ -180,7 +182,7 @@ function createColumns(
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      disabled={updatingIds.has(culture.id)}
+                      disabled={!peutEcrire || updatingIds.has(culture.id)}
                       aria-label={`${culture.plantationFaite ? 'Annuler' : 'Marquer'} la plantation faite — confirmation requise`}
                       onClick={(e) => {
                         e.stopPropagation()
@@ -206,7 +208,7 @@ function createColumns(
                 <TooltipTrigger asChild>
                   <button
                     type="button"
-                    disabled={updatingIds.has(culture.id)}
+                    disabled={!peutEcrire || updatingIds.has(culture.id)}
                     aria-label={`${culture.recolteFaite ? 'Annuler' : 'Marquer'} la récolte faite — confirmation requise`}
                     onClick={(e) => {
                       e.stopPropagation()
@@ -323,6 +325,7 @@ function CulturesPageInner() {
     return requete ? `/maraichage/cultures?${requete}` : "/maraichage/cultures"
   }
   const { toast } = useToast()
+  const peutEcrire = usePeutEcrire()
   const [data, setData] = React.useState<CultureWithRelations[]>([])
   const [isLoading, setIsLoading] = React.useState(true)
   const updatesInFlight = React.useRef(new Set<number>())
@@ -337,6 +340,7 @@ function CulturesPageInner() {
   const [searchInput, setSearchInput] = React.useState('')
   const [debouncedSearch, setDebouncedSearch] = React.useState('')
   const [erreurChargement, setErreurChargement] = React.useState(false)
+  const [relectureEnEchec, setRelectureEnEchec] = React.useState(false)
   // Seule la dernière demande écrit dans la liste (onglet ou recherche changés
   // pendant qu'une réponse plus ancienne arrive).
   const demandeRef = React.useRef(0)
@@ -357,6 +361,80 @@ function CulturesPageInner() {
     const sujet = FIELD_LABELS[field] ?? field
     setPendingUpdate({ id, field, value, message: `${action} ${sujet} de la culture #${id} ?` })
   }, [])
+
+  // Colonnes avec callbacks
+  const columns = React.useMemo(
+    () => createColumns(handleQuickUpdate, updatingIds, peutEcrire),
+    [handleQuickUpdate, updatingIds, peutEcrire]
+  )
+
+  // Charger les données
+  /** `silencieux` : relecture après un geste, sans vider la liste pendant l'attente. */
+  const fetchData = React.useCallback(async (silencieux = false) => {
+    const demande = ++demandeRef.current
+    if (!silencieux) setIsLoading(true)
+    try {
+      let url = `/api/cultures?page=${pageIndex + 1}&pageSize=${pageSize}`
+      if (selectedEtat && selectedEtat !== 'all') {
+        url += `&etat=${encodeURIComponent(selectedEtat)}`
+      }
+      if (varieteId) {
+        url += `&variete=${encodeURIComponent(varieteId)}`
+      }
+      if (plancheFiltre) {
+        url += `&plancheId=${encodeURIComponent(plancheFiltre)}`
+      }
+      if (anneeFiltre !== null) {
+        url += `&annee=${anneeFiltre}`
+      }
+      if (debouncedSearch) {
+        url += `&search=${encodeURIComponent(debouncedSearch)}`
+      }
+      if (tri) {
+        url += `&sortBy=${tri.champ}&sortOrder=${tri.ordre}`
+      }
+      const response = await fetch(url)
+      if (!response.ok) throw new Error("Erreur lors du chargement")
+      const result = await response.json()
+      if (demande !== demandeRef.current) return
+      const pages = result.totalPages ?? 0
+      setRelectureEnEchec(false)
+      // La dernière ligne de la page est partie du filtre : retour à la dernière
+      // page qui existe, au lieu d'une page vide.
+      if (pageIndex > 0 && pageIndex >= pages) {
+        setPageCount(pages)
+        setPageIndex(Math.max(0, pages - 1))
+        return
+      }
+      setData(Array.isArray(result.data) ? result.data : [])
+      setPageCount(pages)
+      setErreurChargement(false)
+    } catch {
+      if (demande !== demandeRef.current) return
+      if (silencieux) {
+        // Le changement est enregistré : seules la liste et ses pages datent d'avant.
+        setRelectureEnEchec(true)
+        return
+      }
+      // Les lignes d'un autre filtre ne restent pas sous le nouvel onglet, et
+      // l'état vide dit l'échec au lieu d'annoncer « aucune culture ».
+      setData([])
+      setPageCount(0)
+      setErreurChargement(true)
+      toast({
+        variant: "destructive",
+        title: "Erreur",
+        description: "Impossible de charger les cultures",
+      })
+    } finally {
+      if (demande === demandeRef.current) setIsLoading(false)
+    }
+  }, [pageIndex, selectedEtat, toast, varieteId, plancheFiltre, anneeFiltre, debouncedSearch, tri])
+
+  // Toujours la lecture du filtre affiché : une réponse tardive relançait celle
+  // de l'onglet quitté entre-temps.
+  const relire = React.useRef(fetchData)
+  relire.current = fetchData
 
   const executeQuickUpdate = React.useCallback(async (id: number, field: string, value: boolean) => {
     if (updatesInFlight.current.has(id)) return
@@ -396,6 +474,9 @@ function CulturesPageInner() {
           description: `${field.replace(/Fait.*/, '').replace(/Faite.*/, '')} mis à jour`,
         })
       }
+      // L'étape cochée décide du filtre, du total et des pages : la ligne seule
+      // restait sous « À semer » une fois semée (fiche du 2026-12-27).
+      void relire.current(true)
     } catch (error) {
       toast({
         variant: 'destructive',
@@ -408,60 +489,6 @@ function CulturesPageInner() {
     }
   }, [toast])
 
-  // Colonnes avec callbacks
-  const columns = React.useMemo(
-    () => createColumns(handleQuickUpdate, updatingIds),
-    [handleQuickUpdate, updatingIds]
-  )
-
-  // Charger les données
-  const fetchData = React.useCallback(async () => {
-    const demande = ++demandeRef.current
-    setIsLoading(true)
-    try {
-      let url = `/api/cultures?page=${pageIndex + 1}&pageSize=${pageSize}`
-      if (selectedEtat && selectedEtat !== 'all') {
-        url += `&etat=${encodeURIComponent(selectedEtat)}`
-      }
-      if (varieteId) {
-        url += `&variete=${encodeURIComponent(varieteId)}`
-      }
-      if (plancheFiltre) {
-        url += `&plancheId=${encodeURIComponent(plancheFiltre)}`
-      }
-      if (anneeFiltre !== null) {
-        url += `&annee=${anneeFiltre}`
-      }
-      if (debouncedSearch) {
-        url += `&search=${encodeURIComponent(debouncedSearch)}`
-      }
-      if (tri) {
-        url += `&sortBy=${tri.champ}&sortOrder=${tri.ordre}`
-      }
-      const response = await fetch(url)
-      if (!response.ok) throw new Error("Erreur lors du chargement")
-      const result = await response.json()
-      if (demande !== demandeRef.current) return
-      setData(Array.isArray(result.data) ? result.data : [])
-      setPageCount(result.totalPages ?? 0)
-      setErreurChargement(false)
-    } catch {
-      if (demande !== demandeRef.current) return
-      // Les lignes d'un autre filtre ne restent pas sous le nouvel onglet, et
-      // l'état vide dit l'échec au lieu d'annoncer « aucune culture ».
-      setData([])
-      setPageCount(0)
-      setErreurChargement(true)
-      toast({
-        variant: "destructive",
-        title: "Erreur",
-        description: "Impossible de charger les cultures",
-      })
-    } finally {
-      if (demande === demandeRef.current) setIsLoading(false)
-    }
-  }, [pageIndex, selectedEtat, toast, varieteId, plancheFiltre, anneeFiltre, debouncedSearch, tri])
-
   // Anti-rebond de la recherche (300 ms), comme la liste des espèces.
   React.useEffect(() => {
     const timer = setTimeout(() => {
@@ -472,7 +499,7 @@ function CulturesPageInner() {
   }, [searchInput])
 
   React.useEffect(() => {
-    fetchData()
+    void fetchData()
   }, [fetchData])
 
   React.useEffect(() => {
@@ -487,7 +514,8 @@ function CulturesPageInner() {
 
   // Handlers
   const handleAdd = () => {
-    router.push("/maraichage/cultures/new")
+    // La saison affichée par la liste est celle de la culture ajoutée.
+    router.push(`/maraichage/cultures/new${anneeFiltre !== null ? `?annee=${anneeFiltre}` : ""}`)
   }
 
   const handleRowClick = (row: CultureWithRelations) => {
@@ -533,7 +561,7 @@ function CulturesPageInner() {
     <div className="min-h-screen bg-slate-50 aurora-bg-subtle">
       <div className="fixed inset-0 dot-grid opacity-40 pointer-events-none" aria-hidden="true" />
       {/* Assistant Maraîcher */}
-      <AssistantDialog open={showAssistant} onOpenChange={setShowAssistant} />
+      <AssistantDialog open={showAssistant} onOpenChange={setShowAssistant} onCreation={() => void fetchData()} />
 
       {/* Header */}
       <AppHeader current="maraichage" showLune />
@@ -639,6 +667,12 @@ function CulturesPageInner() {
           </TabsList>
         </Tabs>
 
+        {relectureEnEchec && (
+          <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
+            Votre changement est enregistré, mais la liste n&apos;a pas pu être relue : elle date d&apos;avant.
+            <Button variant="outline" size="sm" onClick={() => void fetchData()}>Réessayer</Button>
+          </div>
+        )}
         <DataTable
           columns={columns}
           data={data}
@@ -654,7 +688,7 @@ function CulturesPageInner() {
             setPageIndex(0)
           }}
           onAdd={handleAdd}
-          onRefresh={fetchData}
+          onRefresh={() => void fetchData()}
           onRowClick={handleRowClick}
           onRowEdit={handleEdit}
           onRowDelete={handleDelete}

@@ -1,6 +1,8 @@
 "use client"
 
+import { jourAffiche } from "@/lib/jour-civil"
 import * as React from "react"
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
 import { Loader2, Plus, ShieldCheck, Trash2 } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -10,6 +12,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Textarea } from "@/components/ui/textarea"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 
 type Maladie = { id: string; nom: string; code: string }
 type Statut = {
@@ -42,6 +45,7 @@ export function StatutsSanitairesAnimal({
   animalId: number
   legacyStatuses?: string[]
 }) {
+  const peutEcrire = usePeutEcrire()
   const { toast } = useToast()
   const [statuts, setStatuts] = React.useState<Statut[]>([])
   const [maladies, setMaladies] = React.useState<Maladie[]>([])
@@ -57,12 +61,15 @@ export function StatutsSanitairesAnimal({
     notes: "",
   })
 
+  const derniereDemande = useDerniereDemande()
   const reload = React.useCallback(async () => {
+    const actuelle = derniereDemande()
     setLoading(true)
     try {
       const response = await fetch(`/api/elevage/statuts-sanitaires?animalId=${animalId}`)
       if (!response.ok) throw new Error("Chargement impossible")
       const payload = await response.json()
+      if (!actuelle()) return
       setStatuts(payload.data ?? [])
       setMaladies(payload.maladies ?? [])
       setForm((current) => ({
@@ -70,11 +77,12 @@ export function StatutsSanitairesAnimal({
         maladieId: current.maladieId || payload.maladies?.[0]?.id || "",
       }))
     } catch (error) {
+      if (!actuelle()) return
       toast({ variant: "destructive", title: "Statuts sanitaires indisponibles", description: error instanceof Error ? error.message : undefined })
     } finally {
-      setLoading(false)
+      if (actuelle()) setLoading(false)
     }
-  }, [animalId, toast])
+  }, [animalId, toast, derniereDemande])
 
   React.useEffect(() => { void reload() }, [reload])
 
@@ -154,15 +162,15 @@ export function StatutsSanitairesAnimal({
                     <Badge variant="outline" className={CLASSES[item.statut]}>{LABELS[item.statut]}</Badge>
                   </div>
                   <div className="mt-1 text-xs text-muted-foreground">
-                    {item.dateControle ? new Date(item.dateControle).toLocaleDateString("fr-FR") : "Date non renseignée"}
+                    {item.dateControle ? jourAffiche(item.dateControle) : "Date non renseignée"}
                     {item.laboratoire ? ` · ${item.laboratoire}` : ""}
                     {item.numeroAnalyse ? ` · analyse ${item.numeroAnalyse}` : ""}
                   </div>
                   {item.notes && <p className="mt-1 text-sm">{item.notes}</p>}
                 </div>
-                <Button type="button" variant="ghost" size="sm" onClick={() => void supprimer(item.id)} aria-label={`Supprimer ${item.maladie.nom}`}>
+                {peutEcrire && <Button type="button" variant="ghost" size="sm" onClick={() => void supprimer(item.id)} aria-label={`Supprimer ${item.maladie.nom}`}>
                   <Trash2 className="h-4 w-4 text-red-600" />
-                </Button>
+                </Button>}
               </div>
             ))}
             {!statuts.length && (
@@ -179,6 +187,7 @@ export function StatutsSanitairesAnimal({
           </div>
         )}
 
+        {peutEcrire && <>
         <form onSubmit={enregistrer} className="space-y-3 rounded-lg border bg-slate-50 p-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
@@ -211,11 +220,12 @@ export function StatutsSanitairesAnimal({
         </form>
 
         <div className="flex gap-2">
-          <Input value={nouvelleMaladie} onChange={(event) => setNouvelleMaladie(event.target.value)} placeholder="Ajouter une maladie personnalisée" />
-          <Button type="button" variant="outline" onClick={() => void ajouterMaladie()} disabled={!nouvelleMaladie.trim()}>
+          <Input value={nouvelleMaladie} onChange={(event) => setNouvelleMaladie(event.target.value)} aria-label="Nom de la maladie à ajouter" placeholder="Ajouter une maladie personnalisée" />
+          <Button type="button" variant="outline" onClick={() => void ajouterMaladie()} disabled={!nouvelleMaladie.trim()} aria-label="Ajouter la maladie">
             <Plus className="h-4 w-4" />
           </Button>
         </div>
+        </>}
       </CardContent>
     </Card>
   )

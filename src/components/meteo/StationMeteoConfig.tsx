@@ -15,6 +15,8 @@ import {
   ToggleRight,
 } from "lucide-react"
 import { ChampNombre } from "@/components/ui/champ-decimal"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
+import { Label } from "@/components/ui/label"
 
 // ============================================================
 // TYPES
@@ -41,6 +43,7 @@ export function StationMeteoConfig(props: { onStationsChanged?: () => void } = {
   return acces.meteo ? <StationMeteoConfigInterne {...props} /> : <p className="text-sm leading-6 text-ardoise">Les stations et services météo sont compris dans l’offre Complet.</p>
 }
 function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: () => void }) {
+  const peutEcrire = usePeutEcrire()
   const [stations, setStations] = React.useState<StationMeteo[]>([])
   const [loading, setLoading] = React.useState(true)
   const [showForm, setShowForm] = React.useState(false)
@@ -179,10 +182,10 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
             Connectez votre station pour des données ultra-locales
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => setShowForm(!showForm)}>
+        {peutEcrire && <Button variant="outline" size="sm" onClick={() => setShowForm(!showForm)}>
           <Plus className="h-3 w-3 mr-1" />
           Ajouter
-        </Button>
+        </Button>}
       </div>
 
       {/* Erreur visible en vue liste (le formulaire a son propre rendu) */}
@@ -206,12 +209,13 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-1">
+              {peutEcrire && <div className="flex items-center gap-1">
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => handleToggle(station.id, station.active)}
                   title={station.active ? "Désactiver" : "Activer"}
+                  aria-label={`${station.active ? "Désactiver" : "Activer"} la station ${station.nom}`}
                 >
                   {station.active ? (
                     <ToggleRight className="h-4 w-4 text-green-500" />
@@ -229,7 +233,7 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
                 >
                   <Trash2 className="h-4 w-4" aria-hidden="true" />
                 </Button>
-              </div>
+              </div>}
             </div>
           ))}
         </div>
@@ -245,11 +249,11 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
       )}
 
       {/* Formulaire d'ajout */}
-      {showForm && (
+      {peutEcrire && showForm && (
         <form onSubmit={handleSubmit} className="space-y-3 p-4 border rounded-lg bg-slate-50">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium text-slate-600">Nom</label>
+              <Label className="text-xs font-medium text-slate-600">Nom</Label>
               <input
                 type="text"
                 value={nom}
@@ -260,7 +264,7 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-600">Plateforme</label>
+              <Label className="text-xs font-medium text-slate-600">Plateforme</Label>
               <select
                 value={provider}
                 onChange={(e) => setProvider(e.target.value)}
@@ -273,9 +277,9 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
           </div>
 
           <div>
-            <label className="text-xs font-medium text-slate-600">
+            <Label className="text-xs font-medium text-slate-600">
               {provider === "ecowitt" ? "Adresse MAC de la station" : "ID de la station"}
-            </label>
+            </Label>
             <input
               type="text"
               value={stationId}
@@ -288,7 +292,7 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium text-slate-600">API Key</label>
+              <Label className="text-xs font-medium text-slate-600">API Key</Label>
               <input
                 type="password"
                 value={apiKey}
@@ -299,7 +303,7 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
             </div>
             {provider === "ecowitt" && (
               <div>
-                <label className="text-xs font-medium text-slate-600">Application Key</label>
+                <Label className="text-xs font-medium text-slate-600">Application Key</Label>
                 <input
                   type="password"
                   value={appKey}
@@ -313,7 +317,7 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium text-slate-600">Latitude (optionnel)</label>
+              <Label className="text-xs font-medium text-slate-600">Latitude (optionnel)</Label>
               <ChampNombre negatif brut
                 step="any"
                 value={lat}
@@ -323,7 +327,7 @@ function StationMeteoConfigInterne({ onStationsChanged }: { onStationsChanged?: 
               />
             </div>
             <div>
-              <label className="text-xs font-medium text-slate-600">Longitude (optionnel)</label>
+              <Label className="text-xs font-medium text-slate-600">Longitude (optionnel)</Label>
               <ChampNombre negatif brut
                 step="any"
                 value={lng}

@@ -1,4 +1,4 @@
-import { estFamilleVirement, FAMILLES_VIREMENT } from './familles-virement'
+import { estFamilleVirement, FAMILLE_ESPECES, FAMILLES_VIREMENT } from './familles-virement'
 import prisma from '@/lib/prisma'
 import type { CompteBancaire, Prisma } from '@prisma/client'
 import {
@@ -7,10 +7,12 @@ import {
   type FecInputMouvementInterne,
 } from '../fec'
 import { enCentimes, entierCentimes, ErreurReglement } from '../monnaie'
-import { cleFacture } from '../cle-reglement'
+import { cleFacture, pieceDuDossier } from '../cle-reglement'
+import { lireFacturesNeesDUneVente } from '../facture-nee-d-une-vente'
 import { monnaieFacture } from '../devise-reglement'
 import { reglementDepuisModePaiement } from '@/lib/validations/reglement'
 import { deviseDuTerritoire } from '@/lib/territoires'
+import { COMPTES_BILAN } from '../plan-comptable-agricole'
 export function tresorerieCompte(c: Pick<CompteBancaire, 'connexionStripeId' | 'nom'>) {
   return {
     num: c.connexionStripeId ? '511500' : '512000',
@@ -31,15 +33,24 @@ export function verifierDeviseFec(devise: string, attendue: string) {
  * alors 511500 sans l'avoir rempli (solde négatif) et, une fois rapprochés du
  * relevé, débitaient 512 une seconde fois. Règle retenue, la plus prudente sans
  * lien fournisseur entre un versement et ses encaissements : les versements et
- * virements d'un compte Stripe n'entrent au FEC que si, à la clôture, chacun de
- * ses mouvements commerciaux comptabilisés (hors versements, virements et
- * exclusions) depuis l'origine est entièrement rapproché par des règlements
- * actifs, et qu'il y en a au moins un. Sinon le compte reste hors FEC, comme
+ * virements d'un compte Stripe n'entrent au FEC que si, au jour du versement,
+ * chacun de ses mouvements commerciaux comptabilisés (hors versements, virements
+ * et exclusions) depuis l'origine est entièrement rapproché par des règlements
+ * actifs, et qu'il y en a au moins un. Sinon le versement reste hors FEC, comme
  * avant toute connexion : 512 porte déjà les ventes pointées payées. Un
  * mouvement ancien jamais rapproché s'exclut depuis Banque avec son motif.
+ *
+ * Fiche du 2026-12-27 : jugé à la fin de l'export, un encaissement de mars
+ * retirait l'arrivée en banque du 2 janvier d'un versement du 31 décembre, dont
+ * le départ restait dans l'exercice clos (97 € ouverts au 580). Le jugement ne
+ * dépend plus que du jour de départ du virement : ses deux côtés le partagent,
+ * quel que soit l'exercice exporté. Un règlement annulé dans l'année de ce jour
+ * n'y compte pas ; annulé plus tard, il ne récrit pas une année close.
  */
-async function comptesStripeRapproches(userId: string, compteIds: string[], fin: Date, db: DbFecReglements) {
-  if (!compteIds.length) return new Set<string>()
+async function versementsStripeAdmis(userId: string, versements: Array<{ compteId: string; date: Date }>, db: DbFecReglements) {
+  if (!versements.length) return () => false
+  const compteIds = [...new Set(versements.map((v) => v.compteId))]
+  const fin = new Date(Math.max(...versements.map((v) => v.date.getTime())))
   const operations = await db.operationBancaire.findMany({
     where: {
       userId,
@@ -52,27 +63,28 @@ async function comptesStripeRapproches(userId: string, compteIds: string[], fin:
     },
     select: {
       compteId: true,
+      date: true,
       brutCentimes: true,
       reglements: {
-        where: {
-          userId,
-          partieBancaire: 'principal',
-          date: { lte: fin },
-          OR: [{ annuleLe: null }, { annuleLe: { gt: fin } }],
-        },
-        select: { montantCentimes: true },
+        where: { userId, partieBancaire: 'principal' },
+        select: { montantCentimes: true, date: true, annuleLe: true },
       },
     },
   })
-  const encaisses = new Set<string>(),
-    incomplets = new Set<string>()
-  for (const o of operations) {
-    const brut = Math.abs(entierCentimes(o.brutCentimes))
-    const alloue = o.reglements.reduce((n, r) => n + Math.abs(entierCentimes(r.montantCentimes)), 0)
-    if (alloue < brut) incomplets.add(o.compteId)
-    else if (brut > 0) encaisses.add(o.compteId)
+  return ({ compteId, date }: { compteId: string; date: Date }) => {
+    const finAnnee = new Date(Date.UTC(date.getUTCFullYear(), 11, 31, 23, 59, 59, 999))
+    let encaisse = false
+    for (const o of operations) {
+      if (o.compteId !== compteId || o.date > date) continue
+      const brut = Math.abs(entierCentimes(o.brutCentimes))
+      const alloue = o.reglements
+        .filter((r) => r.date <= finAnnee && (!r.annuleLe || r.annuleLe > finAnnee))
+        .reduce((n, r) => n + Math.abs(entierCentimes(r.montantCentimes)), 0)
+      if (alloue < brut) return false
+      if (brut > 0) encaisse = true
+    }
+    return encaisse
   }
-  return new Set([...encaisses].filter((id) => !incomplets.has(id)))
 }
 /**
  * Client de lecture : `prisma` par défaut, ou la transaction `RepeatableRead`
@@ -94,7 +106,8 @@ export type DbFecReglements = Pick<Prisma.TransactionClient, 'exploitation' | 'r
  * - Dès qu'un règlement est détaillé, sa cible existe et il prend seul le relais.
  * - Mode inconnu ou à crédit : la créance reste au 411, comme avant la facture.
  * - Montant net des avoirs émis à la clôture, comme les créances
- *   (`chargerEncoursCompta`).
+ *   (`chargerEncoursCompta`). Un avoir d'une année suivante laisse le client
+ *   créditeur : le bilan le lui doit (`aRendre`).
  * - L'origine reste écrite sur la facture : une vente effacée ou remise en
  *   stock ne retire pas l'encaissement d'un exercice déjà exporté.
  * - Une facture saisie directement et déclarée payée n'avait aucun encaissement
@@ -109,8 +122,7 @@ async function encaissementsDeclares(userId: string, debut: Date, fin: Date, dev
     },
     select: {
       id: true, numero: true, objet: true, date: true, datePaiement: true, modePaiement: true, totalTTC: true,
-      clientId: true, clientNom: true, emetteurSnapshot: true, neeDUneVente: true,
-      _count: { select: { ventesProduits: true, abattages: true, recoltesArbres: true, productionsBois: true } },
+      clientId: true, clientNom: true, emetteurSnapshot: true,
     },
     orderBy: [{ date: 'asc' }, { id: 'asc' }],
   })
@@ -120,20 +132,17 @@ async function encaissementsDeclares(userId: string, debut: Date, fin: Date, dev
   })
   if (!declarees.length) return []
   const ids = declarees.map((f) => f.id)
-  const [suivies, recoltes, avoirs] = await Promise.all([
+  const [suivies, nees, avoirs] = await Promise.all([
     db.cibleReglement.findMany({ where: { userId, cle: { in: ids.map(cleFacture) } }, select: { cle: true } }),
-    // `Recolte.factureId` n'a pas de relation Prisma vers la facture.
-    db.recolte.findMany({ where: { userId, factureId: { in: ids } }, select: { factureId: true } }),
+    lireFacturesNeesDUneVente(db, userId, ids),
     db.facture.findMany({
       where: { userId, type: 'avoir', statut: { in: ['emise', 'payee'] }, factureOrigineId: { in: ids }, date: { lte: fin } },
       select: { factureOrigineId: true, totalTTC: true },
     }),
   ])
   const detaillees = new Set(suivies.map((c) => c.cle))
-  const deRecolte = new Set(recoltes.map((r) => r.factureId))
   return declarees.flatMap((f): FecInputReglement[] => {
-    const neeDUneVente = f.neeDUneVente || deRecolte.has(f.id) || Object.values(f._count).some((n) => n > 0)
-    if (!neeDUneVente || detaillees.has(cleFacture(f.id))) return []
+    if (!nees.has(f.id) || detaillees.has(cleFacture(f.id))) return []
     const credite = avoirs.filter((a) => a.factureOrigineId === f.id).reduce((n, a) => n + enCentimes(a.totalTTC), 0)
     const centimes = enCentimes(f.totalTTC) - credite
     if (centimes <= 0) return []
@@ -167,7 +176,7 @@ export async function chargerFecReglements(userId: string, debut: Date, fin: Dat
     include: {
       dossier: {
         include: {
-          cibles: { where: { userId, type: 'Facture' } },
+          cibles: { where: { userId } },
           _count: { select: { cibles: true } },
         },
       },
@@ -180,13 +189,16 @@ export async function chargerFecReglements(userId: string, debut: Date, fin: Dat
   // sortie de banque était comptée deux fois quand l'annulation tombait sur un
   // autre exercice. Le détachement est définitif : une nouvelle saisie sur la
   // pièce ouvre un autre dossier et ne les fait pas revenir.
+  // Saisie annulée dans une autre devise (FB-UNVER4) : elle n'est jamais entrée
+  // dans ce journal, son annulation non plus.
   const reglements = reglementsLus.filter(
-    (r) => !(r.dossier.historiqueDeclarePaye && r.dossier._count?.cibles === 0),
+    (r) => !(r.dossier.historiqueDeclarePaye && r.dossier._count?.cibles === 0)
+      && !(r.annuleLe && r.dossier.devise !== deviseComptable),
   )
   const idsFactures = [
     ...new Set(
       reglements
-        .flatMap((r) => r.dossier.cibles.map((c) => Number(c.reference)))
+        .flatMap((r) => r.dossier.cibles.filter((c) => c.type === 'Facture').map((c) => Number(c.reference)))
         .filter((id) => Number.isSafeInteger(id) && id > 0),
     ),
   ]
@@ -210,25 +222,26 @@ export async function chargerFecReglements(userId: string, debut: Date, fin: Dat
           'Un virement entre comptes porte encore un règlement commercial. Corrigez ce rapprochement avant l’export FEC.',
         )
     }
-    const f = parFacture.get(Number(r.dossier.cibles[0]?.reference))
+    const f = parFacture.get(Number(r.dossier.cibles.find((c) => c.type === 'Facture')?.reference))
     return {
       id: r.id,
       date: r.date,
       montant: entierCentimes(r.montantCentimes) / 100,
       sens: r.dossier.sens,
       modeReglement: r.modeReglement,
-      piece: r.reference || r.dossier.referencePiece,
+      piece: r.reference || pieceDuDossier(r.dossier),
       libelle: r.dossier.libelle,
       annuleLe: r.annuleLe,
       tiers: f
         ? { num: auxiliaireClient(f.clientId, f.clientNom), lib: f.clientNom }
         : undefined,
-      compteTresorerie: r.operationBancaire
+      // Des espèces restent en caisse, même rapprochées d'une ligne de banque avant que ce lien soit refusé.
+      compteTresorerie: r.operationBancaire && r.modeReglement !== 'Espèces'
         ? tresorerieCompte(r.operationBancaire.compte)
         : undefined,
     }
   })
-  const [payouts, virements] = await Promise.all([
+  const [payouts, virements, especes] = await Promise.all([
     db.operationBancaire.findMany({
       where: {
         userId,
@@ -252,6 +265,10 @@ export async function chargerFecReglements(userId: string, debut: Date, fin: Dat
         operationSortie: { include: { compte: true } },
         operationEntree: { include: { compte: true } },
       },
+    }),
+    db.operationBancaire.findMany({
+      where: { userId, date: { gte: debut, lte: fin }, famille: FAMILLE_ESPECES, statut: 'comptabilisee' },
+      include: { compte: true },
     }),
   ])
   // Rechercher les liaisons actives à la clôture, même annulées depuis : elles pourraient
@@ -278,20 +295,18 @@ export async function chargerFecReglements(userId: string, debut: Date, fin: Dat
       'Un virement entre comptes porte encore un règlement commercial. Corrigez ce rapprochement avant l’export FEC.',
     )
   }
-  const rapproches = await comptesStripeRapproches(
+  const departs = new Map(virements.flatMap((v) =>
+    [v.operationSortie, v.operationEntree].map((o) => [o.id, v.operationSortie.date] as const)))
+  const depart = (o: (typeof payouts)[number]) => ({ compteId: o.compteId, date: departs.get(o.id) ?? o.date })
+  const stripeAdmis = await versementsStripeAdmis(
     userId,
-    [
-      ...new Set(
-        [...payouts.map((o) => o.compte), ...virements.flatMap((v) => [v.operationSortie.compte, v.operationEntree.compte])]
-          .filter((c) => c.connexionStripeId)
-          .map((c) => c.id),
-      ),
-    ],
-    fin,
+    [...payouts, ...virements.flatMap((v) => [v.operationSortie, v.operationEntree])]
+      .filter((o) => o.compte.connexionStripeId)
+      .map(depart),
     db,
   )
   const admis = (o: (typeof payouts)[number]) =>
-    o.statut === 'comptabilisee' && (!o.compte.connexionStripeId || rapproches.has(o.compteId))
+    o.statut === 'comptabilisee' && (!o.compte.connexionStripeId || stripeAdmis(depart(o)))
   const mouvements = new Map<string, FecInputMouvementInterne>()
   const ajouter = (o: (typeof payouts)[number]) => {
     if (o.date < debut || o.date > fin) return
@@ -313,6 +328,15 @@ export async function chargerFecReglements(userId: string, debut: Date, fin: Dat
     if (!admis(v.operationSortie) || !admis(v.operationEntree)) continue
     ajouter(v.operationSortie)
     ajouter(v.operationEntree)
+  }
+  // Dépôt ou retrait : la banque et la caisse se répondent par 580, le même jour.
+  for (const o of especes) {
+    ajouter(o)
+    const banque = mouvements.get(o.id)
+    if (banque) mouvements.set(o.id + ':caisse', {
+      ...banque, id: o.id + ':caisse', sens: banque.sens === 'entree' ? 'sortie' : 'entree',
+      compteTresorerie: { num: COMPTES_BILAN.caisse, lib: 'Caisse' },
+    })
   }
   const declares = await encaissementsDeclares(userId, debut, fin, deviseComptable, db)
   return { reglements: [...reglementsIn, ...declares], mouvementsInternes: [...mouvements.values()] }

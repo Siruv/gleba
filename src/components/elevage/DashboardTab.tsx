@@ -5,6 +5,7 @@
  * Stats, alertes, graphiques, et soins à planifier
  */
 
+import { jourAffiche, jourLocalISO } from "@/lib/jour-civil"
 import { useSaisieDelaisAttente } from "@/components/elevage/SaisieDelaisAttente"
 import { dateRealisationPourFait } from '@/lib/elevage/date-realisation'
 import { signalerFromagesEcartes } from '@/lib/elevage/signalement-fromages'
@@ -39,7 +40,8 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { BulkActions } from "@/components/calendrier/BulkActions"
 import { SoinDetailDialog } from "@/components/elevage/SoinDetailDialog"
 import { libelleTypeSoin } from "@/lib/elevage/types-soin"
-import { todayLocalISO, formatNombre } from "@/lib/format-utils"
+import { todayLocalISO, formatNombre, symboleDevise } from "@/lib/format-utils"
+import { useDevise } from "@/hooks/use-devise"
 import type { BilanLait } from "@/lib/elevage/bilan-lait"
 import {
   classerEcheanceSoin,
@@ -50,6 +52,7 @@ import {
   type CompteEcheancesSoins,
 } from "@/lib/elevage/echeances-soins"
 import { useToast } from "@/hooks/use-toast"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import {
   ChartContainer,
   ChartTooltip,
@@ -62,6 +65,7 @@ import { updateDashboardSearchParams } from "@/lib/dashboard-navigation"
 
 import { useFiliereSelection, capacitesSelection } from "@/lib/elevage/filiere-context"
 import { formatRemisesEnVente } from "@/lib/elevage/remise-vente-label"
+import { nomAnimal, nomLot } from "@/lib/elevage/cible"
 import {
   attentesSanitairesPrioritaires,
   soinsSanitairesPrioritaires,
@@ -222,6 +226,9 @@ const DASHBOARD_PREFS_DEFAULT: DashboardPreferences = {
 }
 
 export function DashboardTab({ year }: DashboardTabProps) {
+  const devise = useDevise()
+  const symbole = devise === null ? "—" : symboleDevise(devise)
+  const peutEcrire = usePeutEcrire()
   const caps = capacitesSelection(useFiliereSelection())
   const { toast } = useToast()
   const [isLoading, setIsLoading] = React.useState(true)
@@ -306,21 +313,26 @@ export function DashboardTab({ year }: DashboardTabProps) {
 
   // Charger stats dashboard
   React.useEffect(() => {
+    // La réponse d'une année quittée ne remplace pas celle affichée.
+    let actuelle = true
     async function fetchStats() {
       setIsLoading(true)
       setStatsError(null)
       try {
         const response = await fetch(`/api/elevage/stats?annee=${year}`)
         if (!response.ok) throw new Error("Réponse statistiques invalide")
-        setData(await response.json())
+        const stats = await response.json()
+        if (actuelle) setData(stats)
       } catch {
+        if (!actuelle) return
         setData(null)
         setStatsError("Impossible de charger les statistiques de l’élevage. Réessayez dans quelques instants.")
       } finally {
-        setIsLoading(false)
+        if (actuelle) setIsLoading(false)
       }
     }
     fetchStats()
+    return () => { actuelle = false }
   }, [year])
 
   // Charger soins a faire
@@ -336,7 +348,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
       // QA 2026-09-28 — deux traitements en retard de 35 et 40 jours avaient
       // disparu des priorités : la fenêtre de 30 jours les excluait. `retards=1`
       // ramène tout soin planifié non fait antérieur à la fenêtre.
-      const res = await fetch(`/api/elevage/taches?start=${debut.toISOString()}&end=${fin.toISOString()}&retards=1`)
+      const res = await fetch(`/api/elevage/taches?start=${jourLocalISO(debut)}&end=${jourLocalISO(fin)}&retards=1`)
       if (res.ok) {
         const result = await res.json()
         // Une injection annulée n'est pas à faire (même périmètre que les
@@ -386,7 +398,8 @@ export function DashboardTab({ year }: DashboardTabProps) {
   // la liste montre aussi les 30 jours à venir (revue du 2026-11-04).
   const soinsDus = soins.filter((soin) => soinDu(soin, todayLocalISO()))
   const { validerSoin, dialogue: dialogueDelais } = useSaisieDelaisAttente()
-  const libelleSoin = (soin: SoinItem) => [soin.type, soin.produit].filter(Boolean).join(' · ')
+  // La question des délais d'attente porte sur un soin précis : dire lequel.
+  const libelleSoin = (soin: SoinItem) => [soin.type, soin.produit, soin.animal ? nomAnimal(soin.animal) : soin.lot ? nomLot(soin.lot) : null].filter(Boolean).join(' · ')
   const bulkSoinsDone = async () => {
     if (soinsDus.length === 0) return
     const valides = new Set(soinsDus)
@@ -404,7 +417,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
           soin.injectionId
             ? validerSoin(`/api/elevage/soins/${soin.id}/injections`,
                 { injectionId: soin.injectionId, statut: 'realisee', dateRealisee: new Date().toISOString() }, libelleSoin(soin), garder)
-            : validerSoin('/api/elevage/soins', { id: soin.id, fait: true, date: new Date().toISOString() }, libelleSoin(soin), garder)
+            : validerSoin('/api/elevage/soins', { id: soin.id, fait: true, date: jourLocalISO(new Date()) }, libelleSoin(soin), garder)
         )
       )
       const res = resultats.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
@@ -438,8 +451,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
   // annonçait « reporté » alors que l'injection restait à sa date. Elles sont
   // écartées du report, et le message le dit.
   const reporterSoins = async (corps: { days: number } | { date: string }, libelle: string) => {
-    const reportables = soins.filter((s) => !s.injectionId && ('date' in corps || s.datePrevue))
-    const ids = [...new Set(reportables.map((s) => s.id))]
+    const ids = [...new Set(soins.filter((s) => !s.injectionId).map((s) => s.id))]
     const nbInjections = soins.filter((s) => s.injectionId).length
     const noteInjections = nbInjections > 0
       ? `${nbInjections} injection(s) de protocole en cours ne se reportent pas ici : redatez-les depuis leur soin.`
@@ -459,11 +471,17 @@ export function DashboardTab({ year }: DashboardTabProps) {
       toast({ title: `${json.updated ?? ids.length} soin(s) reporté(s) ${libelle}`, description: noteInjections })
       fetchSoins()
     } catch (e) {
-      toast({ variant: 'destructive', title: 'Report impossible', description: e instanceof Error ? e.message : undefined })
+      const coupee = e instanceof TypeError
+      toast({
+        variant: 'destructive',
+        title: coupee ? 'Réponse non reçue' : 'Report impossible',
+        description: coupee ? 'Le report a pu être enregistré : vérifiez les dates de la liste avant de recommencer.' : e instanceof Error ? e.message : undefined,
+      })
+      if (coupee) fetchSoins()
     }
   }
   const bulkSoinsReport = (days: number) => reporterSoins({ days }, `de ${days} jour(s)`)
-  const bulkSoinsReportTo = (date: string) => reporterSoins({ date }, `au ${new Date(date).toLocaleDateString('fr-FR')}`)
+  const bulkSoinsReportTo = (date: string) => reporterSoins({ date }, `au ${jourAffiche(date)}`)
 
   // QA #5/#8 — un toucher OUVRE le détail (dose/voie) ; l'enregistrement passe
   // par un bouton explicite, jamais par le simple tap sur la carte.
@@ -577,7 +595,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                           Personnaliser
                         </Button>
                       </DialogTrigger>
-                      <DialogContent className="max-w-md">
+                      <DialogContent lecture className="max-w-md">
                         <DialogHeader>
                           <DialogTitle>Personnaliser le dashboard</DialogTitle>
                           <DialogDescription>Priorisez le travail quotidien et masquez les ateliers inutiles sur cet appareil.</DialogDescription>
@@ -689,7 +707,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                                     )}
                                   </div>
                                   <Badge variant={enRetard ? "destructive" : "outline"} className="shrink-0 text-[11px]">
-                                    {datePriorite.toLocaleDateString("fr-FR")}
+                                    {jourAffiche(datePriorite)}
                                   </Badge>
                                 </div>
                                 <div className="mt-2 flex flex-wrap gap-2">
@@ -697,7 +715,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                                     type="button"
                                     size="sm"
                                     className="h-8"
-                                    disabled={validationRapide === key}
+                                    disabled={!peutEcrire || validationRapide === key}
                                     onClick={() => validerPriorite(soin)}
                                   >
                                     <Check className="mr-1 h-3.5 w-3.5" />
@@ -744,17 +762,17 @@ export function DashboardTab({ year }: DashboardTabProps) {
                                   <div className="flex flex-wrap gap-1">
                                     {attente.lait && (
                                       <Badge variant="outline" className="border-blue-200 text-[11px] text-blue-700">
-                                        Lait {new Date(attente.lait.remiseVente).toLocaleDateString("fr-FR")}
+                                        Lait {jourAffiche(attente.lait.remiseVente)}
                                       </Badge>
                                     )}
                                     {attente.viande && (
                                       <Badge variant="outline" className="border-red-200 text-[11px] text-red-700">
-                                        Viande {new Date(attente.viande.remiseVente).toLocaleDateString("fr-FR")}
+                                        Viande {jourAffiche(attente.viande.remiseVente)}
                                       </Badge>
                                     )}
                                     {attente.oeufs && (
                                       <Badge variant="outline" className="border-amber-200 text-[11px] text-amber-700">
-                                        Œufs {new Date(attente.oeufs.remiseVente).toLocaleDateString("fr-FR")}
+                                        Œufs {jourAffiche(attente.oeufs.remiseVente)}
                                       </Badge>
                                     )}
                                   </div>
@@ -916,7 +934,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                       : <TrendingDown className="h-3 w-3 text-red-200" />
                   })()}
                 </CardDescription>
-                <CardTitle className="text-2xl">{formatNombre(data.stats.ventesAnnee)} &euro;</CardTitle>
+                <CardTitle className="text-2xl">{formatNombre(data.stats.ventesAnnee)} {symbole}</CardTitle>
               </CardHeader>
               <CardContent className="pb-3 px-4">
                 {/* Feedback Marc 2026-05-16 — V4 Bug 4 : on signale
@@ -975,14 +993,14 @@ export function DashboardTab({ year }: DashboardTabProps) {
                     Taux de ponte (7 derniers jours)
                   </CardDescription>
                   <CardTitle className={`text-2xl ${data.stats.tauxPonte >= 70 ? 'text-green-600' : data.stats.tauxPonte >= 50 ? 'text-amber-600' : 'text-red-600'}`}>
-                    {data.stats.tauxPonte}%
+                    {formatNombre(data.stats.tauxPonte, 3)}%
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="pb-3 px-4">
                   <p className="text-xs text-muted-foreground">
                     {data.stats.nbPondeuses} pondeuses
                     {data.stats.tauxPonteSaisonAttendu != null && (
-                      <> — attendu période ≈ {data.stats.tauxPonteSaisonAttendu}%</>
+                      <> — attendu période ≈ {formatNombre(data.stats.tauxPonteSaisonAttendu, 3)}%</>
                     )}
                   </p>
                 </CardContent>
@@ -996,7 +1014,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                     🥛 Production lait (30 j)
                   </CardDescription>
                   <CardTitle className="text-2xl text-blue-700">
-                    {data.stats.laitMoyenJourJ30} L/j
+                    {formatNombre(data.stats.laitMoyenJourJ30, 2)} L/j
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="pb-3 px-4">
@@ -1094,7 +1112,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                 </CardHeader>
                 <CardContent className="pb-3 px-4">
                   <p className="text-xs text-muted-foreground">
-                    taux : {data.stats.tauxMortalite}% · hors pertes néonatales (voir Reproduction)
+                    taux : {formatNombre(data.stats.tauxMortalite, 3)}% · hors pertes néonatales (voir Reproduction)
                   </p>
                 </CardContent>
               </Card>
@@ -1106,7 +1124,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                     <Package className="h-3 w-3" />
                     Indice conso. (FCR)
                   </CardDescription>
-                  <CardTitle className="text-2xl">{data.stats.fcr}</CardTitle>
+                  <CardTitle className="text-2xl">{formatNombre(data.stats.fcr, 2)}</CardTitle>
                 </CardHeader>
                 <CardContent className="pb-3 px-4">
                   <p className="text-xs text-muted-foreground">kg aliment / kg carcasse</p>
@@ -1119,7 +1137,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                   <Package className="h-3 w-3" />
                   Alimentation {year}
                 </CardDescription>
-                <CardTitle className="text-2xl">{data.stats.consoAlimentsKg} kg</CardTitle>
+                <CardTitle className="text-2xl">{formatNombre(data.stats.consoAlimentsKg, 3)} kg</CardTitle>
               </CardHeader>
               <CardContent className="pb-3 px-4">
                 <p className="text-xs text-muted-foreground">total distribué</p>
@@ -1243,9 +1261,9 @@ export function DashboardTab({ year }: DashboardTabProps) {
                     <ResponsiveContainer width="100%" height="100%">
                       <BarChart data={data.ventesParCategorie.mois} margin={{ left: 4, right: 8 }}>
                         <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                        <YAxis tick={{ fontSize: 11 }} tickFormatter={(value) => `${value} €`} />
+                        <YAxis tick={{ fontSize: 11 }} tickFormatter={(value) => `${formatNombre(Number(value))} ${symbole}`} />
                         <ChartTooltip
-                          content={<ChartTooltipContent formatter={(value) => `${Number(value).toLocaleString("fr-FR")} €`} />}
+                          content={<ChartTooltipContent formatter={(value) => `${Number(value).toLocaleString("fr-FR")} ${symbole}`} />}
                         />
                         <Legend wrapperStyle={{ fontSize: 12 }} />
                         {data.ventesParCategorie.categories.map(({ categorie, label }, index) => (
@@ -1387,21 +1405,21 @@ export function DashboardTab({ year }: DashboardTabProps) {
                     <td className="p-2 text-slate-600">{a.traitement}</td>
                     <td className="p-2">
                       {a.lait ? (
-                        <span className="text-blue-700 font-medium">le {new Date(a.lait.remiseVente).toLocaleDateString('fr-FR')}</span>
+                        <span className="text-blue-700 font-medium">le {jourAffiche(a.lait.remiseVente)}</span>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
                     </td>
                     <td className="p-2">
                       {a.oeufs ? (
-                        <span className="text-amber-700 font-medium">le {new Date(a.oeufs.remiseVente).toLocaleDateString('fr-FR')}</span>
+                        <span className="text-amber-700 font-medium">le {jourAffiche(a.oeufs.remiseVente)}</span>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
                     </td>
                     <td className="p-2">
                       {a.viande ? (
-                        <span className="text-red-700 font-medium">le {new Date(a.viande.remiseVente).toLocaleDateString('fr-FR')}</span>
+                        <span className="text-red-700 font-medium">le {jourAffiche(a.viande.remiseVente)}</span>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
@@ -1510,7 +1528,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                       </span>
                     )}
                     {soin.cout && (
-                      <span className="text-xs text-muted-foreground">{formatNombre(soin.cout, 2)} &euro;</span>
+                      <span className="text-xs text-muted-foreground">{formatNombre(soin.cout, 2)} {symbole}</span>
                     )}
                   </div>
                 </div>
@@ -1525,7 +1543,7 @@ export function DashboardTab({ year }: DashboardTabProps) {
                   return (
                     <span className={`text-xs flex-shrink-0 flex items-center gap-1 ${isLate ? 'text-red-600 font-medium' : 'text-muted-foreground'}`}>
                       {isLate && <AlertTriangle className="h-3 w-3" />}
-                      {refDate.toLocaleDateString('fr-FR')}
+                      {jourAffiche(refDate)}
                       {isLate && ' (en retard)'}
                     </span>
                   )

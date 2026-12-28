@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { lireReleveCsv } from './releve'
+import { lireReleveCsv, verifierDeviseReleve } from './releve'
 describe('relevé bancaire', () => {
   it('lit les décimales françaises, les libellés cités et les débits/crédits', () => {
     const lignes = lireReleveCsv(
@@ -104,5 +104,94 @@ describe('relevé bancaire : exports des banques', () => {
     expect(() => lireReleveCsv('Date;Opération;Valeur\n02/10/2026;A;1')).toThrow(
       /Colonnes requises.*En-tête lu : « Date;Opération;Valeur »/,
     )
+  })
+})
+
+describe('devise du relevé (FB-QWHXIC)', () => {
+  const panier = (entete: string, ...lignes: string[]) => 'Date;Libellé;' + entete + '\n' + lignes.map((l) => '03/06/2026;Panier;' + l).join('\n')
+  const verifier = (csv: string, compte: string) => () => verifierDeviseReleve(lireReleveCsv(csv), compte)
+  it.each([
+    ['l’en-tête du montant', panier('Montant (USD)', '29,52'), 'EUR', '2 (USD)'],
+    ['l’en-tête Débit et Crédit', panier('Débit USD;Crédit USD', ';29,52'), 'EUR', '2 (USD)'],
+    ['la colonne Devise', panier('Montant;Devise', '29,52;USD'), 'EUR', '2 (USD)'],
+    ['le montant lui-même', panier('Montant', '29,52 USD'), 'EUR', '2 (USD)'],
+    ['un signe', panier('Montant ($)', '29,52'), 'EUR', '2 (USD)'],
+    ['une ligne qui contredit son en-tête', panier('Montant (EUR);Devise', '29,52;USD'), 'EUR', '2 (USD)'],
+    ['un nom que Gleba ne connaît pas', panier('Montant;Devise', '29,52;Dollar US'), 'EUR', '2 (Dollar US)'],
+    ['des euros sur un compte en francs', panier('Montant', '29,52 €'), 'XPF', '2 (euros)'],
+    ['des francs CFP sur un compte en euros', panier('Montant (F CFP)', '3 500'), 'EUR', '2 (francs CFP)'],
+    ['le nom complet du franc Pacifique', panier('Montant en francs Pacifique', '3 500'), 'EUR', '2 (francs CFP)'],
+    ['des francs suisses sur un compte en francs CFP', panier('Montant;Devise', '29,52;Francs suisses'), 'XPF', '2 (Francs suisses)'],
+  ])('refuse une autre devise lue dans %s', (_cas, csv, compte, ligne) =>
+    expect(verifier(csv, compte)).toThrow('Ligne concernée : ' + ligne + '.'))
+  it('nomme cinq lignes au plus, puis compte les autres', () => {
+    const lignes = (n: number) => panier('Montant (USD)', ...Array.from({ length: n }, (_, i) => String(i + 1)))
+    expect(verifier(lignes(5), 'EUR')).toThrow('Lignes concernées : 2 (USD), 3 (USD), 4 (USD), 5 (USD), 6 (USD). Rien')
+    expect(verifier(lignes(6), 'EUR')).toThrow('6 (USD) et 1 autre. Rien')
+    expect(verifier(lignes(9), 'EUR')).toThrow('6 (USD) et 4 autres. Rien')
+  })
+  it.each([
+    ['sans devise', panier('Montant', '29,52'), 'EUR'],
+    ['« Montant (EUR) » et colonne EUR', panier('Montant (EUR);Devise', '29,52;EUR'), 'EUR'],
+    ['symbole € et mot euros', panier('Montant en €;Devise', '29,52 €;Euros'), 'EUR'],
+    ['colonne Devise vide ou sans objet', panier('Montant;Devise', '29,52;', '30,00;-', '31,00;N/A'), 'EUR'],
+    ['autre devise dans une colonne qui n’est pas lue', panier('Montant(EUROS);Montant(FRANCS);Devise locale', '29,52;193,64;USD'), 'EUR'],
+    ['francs CFP écrits en toutes lettres', panier('Montant (francs CFP);Devise', '3 500;F CFP'), 'XPF'],
+    ['la devise en toutes lettres dans le nom de la colonne', panier('Montant en francs Pacifique', '3 500'), 'XPF'],
+    ['montants suivis de leur devise', panier('Montant', '3 500 XPF', '1 200 F CFP'), 'XPF'],
+    ['les noms courants du franc CFP', panier('Montant;Devise', ...['Franc Pacifique', 'Francs', 'Frs', 'Fr', 'F', 'Frs CFP', 'F.CFP', 'CFP'].map((d) => `3 500;${d}`)), 'XPF'],
+    ['une devise que Gleba ne gère pas, sur un compte de cette devise', panier('Amount (CHF)', '29.52'), 'CHF'],
+  ])('importe comme avant : %s', (_cas, csv, compte) => expect(verifier(csv, compte)).not.toThrow())
+  it('garde la référence d’un montant, que sa devise soit écrite ou non', () => {
+    const reference = (csv: string) => lireReleveCsv(csv)[0].reference
+    expect(reference(panier('Montant (EUR);Devise', '29,52 €;EUR'))).toBe(reference(panier('Montant', '29,52')))
+  })
+})
+
+// Fiches du 2026-12-27 : « 45,60 ; Débit » devenait une entrée de 45,60 €.
+describe('sens écrit à côté du montant', () => {
+  const lire = (entete: string, ligne: string) => lireReleveCsv(`Date;Libellé;${entete}\n20/10/2026;Achat semences;${ligne}`)[0].montantCentimes
+  it.each([
+    ['Montant;Sens', '45,60;Débit', -4560], ['Montant;Sens', '45,60;D', -4560], ['Montant;Sens', '-45,60;Débit', -4560],
+    ['Montant;Sens', '45,60;Crédit', 4560], ['Montant;Type', '45,60;CREDIT', 4560], ['Montant;Débit/Crédit', '45,60;débit', -4560],
+    ['Montant;Débit;Crédit', '45,60;45,60;', -4560], ['Montant;Débit;Crédit', '45,60;;45,60', 4560], ['Montant;Débit;Crédit', '-45,60;45,60;', -4560],
+    ['Montant;Débit euros;Crédit euros', '45,60;45,60;', -4560], ['Montant;Débit;Crédit', ';45,60;', -4560],
+    // Une colonne Type qui nomme l'opération ne dit rien du sens : le signe reste seul juge.
+    ['Montant;Type', '-45,60;Virement', -4560], ['Montant;Type', '45,60;Virement reçu', 4560],
+  ])('%s : %s', (entete, ligne, attendu) => expect(lire(entete, ligne)).toBe(attendu))
+  it.each([['Montant;Sens', '-45,60;Crédit'], ['Montant;Débit;Crédit', '45,60;12,00;'], ['Montant;Débit;Crédit', '-45,60;;45,60']])('refuse une ligne qui se contredit (%s : %s)', (entete, ligne) =>
+    expect(() => lire(entete, ligne)).toThrow(/Ligne 2 : Le montant contredit/))
+  it('garde les références d’un relevé signé déjà importé', () => {
+    const [signe, double] = ['Montant', 'Montant;Débit;Crédit'].map((e, i) => lireReleveCsv(`Date;Libellé;${e}\n20/10/2026;A;-45,60${i ? ';45,60;' : ''}`)[0].reference)
+    expect(double).toBe(signe)
+  })
+})
+
+describe('devise explicite autrement écrite', () => {
+  const panier = (entete: string, ligne: string) => lireReleveCsv(`Date;Libellé;${entete}\n20/10/2026;Panier;${ligne}`)
+  it.each([
+    ['Montant;Code devise', '45,60;USD'], ['Montant;Devise', '3500;¥'], ['Montant;Devise', '3500;₹'], ['Montant;Devise du compte', '45,60;CHF'],
+    ['Montant (¥)', '3500'], ['Montant en dollars', '45,60'], ['Montant (dirhams)', '45,60'], ['Montant;Devise', '45,60;?'], ['Montant;Devise', '45,60;kr'], ['Montant;Code ISO', '45,60;840'],
+  ])('refuse %s : %s sur un compte en euros', (entete, ligne) =>
+    expect(() => verifierDeviseReleve(panier(entete, ligne), 'EUR')).toThrow(/Rien n’a été importé/))
+  it.each([['Montant;Code devise', '45,60;EUR'], ['Montant;Code devise', '45,60;978'], ['Montant;Devise', '45,60;€'], ['Montant;Code devise', '45,60;NC'], ['Montant;Devise d’origine', '45,60;USD']])('importe %s : %s', (entete, ligne) =>
+    expect(() => verifierDeviseReleve(panier(entete, ligne), 'EUR')).not.toThrow())
+})
+
+// Contre-revue du 2026-12-28 : une colonne « Type » lue comme un sens changeait des
+// dépenses en recettes, ou refusait le fichier entier.
+describe('colonnes Type et Sens', () => {
+  const cents = (csv: string) => lireReleveCsv(csv).map((l) => l.montantCentimes)
+  it('un « Type » qui nomme l’opération ne touche pas aux montants signés', () => {
+    expect(cents('Date;Libellé;Type;Montant\n02/10/2026;Coop fictive;Carte;-45,60\n05/10/2026;Marché fictif;Virement;320,00\n')).toEqual([-4560, 32000])
+    expect(cents('Date;Libellé;Type;Montant\n02/10/2026;Remboursement fictif;Crédit;-45,60\n05/10/2026;Marché fictif;Crédit;320,00\n')).toEqual([-4560, 32000])
+  })
+  it('un « Type » fait de débits et de crédits donne le sens de montants sans signe', () => {
+    expect(cents('Date;Libellé;Type;Montant\n02/10/2026;Coop fictive;Débit;45,60\n05/10/2026;Marché fictif;Crédit;320,00\n')).toEqual([-4560, 32000])
+  })
+  it('un sens illisible se refuse au lieu d’entrer en recette', () => {
+    expect(() => lireReleveCsv('Date;Libellé;Sens;Montant\n02/10/2026;Coop fictive;DBIT;45,60\n')).toThrow(/n’est pas reconnu/)
+    expect(() => lireReleveCsv('Date;Libellé;Sens;Montant\n02/10/2026;Coop fictive;;45,60\n')).toThrow(/Le sens manque/)
+    expect(cents('Date;Libellé;Sens;Montant\n02/10/2026;Coop fictive;D;45,60\n05/10/2026;Marché fictif;C;320,00\n')).toEqual([-4560, 32000])
   })
 })

@@ -8,6 +8,8 @@
  * Conçu pour les replantations forestières, haies, agroforesterie, vergers.
  */
 
+import { ListeRepliable } from "@/components/ui/liste-repliable"
+import { jourAffiche } from "@/lib/jour-civil"
 import { budgetAutomatique, CHAMPS_NOMBRE_CAMPAGNE, motifRefusCampagne, type ChampNombreCampagne } from "@/lib/verger/saisie-campagne"
 import * as React from "react"
 import type { EspeceTypeVerger } from "@/lib/validations/espece"
@@ -45,10 +47,20 @@ import {
   type TypeFormation,
   datePrevueEtapeType,
 } from "@/data/essences-forestieres"
+import { accepteChampsFruitiers } from "@/lib/verger/champs-fruitiers"
+import { cibleDe, type ArbreCible, type LotCible } from "@/lib/verger/cible"
 import { getAidesByType, NIVEAU_LIBELLE } from "@/data/aides-plantation"
 import { libelleForesterie } from "@/lib/verger/libelles-foresterie"
 import { ChampNombre } from "@/components/ui/champ-decimal"
-import { formatNombre } from "@/lib/format-utils"
+import { SelectNatif } from "@/components/ui/select-natif"
+import { formatNombre, symboleDevise } from "@/lib/format-utils"
+import { useDevise } from "@/hooks/use-devise"
+import { apresChangementDeChoix } from "@/lib/saisie/changement-de-choix"
+import { lireJson } from "@/hooks/use-chargement"
+import { EchecChargement } from "@/components/verger/EchecChargement"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
+import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
 
 const TYPES_PROJET: Array<{ value: TypeFormation; label: string; icon: React.ComponentType<{ className?: string }>; description: string }> = [
   { value: "forestier_futaie", label: "Futaie forestière", icon: Trees, description: "Bois d'œuvre, cycle long (50-150 ans). Ex : chêne, hêtre, douglas." },
@@ -57,6 +69,23 @@ const TYPES_PROJET: Array<{ value: TypeFormation; label: string; icon: React.Com
   { value: "haie", label: "Haie / Bocage", icon: Fence, description: "Plantation linéaire, brise-vent, biodiversité, 3-5 plants/m." },
   { value: "bosquet", label: "Bosquet / Îlot boisé", icon: TreeDeciduous, description: "Petit massif boisé < 4 ha, biodiversité, ombre animaux." },
   { value: "verger", label: "Verger fruitier", icon: Apple, description: "Production fruits, gestion individuelle des arbres." },
+]
+
+/** Premier choix : on plante un verger, une haie ou du bois ; le détail ne concerne que le bois. */
+const FAMILLES = [
+  { value: "verger", label: "Un verger", description: "Arbres fruitiers, suivis un par un ou en lot.", icon: Apple },
+  { value: "haie", label: "Une haie", description: "Plantation linéaire, brise-vent, biodiversité.", icon: Fence },
+  { value: "bois", label: "Du bois", description: "Futaie, taillis, bosquet ou agroforesterie.", icon: Trees },
+] as const
+type Famille = (typeof FAMILLES)[number]["value"]
+const TYPES_BOIS = TYPES_PROJET.filter(({ value }) => value !== "verger" && value !== "haie")
+const familleDe = (type: TypeFormation | ""): Famille | "" => (type === "verger" || type === "haie" ? type : type ? "bois" : "")
+
+/** Au verger et en haie, on ne replante pas « après coupe » : mêmes natures, dans les mots du terrain. */
+const NATURES_VERGER: Array<{ value: string; label: string; description: string }> = [
+  { value: "boisement", label: "Première plantation", description: "Nouveau rang ou nouvelle parcelle" },
+  { value: "replantation_apres_mortalite", label: "Remplacement", description: "À la place d’arbres morts ou arrachés" },
+  { value: "regarnissage", label: "Complément de rang", description: "Combler les manques d’une plantation" },
 ]
 
 const NATURES: Array<{ value: string; label: string; description: string }> = [
@@ -102,12 +131,16 @@ type EssenceItem = {
 }
 
 const STEPS = [
-  { label: "Type", icon: Trees },
-  { label: "Localisation", icon: MapPin },
-  { label: "Essences", icon: Sprout },
-  { label: "Calendrier", icon: CalendarClock },
-  { label: "Récap", icon: CheckSquare },
+  { label: "Type", titre: "type de projet", icon: Trees },
+  { label: "Localisation", titre: "localisation", icon: MapPin },
+  { label: "Essences", titre: "essences et densité", icon: Sprout },
+  { label: "Calendrier", titre: "calendrier et budget", icon: CalendarClock },
+  { label: "Récap", titre: "récapitulatif", icon: CheckSquare },
 ] as const
+
+interface RangSaisi { cle: number; rang: string; variete: string; provenance: string; porteGreffeId: string; nombrePlants: string }
+const rangVide = (cle: number): RangSaisi => ({ cle, rang: "", variete: "", provenance: "", porteGreffeId: "", nombrePlants: "" })
+const plantsDesRangs = (rangs: readonly RangSaisi[]) => rangs.reduce((s, r) => s + (Number(r.nombrePlants) || 0), 0)
 
 interface WizardState {
   step: number
@@ -144,13 +177,15 @@ interface WizardState {
   protectionType: string
   objectifs: string
   notes: string
+  /** Verger : variété, provenance et porte-greffe de chaque rang. Vide = plants non détaillés. */
+  rangs: RangSaisi[]
 }
 
 const INITIAL: WizardState = {
   step: 1,
   nom: "",
   typeFormation: "",
-  nature: "replantation_apres_coupe",
+  nature: "boisement",
   cause: "",
   peuplementPrecedent: "",
   essencePrecedente: "",
@@ -178,6 +213,7 @@ const INITIAL: WizardState = {
   protectionType: "",
   objectifs: "",
   notes: "",
+  rangs: [],
 }
 
 interface Props {
@@ -191,6 +227,8 @@ interface Props {
 }
 
 export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefill, onVoirCampagnes }: Props) {
+  const devise = useDevise()
+  const symbole = devise === null ? "—" : symboleDevise(devise)
   const { toast } = useToast()
   const [state, setState] = React.useState<WizardState>(() => ({ ...INITIAL, ...(prefill || {}) }))
   // Ticket cmsog29er — tant que l'utilisateur n'a pas édité lui-même le
@@ -213,30 +251,27 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
   )
   const [parcelles, setParcelles] = React.useState<Array<{ id: string; nom: string; surface: number | null }>>([])
   const [zonesVerger, setZonesVerger] = React.useState<Array<{ id: number; nom: string }>>([])
-  const [coupes, setCoupes] = React.useState<Array<{ id: number; date: string; volumeM3: number | null; arbre: { nom: string; espece: string | null } | null }>>([])
+  const [coupes, setCoupes] = React.useState<Array<{ id: number; date: string; volumeM3: number | null; arbre: ArbreCible | null; lotArbres?: LotCible | null; effectifConcerne?: number | null }>>([])
   const [submitting, setSubmitting] = React.useState(false)
   // PROMPT 09 — essences contextuelles (forestières + fruitiers + bocagères)
   const [essencesDispo, setEssencesDispo] = React.useState<EssenceItem[]>([])
+  // « Chargement des essences… » restait affiché pour toujours quand la lecture échouait.
+  const [lectureEssences, setLectureEssences] = React.useState<"en cours" | "lue" | "ratée">("en cours")
+  const [essaiEssences, setEssaiEssences] = React.useState(0)
+  const [portesGreffeNonLus, setPortesGreffeNonLus] = React.useState(false)
+  const [essaiPortesGreffe, setEssaiPortesGreffe] = React.useState(0)
   const [portesGreffe, setPortesGreffe] = React.useState<
     Array<{ id: string; nom: string; vigueur: number; precocite: number; notes: string | null }>
   >([])
 
-  React.useEffect(() => {
-    if (!open) return
-    fetch("/api/parcelles")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d) => setParcelles(Array.isArray(d) ? d : d.data || []))
-      .catch(() => setParcelles([]))
-    fetch("/api/arbres/zones")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d) => setZonesVerger(Array.isArray(d) ? d : []))
-      .catch(() => setZonesVerger([]))
-    // Coupes (abattages) pour le workflow "replanter après coupe"
-    fetch("/api/arbres/bois?type=abattage")
-      .then((r) => (r.ok ? r.json() : []))
-      .then((d) => setCoupes(Array.isArray(d) ? d : []))
-      .catch(() => setCoupes([]))
-  }, [open])
+  const listes = useListesDeChoix(React.useCallback(async (encoreUtile) => open
+    ? lireListesDeChoix({
+        "parcelles": { url: "/api/parcelles", recevoir: (json) => setParcelles(lignesDe<(typeof parcelles)[number]>(json)) },
+        "zones de verger": { url: "/api/arbres/zones", recevoir: (json) => setZonesVerger(lignesDe<(typeof zonesVerger)[number]>(json)) },
+        // Coupes (abattages) pour le workflow "replanter après coupe"
+        "coupes enregistrées": { url: "/api/arbres/bois?type=abattage", recevoir: (json) => setCoupes(lignesDe<(typeof coupes)[number]>(json)) },
+      }, encoreUtile)
+    : [], [open]))
 
   // À chaque OUVERTURE, repartir d'un brouillon neuf : la remise à zéro
   // différée de la fermeture (animation) a pu être annulée par une réouverture
@@ -273,7 +308,23 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
     }
   }, [open, prefill])
 
+  const [porteGreffeRetire, setPorteGreffeRetire] = React.useState<{ nom: string; essenceId: string } | null>(null)
   const update = (patch: Partial<WizardState>) => setState((s) => ({ ...s, ...patch }))
+  const auVerger = state.typeFormation === "verger"
+  const natures = auVerger || state.typeFormation === "haie" ? NATURES_VERGER : NATURES
+  // Une nature propre au bois ne reste pas choisie sur un verger, ni l'inverse.
+  const choisirType = (typeFormation: TypeFormation) => {
+    const proposees = typeFormation === "verger" || typeFormation === "haie" ? NATURES_VERGER : NATURES
+    update({ typeFormation, ...(proposees.some((n) => n.value === state.nature) ? {} : { nature: "boisement", cause: "", productionBoisId: "" }), ...(typeFormation === "verger" ? {} : { rangs: [] }) })
+  }
+  const [boisOuvert, setBoisOuvert] = React.useState(false)
+  const famille = familleDe(state.typeFormation) || (boisOuvert ? "bois" : "")
+  // Le nombre de plants d'un verger détaillé est la somme de ses rangs.
+  const changerRangs = (rangs: RangSaisi[]) => {
+    setPlantsEditesManuellement(true)
+    update({ rangs, ...(rangs.length > 0 ? { nombrePlants: String(plantsDesRangs(rangs)) } : {}) })
+  }
+  const changerRang = (cle: number, champs: Partial<RangSaisi>) => changerRangs(state.rangs.map((r) => (r.cle === cle ? { ...r, ...champs } : r)))
 
   const canContinue = (): boolean => {
     switch (state.step) {
@@ -293,6 +344,17 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
   // FB-3MFE88 — chaque champ porte son refus (négatif, décimales, illisible) :
   // l'étape ne se passe pas tant qu'il en reste un.
   const etapeRef = React.useRef<HTMLDivElement>(null)
+  // Chaque étape s'ouvre à son début, titre annoncé, y compris au retour. Pas à
+  // l'ouverture : la fenêtre place elle-même le focus.
+  const titreRef = React.useRef<HTMLHeadingElement>(null)
+  const etapeAffichee = React.useRef<number | null>(null)
+  React.useEffect(() => {
+    const precedente = etapeAffichee.current
+    etapeAffichee.current = open ? state.step : null
+    if (!open || precedente === null || precedente === state.step) return
+    if (etapeRef.current) etapeRef.current.scrollTop = 0
+    titreRef.current?.focus({ preventScroll: true })
+  }, [open, state.step])
   const next = () => {
     const refuse = etapeRef.current?.querySelector<HTMLInputElement>("input:invalid")
     if (refuse) {
@@ -307,6 +369,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
   const estReplantation = state.nature === "replantation_apres_coupe" || state.nature === "replantation_apres_mortalite"
 
   const handleSubmit = async () => {
+    if (saisieInvalide()) return
     setSubmitting(true)
     try {
       // Résolution du nom d'essence à persister selon la source sélectionnée.
@@ -321,9 +384,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
       // Verger : une essence fruitière saisie en libre (ex. Maracuja, absente du
       // catalogue) devient une espèce perso réutilisable, retrouvable ensuite.
       let especeId = especeIdFruitier
-      const estContexteFruitier =
-        state.typeFormation === "verger" || state.typeFormation === "agroforesterie"
-      if (!especeId && estContexteFruitier && state.essenceLibre.trim()) {
+      if (!especeId && accepteChampsFruitiers(state.typeFormation) && state.essenceLibre.trim()) {
         try {
           const r = await fetch("/api/especes", {
             method: "POST",
@@ -345,26 +406,30 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
         }
       }
 
+      const varietes = [...new Set(state.rangs.map((r) => r.variete.trim()).filter(Boolean))].join(", ")
       const payload = {
         nom: state.nom.trim(),
+        ...(state.rangs.length > 0 ? { lignes: state.rangs.map(({ rang, variete, provenance, porteGreffeId, nombrePlants }) => ({ rang, variete, provenance, porteGreffeId: (essenceDuCatalogue && porteGreffeId) || null, nombrePlants: Number(nombrePlants) })) } : {}),
         typeFormation: state.typeFormation,
         nature: state.nature,
-        cause: state.cause || null,
-        peuplementPrecedent: state.peuplementPrecedent || null,
-        essencePrecedente: state.essencePrecedente || null,
         // Champs masqués hors replantation : une saisie abandonnée ne part pas.
+        cause: (estReplantation && state.cause) || null,
+        peuplementPrecedent: (estReplantation && state.peuplementPrecedent) || null,
+        essencePrecedente: (estReplantation && state.essencePrecedente) || null,
         ageAvantCoupe: (estReplantation && state.ageAvantCoupe) || null,
         surfacePrecedenteHa: (estReplantation && state.surfacePrecedenteHa) || null,
-        productionBoisId: state.productionBoisId || null,
+        productionBoisId: (estReplantation && state.productionBoisId) || null,
         parcelleGeoId: state.parcelleGeoId || null,
         zoneVergerId: state.zoneVergerId || null,
         surfaceHa: state.surfaceHa || null,
         especeId,
         essenceLibre,
-        varieteOuProvenance: state.varieteOuProvenance || null,
-        porteGreffeId: state.porteGreffeId || null,
-        typePlant: state.typePlant || null,
-        conduite: state.conduite || null,
+        varieteOuProvenance: (state.rangs.length > 0 ? varietes.slice(0, 200) : state.varieteOuProvenance) || null,
+        // Seulement ce que le récapitulatif affiche : une valeur masquée ne part pas.
+        // Rangs détaillés : chacun porte le sien.
+        porteGreffeId: (state.rangs.length === 0 && essenceDuCatalogue && state.porteGreffeId) || null,
+        typePlant: (essenceFruitiere && state.typePlant) || null,
+        conduite: (essenceFruitiere && state.conduite) || null,
         labelProvenance: state.labelProvenance || null,
         nombrePlants: state.nombrePlants || null,
         densitePlantsParHa: state.densitePlantsParHa || null,
@@ -409,19 +474,24 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
     let actif = true
     // Les essences du type précédent ne restent pas proposées pendant la lecture.
     setEssencesDispo([])
-    fetch(`/api/verger/essences-disponibles?type=${state.typeFormation}`)
-      .then((r) => (r.ok ? r.json() : { data: [] }))
-      .then((d) => { if (actif) setEssencesDispo(d.data || []) })
-      .catch(() => { if (actif) setEssencesDispo([]) })
+    setLectureEssences("en cours")
+    lireJson<{ data?: EssenceItem[] }>(`/api/verger/essences-disponibles?type=${state.typeFormation}`)
+      .then((d) => {
+        if (!actif) return
+        setEssencesDispo(d.data || [])
+        setLectureEssences("lue")
+      })
+      .catch(() => { if (actif) setLectureEssences("ratée") })
     // reset des sélections dépendantes du type
     setPortesGreffe([])
     if (state.essenceId) update({ essenceId: "", porteGreffeId: "" })
     return () => { actif = false }
-  }, [state.typeFormation]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state.typeFormation, essaiEssences]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // PROMPT 09 — Quand essence fruitière sélectionnée, charger ses porte-greffes.
   const essenceItemSelectionnee = essencesDispo.find((e) => e.id === state.essenceId)
   React.useEffect(() => {
+    setPortesGreffeNonLus(false)
     if (!essenceItemSelectionnee || essenceItemSelectionnee.source !== "fruitier") {
       setPortesGreffe([])
       if (state.porteGreffeId) update({ porteGreffeId: "" })
@@ -431,12 +501,11 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
     // La dernière essence choisie gagne.
     let actif = true
     setPortesGreffe([])
-    fetch(`/api/verger/porte-greffes?especeId=${encodeURIComponent(especeId)}`)
-      .then((r) => (r.ok ? r.json() : { data: [] }))
+    lireJson<{ data?: typeof portesGreffe }>(`/api/verger/porte-greffes?especeId=${encodeURIComponent(especeId)}`)
       .then((d) => { if (actif) setPortesGreffe(d.data || []) })
-      .catch(() => { if (actif) setPortesGreffe([]) })
+      .catch(() => { if (actif) setPortesGreffeNonLus(true) })
     return () => { actif = false }
-  }, [state.essenceId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [state.essenceId, essaiPortesGreffe]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Auto-calcul densité par défaut quand on choisit le type
   // Bug densité haie : le référentiel exprime les haies en plants/100m
@@ -492,7 +561,11 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
   const aides = state.typeFormation ? getAidesByType(state.typeFormation) : []
   // essencesDispo + porteGreffe désormais dans le state (chargés via API).
   const etapesTypes = state.typeFormation ? ETAPES_TYPES[state.typeFormation as TypeFormation] || [] : []
-  const showPorteGreffe = essenceItemSelectionnee?.source === "fruitier"
+  // Une essence saisie librement dans un verger est un fruitier hors catalogue :
+  // type de plant et conduite la concernent, le porte-greffe demande une essence du catalogue.
+  const essenceDuCatalogue = essenceItemSelectionnee?.source === "fruitier"
+  const essenceFruitiere = essenceDuCatalogue
+    || (!essenceItemSelectionnee && accepteChampsFruitiers(state.typeFormation) && Boolean(state.essenceLibre.trim()))
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -538,23 +611,36 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
         </DialogHeader>
 
         <div ref={etapeRef} className="flex-1 min-h-0 overflow-y-auto py-4">
+          {state.step < 6 && (
+            <h3 ref={titreRef} tabIndex={-1} className="mb-3 text-sm font-semibold text-green-800 focus:outline-none">
+              Étape {state.step} sur {STEPS.length} : {STEPS[state.step - 1].titre}
+            </h3>
+          )}
           {/* Step 1: Type de projet + Nature (replantation ou non) */}
           {state.step === 1 && (
             <div className="space-y-4">
               <div>
-                <Label>Nom de la campagne <span className="text-red-500">*</span></Label>
-                <Input
-                  value={state.nom}
-                  onChange={(e) => update({ nom: e.target.value })}
-                  placeholder="ex: Replantation parcelle Nord 2026"
-                />
+                <p id="campagne-type-plantation" className="text-sm font-medium">Que plantez-vous ? <span className="text-red-500">*</span></p>
+                <div role="group" aria-labelledby="campagne-type-plantation" className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {FAMILLES.map(({ value, ...f }) => (
+                    <ChoixType key={value} {...f} selected={famille === value} onClick={() => {
+                      setBoisOuvert(value === "bois")
+                      if (value === "bois") { if (famille !== "bois") update({ typeFormation: "" }) } else choisirType(value)
+                    }} />
+                  ))}
+                </div>
+                {famille === "bois" && (
+                  <div role="group" aria-label="Type de plantation de bois" className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {TYPES_BOIS.map(({ value, ...t }) => <ChoixType key={value} {...t} selected={state.typeFormation === value} onClick={() => choisirType(value)} />)}
+                  </div>
+                )}
               </div>
               <div>
-                <Label>Nature de l&apos;opération <span className="text-red-500">*</span></Label>
+                <Label htmlFor="campagne-nature-de-l-operation">{auVerger ? "Ce que vous faites" : "Nature de l’opération"} <span className="text-red-500">*</span></Label>
                 <Select value={state.nature} onValueChange={(v) => update({ nature: v })}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger id="campagne-nature-de-l-operation"><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    {NATURES.map((n) => (
+                    {natures.map((n) => (
                       <SelectItem key={n.value} value={n.value}>
                         <div className="flex flex-col">
                           <span>{n.label}</span>
@@ -566,26 +652,12 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                 </Select>
               </div>
               <div>
-                <Label>Type de plantation <span className="text-red-500">*</span></Label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
-                  {TYPES_PROJET.map(({ value, label, icon: Icon, description }) => {
-                    const selected = state.typeFormation === value
-                    return (
-                      <button
-                        key={value}
-                        type="button"
-                        onClick={() => update({ typeFormation: value })}
-                        className={`text-left p-3 rounded-lg border-2 transition-all ${selected ? "border-green-500 bg-green-50" : "border-slate-200 hover:border-slate-300"}`}
-                      >
-                        <div className="flex items-center gap-2 mb-1">
-                          <Icon className="h-4 w-4 text-green-600" />
-                          <span className="font-medium text-sm">{label}</span>
-                        </div>
-                        <p className="text-xs text-muted-foreground">{description}</p>
-                      </button>
-                    )
-                  })}
-                </div>
+                <Label htmlFor="campagne-nom-de-la-campagne">Nom de la campagne <span className="text-red-500">*</span></Label>
+                <Input id="campagne-nom-de-la-campagne"
+                  value={state.nom}
+                  onChange={(e) => update({ nom: e.target.value })}
+                  placeholder={auVerger ? "ex : Poiriers du rang B, hiver 2027" : "ex : Parcelle Nord 2027"}
+                />
               </div>
             </div>
           )}
@@ -603,12 +675,12 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                     </p>
 
                     <div>
-                      <Label>Cause de la replantation</Label>
+                      <Label htmlFor="campagne-cause-de-la-replantation">Cause de la replantation</Label>
                       <Select value={state.cause || "_none"} onValueChange={(v) => update({ cause: v === "_none" ? "" : v })}>
-                        <SelectTrigger><SelectValue placeholder="Non précisée" /></SelectTrigger>
+                        <SelectTrigger id="campagne-cause-de-la-replantation"><SelectValue placeholder="Non précisée" /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="_none">Non précisée</SelectItem>
-                          {CAUSES.map((c) => (
+                          {CAUSES.filter((c) => famille === "bois" || !["coupe_programmee", "scolytes", "renouvellement_normal"].includes(c.value)).map((c) => (
                             <SelectItem key={c.value} value={c.value}>
                               <div className="flex flex-col">
                                 <span>{c.label}</span>
@@ -620,25 +692,25 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                       </Select>
                     </div>
 
-                    {coupes.length > 0 && (
+                    {famille === "bois" && coupes.length > 0 && (
                       <div>
-                        <Label>Lier à une coupe / abattage déjà enregistré (optionnel)</Label>
+                        <Label htmlFor="campagne-lier-a-une-coupe-abattage">Lier à une coupe / abattage déjà enregistré (optionnel)</Label>
                         <Select value={state.productionBoisId || "_none"} onValueChange={(v) => {
-                          const coupe = coupes.find((c) => String(c.id) === v)
-                          // Lier une coupe renseigne l'essence précédente quand elle est connue et encore vide.
+                          // Lier une coupe renseigne l'essence précédente, sauf si elle a été saisie à la main.
+                          const essenceDe = (id: string) => { const coupe = coupes.find((c) => String(c.id) === id); return (coupe && cibleDe(coupe).espece) ?? "" }
                           update({
                             productionBoisId: v === "_none" ? "" : v,
-                            ...(!state.essencePrecedente.trim() && coupe?.arbre?.espece ? { essencePrecedente: coupe.arbre.espece } : {}),
+                            essencePrecedente: apresChangementDeChoix(state.essencePrecedente.trim(), essenceDe(state.productionBoisId), essenceDe(v)),
                           })
                         }}>
-                          <SelectTrigger><SelectValue placeholder="Aucune coupe liée" /></SelectTrigger>
+                          <SelectTrigger id="campagne-lier-a-une-coupe-abattage"><SelectValue placeholder="Aucune coupe liée" /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="_none">Aucune coupe</SelectItem>
-                            {coupes.slice(0, 30).map((c) => (
+                            {coupes.map((c) => (
                               <SelectItem key={c.id} value={String(c.id)}>
-                                {new Date(c.date).toLocaleDateString("fr-FR")}
-                                {c.arbre?.nom ? ` — ${c.arbre.nom}` : ""}
-                                {c.volumeM3 ? ` (${c.volumeM3} m³)` : ""}
+                                {jourAffiche(c.date)}
+                                {c.arbre || c.lotArbres ? ` — ${cibleDe(c).libelle}` : ""}
+                                {c.volumeM3 ? ` (${formatNombre(c.volumeM3, 3)} m³)` : ""}
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -648,14 +720,14 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
 
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <Label>Essence précédente</Label>
-                        <Input
+                        <Label htmlFor="campagne-essence-precedente">{famille === "bois" ? "Essence précédente" : "Espèce remplacée"}</Label>
+                        <Input id="campagne-essence-precedente"
                           value={state.essencePrecedente}
                           onChange={(e) => update({ essencePrecedente: e.target.value })}
-                          placeholder="ex: Épicéa commun"
+                          placeholder={famille === "bois" ? "ex: Épicéa commun" : "ex : Poirier"}
                         />
                       </div>
-                      <div>
+                      {famille === "bois" && <div>
                         <ChampCampagne
                           champ="ageAvantCoupe"
                           label="Âge au moment de la coupe (années)"
@@ -663,10 +735,10 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                           onValeur={(v) => update({ ageAvantCoupe: v })}
                           placeholder="ex: 50"
                         />
-                      </div>
+                      </div>}
                     </div>
 
-                    <div>
+                    {famille === "bois" && <><div>
                       <ChampCampagne
                         champ="surfacePrecedenteHa"
                         label="Surface initiale (ha) avant la coupe"
@@ -677,14 +749,14 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                     </div>
 
                     <div>
-                      <Label>Description du peuplement précédent</Label>
-                      <Textarea
+                      <Label htmlFor="campagne-description-du-peuplement-precedent">Description du peuplement précédent</Label>
+                      <Textarea id="campagne-description-du-peuplement-precedent"
                         value={state.peuplementPrecedent}
                         onChange={(e) => update({ peuplementPrecedent: e.target.value })}
                         rows={2}
                         placeholder="ex: Pessière pure de 50 ans, détruite par scolytes. Sol acide, exposition Nord."
                       />
-                    </div>
+                    </div></>}
                   </CardContent>
                 </Card>
               )}
@@ -692,12 +764,13 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               <p className="text-sm text-muted-foreground">
                 Rattacher la campagne à une parcelle géoréférencée ou une zone de verger (optionnel).
               </p>
+              <ListesNonLues listes={listes} suite="La campagne peut se rattacher plus tard." />
 
               {parcelles.length > 0 && (
                 <div>
-                  <Label>Parcelle géoréférencée</Label>
+                  <Label htmlFor="campagne-parcelle-georeferencee">Parcelle géoréférencée</Label>
                   <Select value={state.parcelleGeoId || "_none"} onValueChange={(v) => update({ parcelleGeoId: v === "_none" ? "" : v })}>
-                    <SelectTrigger><SelectValue placeholder="Aucune" /></SelectTrigger>
+                    <SelectTrigger id="campagne-parcelle-georeferencee"><SelectValue placeholder="Aucune" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="_none">Aucune parcelle</SelectItem>
                       {parcelles.map((p) => (
@@ -712,9 +785,9 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
 
               {zonesVerger.length > 0 && (
                 <div>
-                  <Label>Zone de verger</Label>
+                  <Label htmlFor="campagne-zone-de-verger">Zone de verger</Label>
                   <Select value={state.zoneVergerId || "_none"} onValueChange={(v) => update({ zoneVergerId: v === "_none" ? "" : v })}>
-                    <SelectTrigger><SelectValue placeholder="Aucune" /></SelectTrigger>
+                    <SelectTrigger id="campagne-zone-de-verger"><SelectValue placeholder="Aucune" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="_none">Aucune zone</SelectItem>
                       {zonesVerger.map((z) => (
@@ -728,7 +801,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               <div>
                 <ChampCampagne
                   champ="surfaceHa"
-                  label="Surface à replanter (hectares)"
+                  label={estReplantation ? "Surface à replanter (hectares)" : "Surface à planter (hectares)"}
                   value={state.surfaceHa}
                   onValeur={(v) => update({ surfaceHa: v })}
                   placeholder="ex: 1.5"
@@ -744,21 +817,28 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
           {state.step === 3 && (
             <div className="space-y-4">
               <div>
-                <Label>Essence principale <span className="text-red-500">*</span></Label>
-                {essencesDispo.length === 0 && state.typeFormation && (
+                <p id="campagne-essence" className="text-sm font-medium">Essence principale <span className="text-red-500">*</span></p>
+                {lectureEssences === "ratée" && <EchecChargement message="Les essences n’ont pas pu être chargées." onReessayer={() => setEssaiEssences((n) => n + 1)} />}
+                <ListesNonLues listes={{ nonLues: portesGreffeNonLus ? ["porte-greffes de cette espèce"] : [], enCours: false, reessayer: () => setEssaiPortesGreffe((n) => n + 1) }} suite="" />
+                {essencesDispo.length === 0 && lectureEssences !== "ratée" && state.typeFormation && (
                   <p className="text-xs text-muted-foreground mt-2">
-                    Chargement des essences disponibles…
+                    {lectureEssences === "lue" ? "Aucune essence au référentiel pour ce type de plantation." : "Chargement des essences disponibles…"}
                   </p>
                 )}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 max-h-64 overflow-y-auto">
+                <div role="group" aria-labelledby="campagne-essence" className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 max-h-64 overflow-y-auto">
                   {essencesDispo.map((e) => {
                     const selected = state.essenceId === e.id
                     return (
                       <button
                         key={e.id}
                         type="button"
+                        aria-pressed={selected}
                         onClick={() => {
-                          update({ essenceId: e.id, essenceLibre: "", porteGreffeId: "" }) // le porte-greffe d'une autre essence ne suit pas
+                          if (selected) return // retoucher la même essence ne remet rien à zéro
+                          // Le porte-greffe d'une autre essence ne suit pas : on le dit.
+                          const retire = portesGreffe.find((pg) => pg.id === state.porteGreffeId)
+                          setPorteGreffeRetire(retire ? { nom: retire.nom, essenceId: e.id } : null)
+                          update({ essenceId: e.id, essenceLibre: "", porteGreffeId: "" })
                           // Auto-remplir densité depuis le référentiel forestier
                           // (seules les essences forestières exposent densitesParHa).
                           if (e.source === "forestiere") {
@@ -807,8 +887,8 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                   })}
                 </div>
                 <div className="mt-3">
-                  <Label className="text-xs">Ou saisir une essence libre</Label>
-                  <Input
+                  <Label htmlFor="campagne-ou-saisir-une-essence-libre" className="text-xs">Ou saisir une essence libre</Label>
+                  <Input id="campagne-ou-saisir-une-essence-libre"
                     value={state.essenceLibre}
                     onChange={(e) => update({ essenceLibre: e.target.value, essenceId: "" })}
                     placeholder="ex: Mélange feuillus, ou nom d'essence non listée"
@@ -826,17 +906,17 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               )}
 
               {/* Bloc fruitier : porte-greffe + type de plant + conduite */}
-              {showPorteGreffe && (
+              {essenceFruitiere && (
                 <Card className="bg-rose-50/40 border-rose-200">
                   <CardContent className="p-4 space-y-3">
                     <p className="text-sm font-medium flex items-center gap-2 text-rose-900">
                       <Apple className="h-4 w-4" />
                       Spécificités fruitier
                     </p>
-                    <div>
-                      <Label className="text-xs">Porte-greffe</Label>
+                    {essenceDuCatalogue && state.rangs.length === 0 && <div>
+                      <Label htmlFor="campagne-porte-greffe" className="text-xs">Porte-greffe</Label>
                       <Select value={state.porteGreffeId} onValueChange={(v) => update({ porteGreffeId: v })}>
-                        <SelectTrigger>
+                        <SelectTrigger id="campagne-porte-greffe">
                           <SelectValue placeholder={portesGreffe.length === 0 ? "Aucun porte-greffe au référentiel pour cette espèce" : "Choisir un porte-greffe"} />
                         </SelectTrigger>
                         <SelectContent>
@@ -850,21 +930,26 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                           ))}
                         </SelectContent>
                       </Select>
-                    </div>
+                      {porteGreffeRetire?.essenceId === state.essenceId && !state.porteGreffeId && (
+                        <p role="status" className="mt-1 text-xs text-amber-800">
+                          « {porteGreffeRetire?.nom} » a été retiré : il était choisi pour une autre essence.
+                        </p>
+                      )}
+                    </div>}
                     <div className="grid grid-cols-2 gap-3">
                       <div>
-                        <Label className="text-xs">Type de plant</Label>
+                        <Label htmlFor="campagne-type-de-plant" className="text-xs">Type de plant</Label>
                         <Select value={state.typePlant} onValueChange={(v) => update({ typePlant: v })}>
-                          <SelectTrigger><SelectValue placeholder="—" /></SelectTrigger>
+                          <SelectTrigger id="campagne-type-de-plant"><SelectValue placeholder="—" /></SelectTrigger>
                           <SelectContent>
                             {TYPES_PLANT.map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}
                           </SelectContent>
                         </Select>
                       </div>
                       <div>
-                        <Label className="text-xs">Conduite</Label>
+                        <Label htmlFor="campagne-conduite" className="text-xs">Conduite</Label>
                         <Select value={state.conduite} onValueChange={(v) => update({ conduite: v })}>
-                          <SelectTrigger><SelectValue placeholder="—" /></SelectTrigger>
+                          <SelectTrigger id="campagne-conduite"><SelectValue placeholder="—" /></SelectTrigger>
                           <SelectContent>
                             {CONDUITES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}
                           </SelectContent>
@@ -875,19 +960,23 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                 </Card>
               )}
 
-              <div>
-                <Label>Variété / Provenance</Label>
-                <Input
+              {auVerger && (
+                <RangsDuVerger rangs={state.rangs} portesGreffe={essenceDuCatalogue ? portesGreffe : []} onAjouter={() => changerRangs([...state.rangs, rangVide(Math.max(0, ...state.rangs.map((r) => r.cle)) + 1)])}
+                  onChanger={changerRang} onRetirer={(cle) => changerRangs(state.rangs.filter((r) => r.cle !== cle))} />
+              )}
+              {state.rangs.length === 0 && <div>
+                <Label htmlFor="campagne-variete-provenance">{auVerger ? "Variété" : "Variété / Provenance"}</Label>
+                <Input id="campagne-variete-provenance"
                   value={state.varieteOuProvenance}
                   onChange={(e) => update({ varieteOuProvenance: e.target.value })}
-                  placeholder="ex: Chêne sessile RPV Nord, Douglas Washington"
+                  placeholder={auVerger ? "ex : Williams" : "ex: Chêne sessile RPV Nord, Douglas Washington"}
                 />
-              </div>
+              </div>}
 
               <div>
-                <Label>Label de provenance</Label>
+                <Label htmlFor="campagne-label-de-provenance">Label de provenance</Label>
                 <Select value={state.labelProvenance} onValueChange={(v) => update({ labelProvenance: v })}>
-                  <SelectTrigger><SelectValue placeholder="—" /></SelectTrigger>
+                  <SelectTrigger id="campagne-label-de-provenance"><SelectValue placeholder="—" /></SelectTrigger>
                   <SelectContent>
                     {LABELS_PROVENANCE.map((l) => <SelectItem key={l} value={l}>{l}</SelectItem>)}
                   </SelectContent>
@@ -908,14 +997,14 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                   />
                   {state.typeFormation && DENSITES_DEFAUT[state.typeFormation as TypeFormation] && (
                     <p className="text-xs text-muted-foreground mt-1">
-                      Recommandé : {DENSITES_DEFAUT[state.typeFormation as TypeFormation].min * facteurDensite} - {DENSITES_DEFAUT[state.typeFormation as TypeFormation].max * facteurDensite} plants/ha
+                      Recommandé : {formatNombre(DENSITES_DEFAUT[state.typeFormation as TypeFormation].min * facteurDensite)} à {formatNombre(DENSITES_DEFAUT[state.typeFormation as TypeFormation].max * facteurDensite)} plants/ha
                       {state.typeFormation === "haie" && (
-                        <> (soit {DENSITES_DEFAUT.haie.min} - {DENSITES_DEFAUT.haie.max} {DENSITES_DEFAUT.haie.unite})</>
+                        <> (soit {formatNombre(DENSITES_DEFAUT.haie.min, 1)} à {formatNombre(DENSITES_DEFAUT.haie.max, 1)} {DENSITES_DEFAUT.haie.unite})</>
                       )}
                     </p>
                   )}
                 </div>
-                <div>
+                {state.rangs.length === 0 && <div>
                   <ChampCampagne
                     champ="nombrePlants"
                     label="Nombre total de plants"
@@ -927,7 +1016,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                       update({ nombrePlants: v })
                     }}
                   />
-                </div>
+                </div>}
                 <div>
                   <ChampCampagne
                     champ="ecartementRang"
@@ -949,8 +1038,8 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               </div>
 
               <div>
-                <Label>Pépinière / Fournisseur</Label>
-                <Input
+                <Label htmlFor="campagne-pepiniere-fournisseur">Pépinière / Fournisseur</Label>
+                <Input id="campagne-pepiniere-fournisseur"
                   value={state.pepiniere}
                   onChange={(e) => update({ pepiniere: e.target.value })}
                   placeholder="ex: Pépinières de Normandie"
@@ -963,8 +1052,8 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
           {state.step === 4 && (
             <div className="space-y-4">
               <div>
-                <Label>Date prévue de plantation <span className="text-red-500">*</span></Label>
-                <Input
+                <Label htmlFor="campagne-date-prevue-de-plantation">Date prévue de plantation <span className="text-red-500">*</span></Label>
+                <Input id="campagne-date-prevue-de-plantation"
                   type="date"
                   required
                   value={state.datePlantationPrevue}
@@ -991,7 +1080,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                           <div key={idx} className="flex items-center gap-2 text-xs">
                             <Check className="h-3 w-3 text-green-600 flex-shrink-0" />
                             <span className="text-muted-foreground w-24 flex-shrink-0">
-                              {etapeDate.toLocaleDateString("fr-FR")}
+                              {jourAffiche(etapeDate)}
                             </span>
                             <span>{etape.libelle}</span>
                           </div>
@@ -1003,9 +1092,9 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               )}
 
               <div>
-                <Label>Protection prévue</Label>
+                <Label htmlFor="campagne-protection-prevue">Protection prévue</Label>
                 <Select value={state.protectionType || "_none"} onValueChange={(v) => update({ protectionType: v === "_none" ? "" : v })}>
-                  <SelectTrigger><SelectValue placeholder="Aucune" /></SelectTrigger>
+                  <SelectTrigger id="campagne-protection-prevue"><SelectValue placeholder="Aucune" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value="_none">Aucune</SelectItem>
                     <SelectItem value="manchon">Manchon individuel</SelectItem>
@@ -1019,7 +1108,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               <div>
                 <ChampCampagne
                   champ="prixUnitaire"
-                  label="Prix unitaire (€/plant)"
+                  label={`Prix unitaire (${symbole}/plant)`}
                   value={state.prixUnitaire}
                   onValeur={(v) => update({ prixUnitaire: v })}
                   placeholder="ex: 1.20"
@@ -1029,7 +1118,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               <div>
                 <ChampCampagne
                   champ="budgetPrevu"
-                  label="Budget total prévu (€)"
+                  label={`Budget total prévu (${symbole})`}
                   value={state.budgetPrevu}
                   onValeur={(v) => {
                     // Saisi à la main, le budget ne suit plus plants × prix, même
@@ -1053,34 +1142,39 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                 <CardContent className="p-4 grid grid-cols-2 gap-3 text-sm">
                   <Recap label="Nom" value={state.nom} />
                   <Recap label="Type" value={TYPES_PROJET.find((t) => t.value === state.typeFormation)?.label || "—"} />
-                  <Recap label="Nature" value={NATURES.find((n) => n.value === state.nature)?.label || "—"} />
+                  <Recap label="Nature" value={natures.find((n) => n.value === state.nature)?.label || "—"} />
                   {estReplantation && (
                     <>
                       <Recap label="Cause" value={CAUSES.find((c) => c.value === state.cause)?.label || "—"} />
                       <Recap label="Essence précédente" value={state.essencePrecedente || "—"} />
                     </>
                   )}
-                  <Recap label="Surface" value={state.surfaceHa ? `${state.surfaceHa} ha` : "—"} />
+                  <Recap label="Surface" value={state.surfaceHa ? `${formatNombre(Number(state.surfaceHa), 4)} ha` : "—"} />
                   <Recap label="Essence" value={essenceItemSelectionnee?.nom || state.essenceLibre || "—"} />
-                  <Recap label="Variété/Provenance" value={state.varieteOuProvenance || "—"} />
-                  {showPorteGreffe && (
+                  {state.rangs.length === 0
+                    ? <Recap label={auVerger ? "Variété" : "Variété/Provenance"} value={state.varieteOuProvenance || "—"} />
+                    : <div className="col-span-2">
+                        <p className="text-xs text-muted-foreground">Rangs</p>
+                        <ul>{state.rangs.map((r) => <li key={r.cle} className="break-words font-medium">{[r.rang && `Rang ${r.rang}`, r.variete, `${r.nombrePlants || 0} plants`, r.provenance, portesGreffe.find((p) => p.id === r.porteGreffeId)?.nom].filter(Boolean).join(", ")}</li>)}</ul>
+                      </div>}
+                  {essenceFruitiere && (
                     <>
-                      <Recap label="Porte-greffe" value={portesGreffe.find((p) => p.id === state.porteGreffeId)?.nom || "—"} />
+                      {essenceDuCatalogue && state.rangs.length === 0 && <Recap label="Porte-greffe" value={portesGreffe.find((p) => p.id === state.porteGreffeId)?.nom || "—"} />}
                       <Recap label="Type de plant" value={state.typePlant || "—"} />
                       <Recap label="Conduite" value={state.conduite || "—"} />
                     </>
                   )}
                   <Recap label="Label de provenance" value={state.labelProvenance || "—"} />
                   <Recap label="Nombre de plants" value={state.nombrePlants ? Number(state.nombrePlants).toLocaleString("fr-FR") : "—"} />
-                  <Recap label="Densité" value={state.densitePlantsParHa ? `${state.densitePlantsParHa}/ha` : "—"} />
-                  <Recap label="Date plantation" value={state.datePlantationPrevue ? new Date(state.datePlantationPrevue).toLocaleDateString("fr-FR") : "—"} />
-                  <Recap label="Budget" value={state.budgetPrevu ? `${state.budgetPrevu} €` : "—"} />
+                  <Recap label="Densité" value={state.densitePlantsParHa ? `${formatNombre(Number(state.densitePlantsParHa))}/ha` : "—"} />
+                  <Recap label="Date plantation" value={state.datePlantationPrevue ? jourAffiche(state.datePlantationPrevue) : "—"} />
+                  <Recap label="Budget" value={state.budgetPrevu ? `${formatNombre(Number(state.budgetPrevu), 2)} ${symbole}` : "—"} />
                 </CardContent>
               </Card>
 
               <div>
-                <Label>Objectifs</Label>
-                <Input
+                <Label htmlFor="campagne-objectifs">Objectifs</Label>
+                <Input id="campagne-objectifs"
                   value={state.objectifs}
                   onChange={(e) => update({ objectifs: e.target.value })}
                   placeholder="ex: bois d'oeuvre, biodiversité, brise-vent"
@@ -1088,8 +1182,8 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
               </div>
 
               <div>
-                <Label>Notes</Label>
-                <Textarea
+                <Label htmlFor="campagne-notes">Notes</Label>
+                <Textarea id="campagne-notes"
                   value={state.notes}
                   onChange={(e) => update({ notes: e.target.value })}
                   rows={2}
@@ -1104,13 +1198,14 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                       {aides.length} aide{aides.length > 1 ? "s" : ""} financière{aides.length > 1 ? "s" : ""} compatible{aides.length > 1 ? "s" : ""} avec votre projet
                     </p>
                     <ul className="space-y-1 text-xs">
-                      {aides.slice(0, 4).map((a) => (
+                      <ListeRepliable elements={aides} limite={4} nom="aides" enveloppe={(bouton) => <li>{bouton}</li>}>
+                        {(a) => (
                         <li key={a.id} className="flex items-start gap-2">
                           <Badge variant="outline" className="text-xs flex-shrink-0">{NIVEAU_LIBELLE[a.niveau]}</Badge>
                           <span><strong>{a.nom}</strong> — {a.tauxAide || "Voir conditions"}</span>
                         </li>
-                      ))}
-                      {aides.length > 4 && <li className="text-muted-foreground">+ {aides.length - 4} autres</li>}
+                        )}
+                      </ListeRepliable>
                     </ul>
                     <p className="text-xs mt-2 text-amber-800">
                       → Consulter le catalogue complet depuis la page &quot;Aides à la plantation&quot;.
@@ -1125,10 +1220,10 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
           {state.step === 6 && (
             <div className="text-center py-8 space-y-4">
               <PartyPopper className="h-16 w-16 text-green-500 mx-auto" />
-              <h3 className="text-xl font-semibold">Campagne créée !</h3>
+              <h3 ref={titreRef} tabIndex={-1} className="text-xl font-semibold focus:outline-none">Campagne créée !</h3>
               <p className="text-muted-foreground text-sm max-w-md mx-auto">
                 Votre campagne de plantation est enregistrée. Le calendrier des étapes a été généré automatiquement.
-                Vous pouvez maintenant suivre la progression et enregistrer vos observations de reprise.
+                Une fois la plantation faite, l’onglet « Inventaire » de la campagne crée les arbres ou le lot.
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
                 <Button
@@ -1137,6 +1232,7 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
                     setState({ ...INITIAL, ...(prefill || {}) })
                     setPlantsEditesManuellement(Boolean(prefill?.nombrePlants))
                     setBudgetEditeManuellement(Boolean(prefill?.budgetPrevu))
+                    setDensiteEditeeManuellement(Boolean(prefill?.densitePlantsParHa))
                   }}
                 >
                   Nouvelle campagne
@@ -1174,6 +1270,66 @@ export function AssistantPlantationDialog({ open, onOpenChange, onSuccess, prefi
         )}
       </DialogContent>
     </Dialog>
+  )
+}
+
+function ChoixType({ label, description, icon: Icon, selected, onClick }: { label: string; description: string; icon: React.ComponentType<{ className?: string }>; selected: boolean; onClick: () => void }) {
+  return (
+    <button type="button" aria-pressed={selected} onClick={onClick} className={`rounded-lg border-2 p-3 text-left transition-colors ${selected ? "border-green-500 bg-green-50" : "border-slate-200 hover:border-slate-300"}`}>
+      <span className="mb-1 flex items-center gap-2 text-sm font-medium"><Icon className="h-4 w-4 text-green-600" />{label}</span>
+      <span className="block text-xs text-muted-foreground">{description}</span>
+    </button>
+  )
+}
+
+/** Un rang, une variété, sa provenance et son porte-greffe : chaque arbre créé plus tard les reprend. */
+function RangsDuVerger({ rangs, portesGreffe, onAjouter, onChanger, onRetirer }: {
+  rangs: readonly RangSaisi[]
+  portesGreffe: readonly { id: string; nom: string }[]
+  onAjouter: () => void
+  onChanger: (cle: number, champs: Partial<RangSaisi>) => void
+  onRetirer: (cle: number) => void
+}) {
+  return (
+    <fieldset className="space-y-3">
+      <legend className="text-sm font-medium">Rangs et variétés</legend>
+      {rangs.map((r, i) => (
+        <div key={r.cle} role="group" aria-label={`Rang ${r.rang || i + 1}`} className="grid grid-cols-2 gap-3 rounded-lg border p-3">
+          <div>
+            <Label htmlFor={`rang-${r.cle}-nom`} className="text-xs">Rang</Label>
+            <Input id={`rang-${r.cle}-nom`} maxLength={20} className="h-11" value={r.rang} onChange={(e) => onChanger(r.cle, { rang: e.target.value })} placeholder="B" />
+          </div>
+          <div>
+            <Label htmlFor={`rang-${r.cle}-nombre`} className="text-xs">Plants *</Label>
+            <ChampNombre id={`rang-${r.cle}-nombre`} entier required min="1" className="h-11" value={r.nombrePlants} onChange={(e) => onChanger(r.cle, { nombrePlants: e.target.value })} />
+          </div>
+          <div className="col-span-2 sm:col-span-1">
+            <Label htmlFor={`rang-${r.cle}-variete`} className="text-xs">Variété</Label>
+            <Input id={`rang-${r.cle}-variete`} maxLength={80} className="h-11" value={r.variete} onChange={(e) => onChanger(r.cle, { variete: e.target.value })} placeholder="Williams" />
+          </div>
+          <div className="col-span-2 sm:col-span-1">
+            <Label htmlFor={`rang-${r.cle}-provenance`} className="text-xs">Provenance</Label>
+            <Input id={`rang-${r.cle}-provenance`} className="h-11" value={r.provenance} onChange={(e) => onChanger(r.cle, { provenance: e.target.value })} placeholder="Pépinière" />
+          </div>
+          {portesGreffe.length > 0 && (
+            <div className="col-span-2 sm:col-span-1">
+              <Label htmlFor={`rang-${r.cle}-pg`} className="text-xs">Porte-greffe</Label>
+              <SelectNatif id={`rang-${r.cle}-pg`} className="h-11" value={r.porteGreffeId} onChange={(e) => onChanger(r.cle, { porteGreffeId: e.target.value })}>
+                <option value="">Non précisé</option>
+                {portesGreffe.map((pg) => <option key={pg.id} value={pg.id}>{pg.nom}</option>)}
+              </SelectNatif>
+            </div>
+          )}
+          <div className="col-span-2 flex items-end justify-end sm:col-span-1">
+            <Button type="button" variant="ghost" className="h-11" onClick={() => onRetirer(r.cle)}>Retirer ce rang</Button>
+          </div>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <Button type="button" variant="outline" className="h-11" onClick={onAjouter}>{rangs.length > 0 ? "Ajouter un rang" : "Détailler par rang"}</Button>
+        {rangs.length > 0 && <p className="text-sm" aria-live="polite">{plantsDesRangs(rangs)} {plantsDesRangs(rangs) > 1 ? "plants" : "plant"} en tout</p>}
+      </div>
+    </fieldset>
   )
 }
 

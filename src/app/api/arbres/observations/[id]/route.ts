@@ -14,12 +14,20 @@ import {
   champsManquantsObservationPhyto,
   type ObservationPhyto,
 } from "@/lib/tracabilite/conformite-observation-phyto"
+import { champsRetires } from "@/lib/tracabilite/champs-observation"
+import { MESSAGE_OBSERVATION_FUTURE, MESSAGE_TRAITEMENT_FUTUR, apresDemain } from "@/lib/interventions/date-realisee"
+import { jourCivilStocke } from "@/lib/jour-civil"
 import { chargerContexteRegistre, contexteEstFige } from "@/lib/tracabilite/contexte-registre"
 import {
   journaliserRectificationPhyto,
   motifRectification,
   observationAuRegistre,
 } from "@/lib/tracabilite/historique-phyto"
+import { verrouillerStockCommercial } from "@/lib/stocks/verrou-commercial"
+import { cleCible, lireRefCible, SELECT_LOT_CIBLE } from "@/lib/verger/cible"
+import { chargerCibleObservee } from "@/lib/verger/cible-observee"
+import { ErreurVerger } from "@/lib/verger/erreur"
+import { lireMesures, MESURES_OBSERVATION } from "@/lib/verger/mesures"
 
 export async function PUT(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { error, session } = await requireAuthApi()
@@ -43,23 +51,21 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       return NextResponse.json({ error: "Observation non trouvée" }, { status: 404 })
     }
 
-    const data: Record<string, unknown> = {}
-    // Le dialog d'édition envoie aussi date et arbreId : sans ces deux blocs,
+    // Nombres relus avec les bornes de l'écran ; un champ absent reste inchangé.
+    const mesures = lireMesures(body, MESURES_OBSERVATION, existing)
+    const data: Record<string, unknown> = Object.fromEntries(Object.entries(mesures).filter(([, valeur]) => valeur !== undefined))
+    // Le dialog d'édition envoie aussi date et cible : sans ces deux blocs,
     // leurs modifications étaient silencieusement perdues.
-    if (body.date) data.date = new Date(body.date)
-    if (body.arbreId !== undefined && body.arbreId) {
-      const newArbreId = parseInt(body.arbreId)
-      if (isNaN(newArbreId)) {
-        return NextResponse.json({ error: "Arbre invalide" }, { status: 400 })
-      }
-      const arbre = await prisma.arbre.findFirst({
-        where: { id: newArbreId, userId: session!.user.id },
-      })
-      if (!arbre) {
-        return NextResponse.json({ error: "Arbre non trouvé" }, { status: 404 })
-      }
-      data.arbreId = newArbreId
+    // Renvoyés inchangés, ils ne comptent pas comme une correction : leur seule
+    // présence refigeait culture et localisation sur les fiches du jour.
+    if (body.date) {
+      const date = new Date(body.date)
+      if (Number.isNaN(date.getTime())) return NextResponse.json({ error: "Date invalide", champ: "date" }, { status: 400 })
+      if (jourCivilStocke(date) !== jourCivilStocke(existing.date)) data.date = date
     }
+    const cibleDemandee = lireRefCible(body)
+    const nouvelleCible = cibleDemandee && cleCible(cibleDemandee) !== cleCible(existing) ? cibleDemandee : null
+    if (nouvelleCible) Object.assign(data, nouvelleCible)
     if (body.type !== undefined) data.type = body.type
     // D328 — un champ de texte vidé s'enregistre NULL, comme à la création. Le
     // formulaire renvoie « "" » pour tout champ laissé vide : corriger la seule
@@ -73,27 +79,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     if (body.traitement !== undefined) data.traitement = texteOuNull(body.traitement)
     if (body.methodeTraitement !== undefined) data.methodeTraitement = texteOuNull(body.methodeTraitement)
     if (body.produit !== undefined) data.produit = texteOuNull(body.produit)
-    if (body.doseAppliquee !== undefined) data.doseAppliquee = body.doseAppliquee === "" || body.doseAppliquee == null ? null : parseFloat(body.doseAppliquee)
     if (body.uniteDose !== undefined) data.uniteDose = texteOuNull(body.uniteDose)
-    if (body.dar !== undefined) data.dar = body.dar === "" || body.dar == null ? null : parseInt(body.dar)
     if (body.numAMM !== undefined) data.numAMM = texteOuNull(body.numAMM)
     if (body.notes !== undefined) data.notes = body.notes
     // PROMPT 11 LOT D — PBI
     if (body.stadeBBCH !== undefined) data.stadeBBCH = body.stadeBBCH || null
-    if (body.pctOrganesTouches !== undefined) data.pctOrganesTouches = body.pctOrganesTouches == null ? null : parseInt(body.pctOrganesTouches)
     if (body.photoUrl !== undefined) data.photoUrl = body.photoUrl || null
     // DEV3 #1 — Champs réglementaires (arrêté du 4 mai 2017 modifié)
-    if (body.surfaceTraiteeHa !== undefined) data.surfaceTraiteeHa = body.surfaceTraiteeHa == null ? null : parseFloat(body.surfaceTraiteeHa)
-    if (body.volumeBouillieLHa !== undefined) data.volumeBouillieLHa = body.volumeBouillieLHa == null ? null : parseFloat(body.volumeBouillieLHa)
-    if (body.volumeBouillieLTotal !== undefined) data.volumeBouillieLTotal = body.volumeBouillieLTotal == null ? null : parseFloat(body.volumeBouillieLTotal)
-    if (body.temperatureC !== undefined) data.temperatureC = body.temperatureC == null ? null : parseFloat(body.temperatureC)
-    if (body.ventKmh !== undefined) data.ventKmh = body.ventKmh == null ? null : parseFloat(body.ventKmh)
-    if (body.hygrometriePct !== undefined) data.hygrometriePct = body.hygrometriePct == null ? null : parseInt(body.hygrometriePct)
     if (body.pluie24h !== undefined) data.pluie24h = body.pluie24h == null ? null : Boolean(body.pluie24h)
-    if (body.pluie24hMm !== undefined) data.pluie24hMm = body.pluie24hMm == null ? null : parseFloat(body.pluie24hMm)
     if (body.epiPortes !== undefined) data.epiPortes = Array.isArray(body.epiPortes) ? body.epiPortes : []
     if (body.zntRespectee !== undefined) data.zntRespectee = body.zntRespectee == null ? null : Boolean(body.zntRespectee)
-    if (body.zntDistanceM !== undefined) data.zntDistanceM = body.zntDistanceM == null ? null : parseInt(body.zntDistanceM)
     if (body.parcelleId !== undefined) {
       // Clé étrangère revalidée en appartenance (son nom sort au registre phyto).
       const parcelleId = body.parcelleId ? String(body.parcelleId) : null
@@ -106,7 +101,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
           return NextResponse.json({ error: "Données invalides — parcelleId : parcelle non trouvée." }, { status: 400 })
         }
       }
-      data.parcelleId = parcelleId
+      if (parcelleId !== existing.parcelleId) data.parcelleId = parcelleId
     }
     if (body.operateurId !== undefined) {
       // Revue cmvgeltj1 — titulaire ou membre de l'exploitation seulement
@@ -126,6 +121,21 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       if (!body.resolu) {
         data.dateResolution = null
       }
+    }
+
+    // Type ou méthode corrigés : les champs que la nouvelle valeur n'a pas s'en
+    // vont avec elle. L'état d'avant reste dans l'historique du registre.
+    const final = {
+      type: (data.type ?? existing.type) as string,
+      methodeTraitement: ("methodeTraitement" in data ? data.methodeTraitement : existing.methodeTraitement) as string | null,
+    }
+    for (const champ of champsRetires(existing, final)) data[champ] = null
+
+    // Une date à venir déjà enregistrée se corrige sur le reste ; elle ne s'ajoute
+    // pas, et l'observation ne devient pas un traitement fait à cette date.
+    const traite = observationAuRegistre({ ...existing, ...data } as typeof existing)
+    if (apresDemain((data.date as Date | undefined) ?? existing.date) && (data.date || (traite && !observationAuRegistre(existing)))) {
+      return NextResponse.json({ error: traite ? MESSAGE_TRAITEMENT_FUTUR : MESSAGE_OBSERVATION_FUTURE, champ: "date" }, { status: 400 })
     }
 
     // QA cmv2962ey — même règle de forme que les interventions : sept chiffres ou vide.
@@ -152,19 +162,26 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     }
 
     const observation = await prisma.$transaction(async (tx) => {
+      await verrouillerStockCommercial(tx, session!.user.id)
       await controlerVersionFiche(tx, 'observations_sante', obsId, lecture.version, 'Observation')
-      // Contexte du registre figé à nouveau si l'arbre, la parcelle ou la date
+      // Arbres du lot concernés : relus sur la nouvelle cible, sinon seulement s'ils sont saisis.
+      const finale = { ...existing, ...data } as typeof existing
+      if (nouvelleCible || data.date || (existing.lotArbresId && body.effectifConcerne !== undefined)) {
+        const effectif = await chargerCibleObservee(tx, session!.user.id, finale, body.effectifConcerne, finale.date, nouvelleCible ? null : existing.effectifConcerne)
+        if (effectif !== existing.effectifConcerne) data.effectifConcerne = effectif
+      }
+      // Contexte du registre figé à nouveau si la cible, la parcelle ou la date
       // change, ou s'il ne l'a jamais été (revue de conformité du 2026-11-12, C4).
       const apresFusion = { ...existing, ...data } as typeof existing
       const jamaisFige =
         !contexteEstFige(existing)
-      if (observationAuRegistre(apresFusion) && (jamaisFige || "arbreId" in data || "parcelleId" in data || "date" in data)) {
+      if (observationAuRegistre(apresFusion) && (jamaisFige || ["arbreId", "effectifConcerne", "parcelleId", "date"].some((champ) => champ in data))) {
         Object.assign(
           data,
           await chargerContexteRegistre(
             tx,
             session!.user.id,
-            { arbreId: apresFusion.arbreId, parcelleId: apresFusion.parcelleId },
+            { arbreId: apresFusion.arbreId, lotArbresId: apresFusion.lotArbresId, effectifConcerne: apresFusion.effectifConcerne, parcelleId: apresFusion.parcelleId },
             apresFusion.date,
           ),
         )
@@ -175,6 +192,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
         data: avecVersionSiFiche(data, ['resolu', 'dateResolution']),
         include: {
           arbre: { select: { id: true, nom: true, type: true } },
+          lotArbres: { select: SELECT_LOT_CIBLE },
         },
       })
       // Arrêté du 24 décembre 2025, art. 3 : l'état d'avant d'un traitement
@@ -197,6 +215,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     return NextResponse.json(observation)
   } catch (err) {
     if (err instanceof FicheModifieeAilleurs) return err.reponse()
+    if (err instanceof ErreurVerger) return NextResponse.json({ error: err.message, champ: err.champ }, { status: err.status })
     console.error("PUT /api/arbres/observations error:", err)
     return NextResponse.json({ error: "Erreur lors de la modification de l'observation" }, { status: 500 })
   }

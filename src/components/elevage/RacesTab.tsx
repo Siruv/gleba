@@ -47,6 +47,10 @@ import {
 import { useElevageModes } from "@/hooks/use-elevage-modes"
 import { type Filiere } from "@/lib/elevage/filiere"
 import { useFiliereSelection, filiereMatch } from "@/lib/elevage/filiere-context"
+import { choixValable } from "@/lib/saisie/choix-valable"
+import { lireJson } from "@/hooks/use-chargement"
+import { lignesDe } from "@/hooks/use-listes-de-choix"
+import { EchecChargement } from "@/components/verger/EchecChargement"
 
 interface EspeceAnimale {
   id: string
@@ -64,6 +68,8 @@ interface Race {
   partageCommunaute: boolean
 }
 
+const RACE_VIDE = { nom: "", especeAnimaleId: "", partageCommunaute: false }
+
 export function RacesTab() {
   const { toast } = useToast()
   const { data: session } = useSession()
@@ -75,34 +81,34 @@ export function RacesTab() {
   const filiereSel = useFiliereSelection()
   const [especes, setEspeces] = React.useState<EspeceAnimale[]>([])
   const [races, setRaces] = React.useState<Race[]>([])
-  const [filtre, setFiltre] = React.useState("all")
+  const [filtreChoisi, setFiltre] = React.useState("all")
   const [filtreOrigine, setFiltreOrigine] = React.useState<FiltreOrigineValue>("tout")
   const [loading, setLoading] = React.useState(true)
+  const [nonCharge, setNonCharge] = React.useState(false)
   const [avisRace, setAvisRace] = React.useState<Race | null>(null)
   const [showAdd, setShowAdd] = React.useState(false)
-  const [form, setForm] = React.useState({ nom: "", especeAnimaleId: "", partageCommunaute: false })
+  const [form, setForm] = React.useState(RACE_VIDE)
 
+  // Une race ne s'affiche qu'avec son espèce : sans les espèces, la liste
+  // paraissait vide. Les deux se lisent, ou l'écran dit qu'il n'a pas pu.
   const reload = React.useCallback(async () => {
     setLoading(true)
     try {
-      const res = await fetch("/api/elevage/races?avis=1")
-      if (!res.ok) throw new Error("Erreur de chargement")
-      const json = await res.json()
-      setRaces(json.data || [])
+      const [lues, connues] = await Promise.all([
+        lireJson<{ data?: Race[] }>("/api/elevage/races?avis=1"),
+        lireJson<unknown>("/api/elevage/especes-animales"),
+      ])
+      setRaces(lues.data || [])
+      setEspeces(lignesDe<EspeceAnimale>(connues))
+      setNonCharge(false)
     } catch {
-      toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les races" })
+      setNonCharge(true)
     } finally {
       setLoading(false)
     }
-  }, [toast])
+  }, [])
 
-  React.useEffect(() => {
-    fetch("/api/elevage/especes-animales")
-      .then((r) => r.json())
-      .then((res) => setEspeces(Array.isArray(res?.data) ? res.data : Array.isArray(res) ? res : []))
-      .catch(() => {})
-    reload()
-  }, [reload])
+  React.useEffect(() => { void reload() }, [reload])
 
   const referentielActions = useReferentielActions("/api/elevage/races", reload, toast)
 
@@ -113,6 +119,8 @@ export function RacesTab() {
     (e) => filieres.includes((e.filiere || "rente") as Filiere) && filiereMatch(filiereSel, e.filiere)
   )
   const especeIdsVisibles = new Set(especesVisibles.map((e) => e.id))
+  // L'espèce filtrée n'est plus proposée dans l'atelier affiché : toutes les siennes.
+  const filtre = choixValable(especesVisibles, filtreChoisi) || "all"
   const racesVisibles = races.filter((r) => especeIdsVisibles.has(r.especeAnimaleId))
   const parEspece = filtre === "all" ? racesVisibles : racesVisibles.filter((r) => r.especeAnimaleId === filtre)
   const filtered = filtrerParOrigine(parEspece, filtreOrigine, proprietaireId)
@@ -142,7 +150,6 @@ export function RacesTab() {
       }
       toast({ title: "Race ajoutée" })
       setShowAdd(false)
-      setForm({ nom: "", especeAnimaleId: "", partageCommunaute: false })
       reload()
     } catch (e) {
       toast({ variant: "destructive", title: "Erreur", description: e instanceof Error ? e.message : "Erreur" })
@@ -169,7 +176,7 @@ export function RacesTab() {
               ))}
             </SelectContent>
           </Select>
-          <Button type="button" size="sm" onClick={() => setShowAdd(true)}>
+          <Button type="button" size="sm" onClick={() => { setForm(RACE_VIDE); setShowAdd(true) }}>
             <Plus className="mr-1 h-4 w-4" /> Ajouter
           </Button>
         </div>
@@ -179,6 +186,8 @@ export function RacesTab() {
         <FiltreOrigine value={filtreOrigine} onChange={setFiltreOrigine} labelPerso="Mes races" />
         {loading ? (
           <Skeleton className="h-40 w-full" />
+        ) : nonCharge ? (
+          <EchecChargement message="Les races n’ont pas pu être chargées." onReessayer={() => void reload()} />
         ) : filtered.length === 0 ? (
           <p className="text-sm text-muted-foreground">Aucune race pour ce filtre.</p>
         ) : (

@@ -39,10 +39,12 @@ import {
   type ModeleRestaure,
 } from "@/lib/portabilite/referentiels-personnels"
 import { avertissementConservees, avertissementLiensPerdus, LignesRestantes, reecrireLigne, resteTelleQuelle, vientDuCompte } from "@/lib/portabilite/lignes-restantes"
+import { ordreDeCreation } from "@/lib/portabilite/ordre-creation"
 import { sansCoordonneesBancaires } from "@/lib/comptabilite/fournisseur-public"
 import { FUSEAU_PAR_DEFAUT, FUSEAUX_PROPOSES, RETENTION_MESURES_JOURS, SEUIL_MESURES_BRUTES_EXPORT } from "@/lib/capteurs/connecteurs"
 import { marquerAgregatsSansBrut } from "@/lib/capteurs/agregats"
 import { marquerEcartementsManuels } from "@/lib/elevage/attente-lait"
+import { numeroSansPiece, pieceDuDossier } from "@/lib/comptabilite/cle-reglement"
 import { facturesNeesDUneVente } from "@/lib/comptabilite/facture-nee-d-une-vente"
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -107,6 +109,17 @@ const EXCLUDED = new Set<string>([
   // Adhésion à l'exploitation d'un AUTRE compte : un droit d'accès, pas une
   // donnée de ferme. Une sauvegarde ne doit ni le transporter ni le recréer.
   "MembreExploitation",
+  // Abonnement aux notifications d'un navigateur : propre à l'appareil
+  // (`endpoint` unique sur l'instance). Restauré dans un autre compte, il
+  // enverrait à ce navigateur les notifications du compte cible (B12).
+  "PushSubscription",
+  // Accès donnés à des applications extérieures et trace de leurs saisies : une
+  // sauvegarde ne doit ni transporter un accès ni le recréer ailleurs.
+  "ConnexionApplication",
+  "ActionApplication",
+  // Protection de la connexion d'une personne (clé chiffrée, empreintes) : ni à
+  // l'export, ni recréée sur un autre compte, qui se retrouverait enfermé.
+  "DoubleAuthentification",
 ])
 
 /** Référentiels partagés à PK string : ré-importés en upsert par id (préservé).
@@ -569,44 +582,19 @@ interface PendingPatch {
   oldValue: unknown
 }
 
-/** Ordre topologique des modèles owned/child selon leurs FK internes (Kahn). */
+/**
+ * Pièces citées sans clé étrangère par une table en ajout seul : leur nouveau
+ * numéro s'écrit à la création, aucun second passage ne le corrigerait. Une
+ * pièce supprimée avant la sauvegarde garde son ancien numéro, comme repère.
+ */
+const PIECES_CITEES_A_LA_CREATION: Readonly<Record<string, { type: string; champ: string; cibles: Readonly<Record<string, string>> }>> = {
+  RegistrePhytoHistorique: { type: "source", champ: "sourceId", cibles: { intervention: "Intervention", observation_sante: "ObservationSante", operation_arbre: "OperationArbre" } },
+}
+
+/** Modèles owned/child dans l'ordre où leurs lignes se créent (`ordreDeCreation`). */
 function topoOrder(manifest: Map<string, ModelMeta>, models: ModelMeta[]): ModelMeta[] {
-  const names = new Set(models.map((m) => m.name))
-  const indeg = new Map<string, number>()
-  const deps = new Map<string, Set<string>>() // model → modèles dont il dépend
-  for (const m of models) {
-    deps.set(m.name, new Set())
-  }
-  for (const m of models) {
-    for (const r of m.rels) {
-      // dépendance uniquement vers un autre modèle de l'ensemble, hors auto-réf
-      if (names.has(r.targetModel) && r.targetModel !== m.name) {
-        deps.get(m.name)!.add(r.targetModel)
-      }
-    }
-  }
-  for (const m of models) {
-    indeg.set(m.name, deps.get(m.name)!.size)
-  }
-  const queue = models.filter((m) => indeg.get(m.name) === 0).map((m) => m.name)
-  const order: string[] = []
-  while (queue.length) {
-    const n = queue.shift()!
-    order.push(n)
-    for (const m of models) {
-      if (deps.get(m.name)!.has(n)) {
-        deps.get(m.name)!.delete(n)
-        indeg.set(m.name, indeg.get(m.name)! - 1)
-        if (indeg.get(m.name) === 0) queue.push(m.name)
-      }
-    }
-  }
-  // cycles éventuels : on ajoute les modèles restants dans un ordre arbitraire
-  // (leurs FK non résolues seront patchées en second passage)
-  for (const m of models) {
-    if (!order.includes(m.name)) order.push(m.name)
-  }
-  return order.map((n) => manifest.get(n)!).filter(Boolean)
+  const cibles = (m: ModelMeta, nullable: boolean) => m.rels.filter((r) => r.nullable === nullable).map((r) => r.targetModel)
+  return ordreDeCreation(models.map((m) => ({ nom: m.name, requis: [...cibles(m, false), ...Object.values(PIECES_CITEES_A_LA_CREATION[m.name]?.cibles ?? {})], facultatifs: cibles(m, true) }))).map((nom) => manifest.get(nom)!)
 }
 
 /**
@@ -673,7 +661,7 @@ export class ErreurCompteDejaRempli extends Error {
  * (ses réglages, son abonnement et son exploitation ne comptent pas).
  */
 export const MODELES_FERME_SAISIE = [
-  "planche", "culture", "recolte", "arbre", "animal", "lotAnimaux",
+  "planche", "culture", "recolte", "arbre", "lotArbres", "animal", "lotAnimaux",
   "facture", "venteManuelle", "depenseManuelle", "client",
 ] as const
 // Pas de fournisseur ici : c'est un référentiel partagé, sans `userId`. Le
@@ -1071,6 +1059,11 @@ export async function importAccount(
           createData.articleStockId = meta.name === 'MouvementStockCommercial' ? `archive:${row.articleStockId}` : null
           if (meta.name !== 'MouvementStockCommercial') createData.articleStockType = null
         }
+        const citee = PIECES_CITEES_A_LA_CREATION[meta.name]
+        if (citee) {
+          const nouveau = idMap.get(citee.cibles[String(row[citee.type])])?.get(row[citee.champ])
+          if (nouveau !== undefined) createData[citee.champ] = nouveau
+        }
         // Résolution des FK. Les FK différées (référence en avant / cycle /
         // auto-référence) sont mises à null puis reconnectées en 2e passage.
         const deferredForRow: { fkField: string; targetModel: string; oldValue: unknown }[] = []
@@ -1248,6 +1241,7 @@ export async function importAccount(
       production_bois: 'ProductionBois', abattage: 'Abattage', achat_animal: 'LotAnimaux',
       achat_animal_individuel: 'Animal', consommation_aliment: 'ConsommationAliment',
       soin_animal: 'SoinAnimal', fertilisation: 'Fertilisation', intervention: 'Intervention',
+      intervention_travail: 'Intervention',
       campagne_plantation: 'CampagnePlantation', operation_arbre: 'OperationArbre',
     }
     const miroirsRemappes: { delegate: string; pk: unknown; sourceId: unknown }[] = []
@@ -1262,6 +1256,7 @@ export async function importAccount(
     // Libérer les anciennes clés avant d'appliquer une permutation d'IDs.
     for (const m of miroirsRemappes) await delegue(tx, m.delegate).update({ where: { id: m.pk }, data: { sourceId: null } })
     for (const m of miroirsRemappes) await delegue(tx, m.delegate).update({ where: { id: m.pk }, data: { sourceId: m.sourceId } })
+    const piecesDossiers = new Map((data.DossierReglement ?? []).map((d) => [d.id, String(d.referencePiece)]))
     for (const row of data.CibleReglement ?? []) {
       const pk = idMap.get('CibleReglement')?.get(row.id)
       if (pk === undefined) continue
@@ -1280,6 +1275,10 @@ export async function importAccount(
         cle = type === 'Facture' ? 'facture:' + reference : (type === 'VenteManuelle' ? 'vente' : 'depense') + ':manuel:' + reference
       }
       await delegue(tx, 'cibleReglement').update({ where: { id: pk }, data: { cle, ...(reference !== undefined ? { reference: String(reference) } : {}) } })
+      // Sans pièce saisie, le dossier porte le numéro de sa vente ou de sa dépense : il suit le nouveau.
+      const ancienne = { cle: ancienneCle, type, reference: String(row.reference) }
+      if (reference !== undefined && pieceDuDossier({ referencePiece: piecesDossiers.get(row.dossierId) ?? "", cibles: [ancienne] }) === numeroSansPiece(ancienneCle, ancienne.reference))
+        await tx.dossierReglement.updateMany({ where: { userId, cibles: { some: { id: String(pk) } } }, data: { referencePiece: numeroSansPiece(cle, String(reference)) } })
     }
     // Lignes gardées avec leurs propres valeurs : la culture ou la planche qu'elles
     // citent est revenue sous un nouveau numéro.

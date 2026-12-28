@@ -12,6 +12,7 @@ import { useDevise } from "@/hooks/use-devise"
 
 import { BesoinsBoutique } from "@/components/elevage/BesoinsBoutique"
 import * as React from "react"
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
 import { ReglementsDialog } from "@/components/comptabilite/ReglementsDialog"
 import Link from "next/link"
 import { ChampsEncaissement } from "@/components/comptabilite/ChampsEncaissement"
@@ -33,6 +34,7 @@ import {
   Milk,
   Euro,
   Flower2,
+  Trash2,
 } from "lucide-react"
 import { LaitSubTab } from "./LaitSubTab"
 import { SelecteurPeriodeExercice, parametreAnnee, type PeriodeListe } from "./SelecteurPeriodeExercice"
@@ -61,16 +63,22 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { AnimalCombobox, type AnimalOption } from "@/components/elevage/AnimalCombobox"
 import { useToast } from "@/hooks/use-toast"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import { messageConflitDialogue, refusDansDialogue, useVersionFiche } from "@/hooks/use-version-fiche"
 import { oeufsAttendusJour } from "@/lib/elevage/taux-ponte"
 import { labelStatutLot, labelUnite } from "@/lib/elevage/labels"
 import { confirmDialog } from "@/lib/global-dialog"
 import { envoyerAvecConfirmationLait } from "@/lib/elevage/confirmation-lait"
-import { symboleDevise, formatMontantDevise, todayLocalISO, formatNombre } from '@/lib/format-utils'
+import { symboleDevise, formatMontantDevise, demainLocalISO, todayLocalISO, formatNombre } from '@/lib/format-utils'
+import { estAbattable, motifCarcasseTropLourde } from '@/lib/elevage/abattage-regles'
+import { SuiteListe } from '@/components/ui/suite-liste'
+import { PAS_LISTE } from '@/lib/api/plafond-liste'
 import { tauxTvaVenteProduitParDefaut } from '@/lib/elevage/produits-ruche'
-import { jourCivilStocke } from '@/lib/jour-civil'
-import { exigerReponse, LISTE_NON_CHARGEE } from "@/lib/elevage/liste-non-chargee"
+import { jourCivilStocke, jourAffiche } from '@/lib/jour-civil'
+import { exigerReponse, LISTE_NON_CHARGEE, listeVide } from "@/lib/elevage/liste-non-chargee"
 import { rangeeAilleurs } from "@/lib/rangement-annee"
+import { nomAnimal, nomLot } from "@/lib/elevage/cible"
 
 // ============================================================
 // Composant principal
@@ -291,11 +299,15 @@ interface PonteStats {
 }
 
 function OeufsSubTab({ year }: { year?: number } = {}) {
+  const peutEcrire = usePeutEcrire()
   const effectiveYear = year ?? new Date().getFullYear()
   const { toast } = useToast()
   const [isLoading, setIsLoading] = React.useState(true)
   const [productions, setProductions] = React.useState<Production[]>([])
+  const [limite, setLimite] = React.useState(PAS_LISTE)
+  const [totalLignes, setTotalLignes] = React.useState(0)
   const [nonCharge, setNonCharge] = React.useState(false)
+  const [lecturesRatees, setLecturesRatees] = React.useState<string[]>([])
   const [lots, setLots] = React.useState<LotVolaille[]>([])
   const [stats, setStats] = React.useState<OeufsStats | null>(null)
   const [stockOeufs, setStockOeufs] = React.useState<StockOeufs | null>(null)
@@ -350,7 +362,9 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
     notes: "",
   })
 
+  const derniereDemande = useDerniereDemande()
   const fetchData = React.useCallback(async () => {
+    const actuelle = derniereDemande()
     setIsLoading(true)
     try {
       // DEV2 #3 — `?annee={year}` cohérent avec le Dashboard
@@ -360,19 +374,24 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
       // l'utilisateur ; le tri remonte les actifs en premier, puis les
       // terminés/réformés avec un indicateur de statut visible.
       const [prodRes, lotsRes, statsRes, stockRes] = await Promise.all([
-        fetch(`/api/elevage/production-oeufs?limit=500&annee=${effectiveYear}`),
+        fetch(`/api/elevage/production-oeufs?limit=${limite}&annee=${effectiveYear}`),
         fetch('/api/elevage/lots'),
         fetch(`/api/elevage/stats?annee=${effectiveYear}`),
         fetch('/api/elevage/stock-oeufs'),
       ])
+      if (!actuelle()) return
+      setLecturesRatees([...(lotsRes.ok ? [] : ["lots de ponte"]), ...(statsRes.ok ? [] : ["taux de ponte"])])
 
       if (prodRes.ok) {
         const result = await prodRes.json()
+        if (!actuelle()) return
         setProductions(result.data)
+        setTotalLignes(result.meta?.total ?? result.data.length)
         setStats(result.stats)
       }
       if (lotsRes.ok) {
         const result = await lotsRes.json()
+        if (!actuelle()) return
         // Bug testeur 2026-05-31 — la dropdown proposait des lots terminés
         // (statut != 'actif') et affichait alors un effectif périmé, ce qui
         // produisait un « taux de collecte 116 % » impossible. On restreint
@@ -392,6 +411,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
       }
       if (statsRes.ok) {
         const result = await statsRes.json()
+        if (!actuelle()) return
         if (result.stats?.stockOeufs !== undefined) {
           setStockOeufs({
             stockNet: result.stats.stockOeufs,
@@ -408,19 +428,22 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
         })
       }
       if (stockRes.ok) {
-        setStockTrace(await stockRes.json())
+        const lu = await stockRes.json()
+        if (!actuelle()) return
+        setStockTrace(lu)
       }
       exigerReponse(prodRes)
       setNonCharge(false)
     } catch {
+      if (!actuelle()) return
       setProductions([])
       setStats(null)
       setNonCharge(true)
       toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les données" })
     } finally {
-      setIsLoading(false)
+      if (actuelle()) setIsLoading(false)
     }
-  }, [toast, effectiveYear])
+  }, [toast, effectiveYear, limite, derniereDemande])
 
   React.useEffect(() => { fetchData() }, [fetchData])
 
@@ -486,7 +509,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
     versionLigne.retenir(prod)
     setFormData({
       lotId: prod.lot?.id ? prod.lot.id.toString() : "",
-      date: prod.date.split('T')[0],
+      date: jourCivilStocke(prod.date) ?? "",
       quantite: prod.quantite.toString(),
       casses: (prod.casses ?? 0).toString(),
       sales: (prod.sales ?? 0).toString(),
@@ -814,14 +837,14 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                   return ok ? "text-green-600" : moyen ? "text-amber-600" : "text-red-600"
                 })()}`}
               >
-                {ponte.tauxPonte != null ? `${ponte.tauxPonte} %` : '—'}
+                {ponte.tauxPonte != null ? `${formatNombre(ponte.tauxPonte, 3)} %` : '—'}
               </CardTitle>
             </CardHeader>
             <CardContent className="pb-3 px-4">
               <p className="text-xs text-muted-foreground">
                 {[
                   'moyenne sur 7 jours',
-                  ponte.tauxPonteSaisonAttendu != null ? `attendu ~${ponte.tauxPonteSaisonAttendu} %` : null,
+                  ponte.tauxPonteSaisonAttendu != null ? `attendu ~${formatNombre(ponte.tauxPonteSaisonAttendu, 3)} %` : null,
                   ponte.nbPondeuses > 0 ? `${ponte.nbPondeuses} pondeuses` : null,
                 ].filter(Boolean).join(' · ')}
               </p>
@@ -832,7 +855,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
 
       {/* Actions */}
       <div className="flex items-center justify-end gap-2">
-        <Button variant="outline" size="sm" onClick={fetchData}>
+        <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
           <RefreshCw className="h-4 w-4" />
         </Button>
         <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) resetForm() }}>
@@ -844,7 +867,8 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
               <DialogTitle>{editingId ? "Modifier la collecte" : "Nouvelle production"}</DialogTitle>
               <DialogDescription>{editingId ? `Édition de la collecte #${editingId}` : "Enregistrer la collecte du jour"}</DialogDescription>
             </DialogHeader>
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} onChange={() => setProductionSubmitError(null)} className="space-y-4">
+              <ListesNonLues listes={{ nonLues: lecturesRatees, enCours: isLoading, reessayer: () => void fetchData() }} suite="" />
               <div className="space-y-2">
                 <Label>Lot de pondeuses *</Label>
                 <Select
@@ -867,7 +891,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
                   <Label>Date</Label>
-                  <Input name="date" type="date" value={formData.date} onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))} />
+                  <Input name="date" type="date" required value={formData.date} onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))} />
                 </div>
                 <div className="space-y-2">
                   <Label>Nombre d&apos;œufs *</Label>
@@ -931,7 +955,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                   // long débordait à gauche du dialogue.
                   <p role="alert" className="min-w-0 basis-full break-words text-sm text-red-600 sm:mr-auto sm:basis-auto">{productionSubmitError}</p>
                 )}
-                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)} disabled={isSubmittingProd}>Annuler</Button>
+                <Button type="button" variant="outline" onClick={() => { setIsDialogOpen(false); resetForm() }} disabled={isSubmittingProd}>Annuler</Button>
                 {/* Bug feedback testeur 2026-05-26 (cmploo6ye) — désactiver
                     le bouton pendant l'envoi pour éviter un double POST qui
                     crée une ligne fantôme. */}
@@ -972,7 +996,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                   <SelectContent>
                     {stockTrace?.data.map((lot) => (
                       <SelectItem key={lot.id} value={lot.id.toString()}>
-                        {new Date(lot.datePonte).toLocaleDateString("fr-FR")} · {lot.lot?.nom || `Collecte #${lot.id}`} · {lot.restant} restant(s)
+                        {jourAffiche(lot.datePonte)} · {lot.lot?.nom || `Collecte #${lot.id}`} · {lot.restant} restant(s)
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1005,6 +1029,9 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                 <Label>Date *</Label>
                 <Input
                   type="date"
+                  required
+                  max={todayLocalISO()}
+                  aria-label="Date de la sortie"
                   value={sortieForm.date}
                   onChange={(event) => setSortieForm((form) => ({ ...form, date: event.target.value }))}
                 />
@@ -1076,7 +1103,7 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                   const n = stockTrace.stats.aVenir ?? 0
                   const pontes = stockTrace.pontesFutures ?? []
                   const detail = pontes.length > 0
-                    ? ` (${pontes.length > 1 ? "pontes du" : "ponte du"} ${pontes.map((p) => `${new Date(p.datePonte).toLocaleDateString("fr-FR")}${p.lot ? ` · ${p.lot.nom}` : ""}`).join(", ")})`
+                    ? ` (${pontes.length > 1 ? "pontes du" : "ponte du"} ${pontes.map((p) => `${jourAffiche(p.datePonte)}${p.lot ? ` · ${p.lot.nom}` : ""}`).join(", ")})`
                     : ""
                   return `${n} œuf${n > 1 ? "s" : ""} daté${n > 1 ? "s" : ""} après aujourd’hui ${n > 1 ? "ne sont" : "n’est"} pas compté${n > 1 ? "s" : ""} dans le stock${detail}. Vérifiez la date de ${pontes.length > 1 ? "ces collectes" : "cette collecte"}.`
                 })()}
@@ -1097,11 +1124,11 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                 <TableBody>
                   {stockTrace.data.map((lot) => (
                     <TableRow key={lot.id}>
-                      <TableCell>{new Date(lot.datePonte).toLocaleDateString("fr-FR")}</TableCell>
+                      <TableCell>{jourAffiche(lot.datePonte)}</TableCell>
                       <TableCell>{lot.lot?.nom || `Collecte #${lot.id}`}</TableCell>
                       <TableCell className="text-right font-semibold">{lot.restant}</TableCell>
-                      <TableCell>{lot.statut === "bloque_attente_veto" ? "-" : new Date(lot.limiteVente).toLocaleDateString("fr-FR")}</TableCell>
-                      <TableCell>{new Date(lot.dcr).toLocaleDateString("fr-FR")}</TableCell>
+                      <TableCell>{lot.statut === "bloque_attente_veto" ? "-" : jourAffiche(lot.limiteVente)}</TableCell>
+                      <TableCell>{jourAffiche(lot.dcr)}</TableCell>
                       <TableCell>
                         <Badge className={statutStock[lot.statut].className}>{statutStock[lot.statut].label}</Badge>
                         {/* Ticket cmv9dy2ow — « vendables dès le 14/10 » sur des
@@ -1154,8 +1181,8 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
               <TableBody>
                 {productions.map((prod) => (
                   <TableRow key={prod.id}>
-                    <TableCell>{new Date(prod.date).toLocaleDateString('fr-FR')}</TableCell>
-                    <TableCell>{prod.lot?.nom || prod.animal?.nom || '-'}</TableCell>
+                    <TableCell>{jourAffiche(prod.date)}</TableCell>
+                    <TableCell>{prod.lot ? nomLot(prod.lot) : prod.animal ? nomAnimal(prod.animal) : '-'}</TableCell>
                     <TableCell className="text-right font-bold">{prod.quantite}</TableCell>
                     <TableCell className="text-right text-red-600">{prod.casses || 0}</TableCell>
                     <TableCell className="text-right text-orange-600">{prod.sales || 0}</TableCell>
@@ -1163,20 +1190,21 @@ function OeufsSubTab({ year }: { year?: number } = {}) {
                     <TableCell className="text-muted-foreground text-sm max-w-[200px] truncate">{prod.notes || '-'}</TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1 justify-end">
-                        <Button variant="ghost" size="sm" onClick={() => handleEdit(prod)} title="Modifier" className="text-slate-600 hover:text-slate-900">
+                        <Button variant="ghost" size="sm" onClick={() => handleEdit(prod)} title="Modifier" aria-label={`Modifier la collecte du ${jourAffiche(prod.date)}`} className="text-slate-600 hover:text-slate-900">
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>
-                        <Button variant="ghost" size="sm" onClick={() => setDeletingId(prod.id)} className="text-red-600 hover:text-red-700" title="Supprimer">&times;</Button>
+                        <Button variant="ghost" size="sm" disabled={!peutEcrire} onClick={() => setDeletingId(prod.id)} className="text-red-600 hover:text-red-700" title="Supprimer" aria-label={`Supprimer la collecte du ${jourAffiche(prod.date)}`}>&times;</Button>
                       </div>
                     </TableCell>
                   </TableRow>
                 ))}
                 {productions.length === 0 && (
-                  <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : 'Aucune production enregistrée'}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={8} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : listeVide('Aucune production enregistrée', { annee: effectiveYear })}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
           )}
+          {!isLoading && <SuiteListe affichees={productions.length} total={totalLignes} nom="collectes" onSuite={() => setLimite((n) => n + PAS_LISTE)} />}
         </CardContent>
       </Card>
 
@@ -1253,12 +1281,17 @@ interface Vente extends PieceAvecDevise {
   resteAPayer?: number | null
   modeReglement?: string | null
   factureId?: number | null
+  /** Lot de cave vendu ; absent d'anciennes ventes de fromage, qui restent corrigeables. */
+  lotFromageId?: string | null
   tauxTVA: number
   notes: string | null
 }
 
 // Libellés partagés avec la page Économie (src/lib/elevage/types-vente.ts).
 const TYPE_LABELS = TYPES_VENTE_LABELS
+/** Ligne visée par « Modifier » et « Supprimer », pour le lecteur d'écran. */
+const sujetVente = (v: Vente) =>
+  `la vente du ${jourAffiche(v.date)}, ${v.description || TYPE_LABELS[v.type] || v.type}`
 
 const TYPE_VENTE_UNITE_DEFAUT: Record<string, string> = {
   oeufs: "douzaine",
@@ -1282,6 +1315,7 @@ const estCessionGratuite = (notes: string | null | undefined) =>
   (notes ?? '').startsWith(PREFIXE_CESSION_GRATUITE)
 
 function VentesSubTab({ year }: { year?: number } = {}) {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
   const symbole = devise === null ? "—" : symboleDevise(devise)
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
@@ -1293,11 +1327,14 @@ function VentesSubTab({ year }: { year?: number } = {}) {
   const anneeExercice = year ?? new Date().getFullYear()
   const [periode, setPeriode] = React.useState<PeriodeListe>("exercice")
   const [ventes, setVentes] = React.useState<Vente[]>([])
+  const [limite, setLimite] = React.useState(PAS_LISTE)
+  const [totalLignes, setTotalLignes] = React.useState(0)
   const [nonCharge, setNonCharge] = React.useState(false)
   const [stats, setStats] = React.useState<{ totalVentes: number; nbVentes: number } | null>(null)
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
   // QA 2026-05-15 — édition par ligne
   const [editingId, setEditingId] = React.useState<number | null>(null)
+  const [lotFromageId, setLotFromageId] = React.useState<string | null>(null)
   // Version de la ligne ouverte en modification (refus si elle a changé ailleurs).
   const versionLigne = useVersionFiche()
   const [isSubmittingVente, setIsSubmittingVente] = React.useState(false)
@@ -1332,11 +1369,15 @@ function VentesSubTab({ year }: { year?: number } = {}) {
       .catch(() => { animauxChargesRef.current = false })
   }, [formData.type, editingId])
 
+  // Fromage vendu depuis la cave : la sortie de stock suit la vente d'origine.
+  const venteDeCave = editingId !== null && formData.type === "fromage" && lotFromageId !== null
+
   const handleEdit = (v: Vente) => {
     setEditingId(v.id)
+    setLotFromageId(v.lotFromageId ?? null)
     versionLigne.retenir(v)
     setFormData({
-      date: v.date.split('T')[0],
+      date: jourCivilStocke(v.date) ?? "",
       type: v.type,
       description: v.description ?? "",
       quantite: v.quantite.toString(),
@@ -1366,11 +1407,12 @@ function VentesSubTab({ year }: { year?: number } = {}) {
     const numero = ++demandeVentes.current
     if (squelette) setIsLoading(true)
     try {
-      const response = await fetch(`/api/elevage/ventes?limit=500&${parametreAnnee(periode, anneeExercice)}`)
+      const response = await fetch(`/api/elevage/ventes?limit=${limite}&${parametreAnnee(periode, anneeExercice)}`)
       exigerReponse(response)
       const result = await response.json()
       if (numero !== demandeVentes.current) return
       setVentes(result.data)
+      setTotalLignes(result.meta?.total ?? result.data.length)
       setStats(result.stats)
       setNonCharge(false)
     } catch {
@@ -1385,7 +1427,7 @@ function VentesSubTab({ year }: { year?: number } = {}) {
     } finally {
       if (numero === demandeVentes.current) setIsLoading(false)
     }
-  }, [toast, periode, anneeExercice])
+  }, [toast, periode, anneeExercice, limite])
   const fetchData = React.useCallback(() => lireVentes(true), [lireVentes])
   const relireApresReglement = React.useCallback(() => { void lireVentes(false) }, [lireVentes])
 
@@ -1512,15 +1554,17 @@ function VentesSubTab({ year }: { year?: number } = {}) {
       }
       // Montant enregistré par le serveur, pas un second calcul (FB-5WCAQ8).
       const total = typeof json?.data?.prixTotal === "number" ? json.data.prixTotal : arrondiEuros(quantiteLue * prixLu)
+      // Review caprin 2026-07-22 — alerte délai d'attente lait sur vente de lait cru,
+      // dans le même message : un second remplacerait la confirmation.
       toast({
-        title: "Vente enregistrée",
+        title: json?.warning ? "Vente enregistrée, à vérifier" : "Vente enregistrée",
         description: [
+          json?.warning,
           `${formData.cessionGratuite ? "Cession à titre gratuit" : formatMontant(total)}.`,
-          periode === "exercice" && rangeeAilleurs(formData.date, anneeExercice),
+          (periode === "exercice" && rangeeAilleurs(formData.date, anneeExercice)) || plusBasDansLaListe(ventes, totalLignes, formData.date),
         ].filter(Boolean).join(" "),
+        ...(json?.warning ? { variant: "destructive" as const, duration: 30_000 } : {}),
       })
-      // Review caprin 2026-07-22 — alerte délai d'attente lait sur vente de lait cru.
-      if (json?.warning) toast({ variant: "destructive", title: "Attention lait", description: json.warning })
       // Ticket cmsog7lrc — l'animal vendu n'est plus actif : la liste sera rechargée.
       if (!isEdit && formData.type === 'animal_vivant') animauxChargesRef.current = false
       setIsDialogOpen(false)
@@ -1580,7 +1624,7 @@ function VentesSubTab({ year }: { year?: number } = {}) {
       {/* Actions */}
       <div className="flex flex-wrap items-center justify-end gap-2">
         <SelecteurPeriodeExercice annee={anneeExercice} periode={periode} onChange={setPeriode} libelle="Période des ventes affichées" />
-        <Button variant="outline" size="sm" onClick={fetchData}>
+        <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
           <RefreshCw className="h-4 w-4" />
         </Button>
         <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) resetForm() }}>
@@ -1593,15 +1637,22 @@ function VentesSubTab({ year }: { year?: number } = {}) {
               <DialogDescription>{editingId ? `Édition de la vente #${editingId}` : "Productions animales et produits de la ruche"}</DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
+              {venteDeCave && (
+                <p className="rounded-md border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+                  Ce fromage est sorti de la cave avec cette vente : sa quantité et son unité ne se corrigent pas ici. Annulez la vente, puis ressaisissez-la dans{" "}
+                  <Link className="font-medium underline" href="/elevage?tab=production&sub=cave">Lait → Cave</Link>. La date, le prix, le client et le règlement se corrigent ici.
+                </p>
+              )}
               <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <Label>Date</Label>
-                  <Input type="date" value={formData.date} onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))} />
+                  <Label htmlFor="vente-date">Date</Label>
+                  {/* Une vente déjà datée plus loin reste modifiable : le serveur ne refuse qu'un jour changé. */}
+                  <Input id="vente-date" type="date" required max={editingId === null ? demainLocalISO() : undefined} value={formData.date} onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))} />
                 </div>
                 <div className="space-y-2">
                   <Label>Type *</Label>
                   {/* Ticket cms1vqsqu — quitter « Animal vivant » décoche la cession gratuite. */}
-                  <Select value={formData.type} disabled={editingId !== null} onValueChange={(v) => setFormData(f => ({
+                  {venteDeCave ? <Input aria-label="Type" value={TYPE_LABELS[formData.type] ?? formData.type} disabled /> : <Select value={formData.type} disabled={editingId !== null} onValueChange={(v) => setFormData(f => ({
                     ...f,
                     type: v,
                     unite: TYPE_VENTE_UNITE_DEFAUT[v] ?? f.unite,
@@ -1624,8 +1675,8 @@ function VentesSubTab({ year }: { year?: number } = {}) {
                       <SelectItem value="autre_ruche">Autre produit de la ruche</SelectItem>
                       <SelectItem value="autre">Autre</SelectItem>
                     </SelectContent>
-                  </Select>
-                  {editingId !== null && <p className="text-xs text-muted-foreground">Pour changer le type de produit, annulez cette vente puis saisissez une nouvelle vente.</p>}
+                  </Select>}
+                  {editingId !== null && !venteDeCave && <p className="text-xs text-muted-foreground">Pour changer le type de produit, annulez cette vente puis saisissez une nouvelle vente.</p>}
                 </div>
               </div>
               <div className="space-y-2">
@@ -1635,11 +1686,11 @@ function VentesSubTab({ year }: { year?: number } = {}) {
               <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
                 <div className="space-y-2">
                   <Label>Quantité *</Label>
-                  <ChampDecimal name="quantite" value={formData.quantite} onValeur={(v) => setFormData(f => ({ ...f, quantite: v }))} />
+                  <ChampDecimal name="quantite" value={formData.quantite} disabled={venteDeCave} onValeur={(v) => setFormData(f => ({ ...f, quantite: v }))} />
                 </div>
                 <div className="space-y-2">
                   <Label>Unité *</Label>
-                  <Select value={formData.unite} onValueChange={(v) => setFormData(f => ({ ...f, unite: v }))}>
+                  {venteDeCave ? <Input aria-label="Unité" value={formData.unite} disabled /> : <Select value={formData.unite} onValueChange={(v) => setFormData(f => ({ ...f, unite: v }))}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value="unite">Unité</SelectItem>
@@ -1648,7 +1699,7 @@ function VentesSubTab({ year }: { year?: number } = {}) {
                       <SelectItem value="g">g</SelectItem>
                       <SelectItem value="L">Litre</SelectItem>
                     </SelectContent>
-                  </Select>
+                  </Select>}
                 </div>
                 <div className="space-y-2">
                   <Label>Prix unit. *</Label>
@@ -1661,7 +1712,7 @@ function VentesSubTab({ year }: { year?: number } = {}) {
                     id="vente-taux-tva"
                     min="0"
                     max="100"
-                    step="0.1"
+                    step="any"
                     required
                     value={formData.tauxTVA}
                     onChange={(e) => setFormData(f => ({ ...f, tauxTVA: e.target.value }))}
@@ -1731,7 +1782,7 @@ function VentesSubTab({ year }: { year?: number } = {}) {
                 onChange={(changement) => setFormData(f => ({ ...f, ...changement }))}
               />
               <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Annuler</Button>
+                <Button type="button" variant="outline" onClick={() => { setIsDialogOpen(false); resetForm() }}>Annuler</Button>
                 {/* Ticket cmsog7lrc — pas de soumission sans animal pour ce type. */}
                 <Button type="submit" disabled={isSubmittingVente || (editingId === null && formData.type === 'animal_vivant' && !formData.animalId)}>
                   {isSubmittingVente ? "Enregistrement..." : editingId ? "Mettre à jour" : "Enregistrer"}
@@ -1765,10 +1816,10 @@ function VentesSubTab({ year }: { year?: number } = {}) {
               <TableBody>
                 {ventes.map((vente) => (
                   <TableRow key={vente.id}>
-                    <TableCell>{new Date(vente.date).toLocaleDateString('fr-FR')}</TableCell>
+                    <TableCell>{jourAffiche(vente.date)}</TableCell>
                     <TableCell><Badge variant="outline">{TYPE_LABELS[vente.type] || vente.type}</Badge></TableCell>
                     <TableCell>{vente.description || '-'}</TableCell>
-                    <TableCell className="text-right">{vente.quantite} {labelUnite(vente.unite)}</TableCell>
+                    <TableCell className="text-right">{formatNombre(vente.quantite, 3)} {labelUnite(vente.unite)}</TableCell>
                     <TableCell className="text-right">{formatMontantPiece(vente.prixUnitaire, vente, devise)}</TableCell>
                     <TableCell className="text-right font-bold text-green-600">{formatMontantPiece(vente.prixTotal, vente, devise)}</TableCell>
                     <TableCell>{vente.client || '-'}</TableCell>
@@ -1783,20 +1834,21 @@ function VentesSubTab({ year }: { year?: number } = {}) {
                     <TableCell>
                       <div className="flex items-center gap-1 justify-end">
                         {vente.prixTotal > 0 && <ReglementsDialog type={vente.factureId ? "Facture" : "VenteProduit"} id={vente.factureId ?? vente.id} onChange={relireApresReglement} />}
-                        {vente.factureId ? <Link href="/comptabilite/factures" className="text-xs underline">Suivre la facture</Link> : <Button variant="ghost" size="sm" onClick={() => handleEdit(vente)} title="Modifier" className="text-slate-600 hover:text-slate-900">
+                        {vente.factureId ? <Link href={`/comptabilite/factures?id=${vente.factureId}`} className="text-xs underline">Suivre la facture</Link> : <Button variant="ghost" size="sm" onClick={() => handleEdit(vente)} title="Modifier" aria-label={`Modifier ${sujetVente(vente)}`} className="text-slate-600 hover:text-slate-900">
                           <Pencil className="h-3.5 w-3.5" />
                         </Button>}
-                        <Button variant="ghost" size="sm" onClick={() => handleDelete(vente.id)} className="text-red-600 hover:text-red-700" title="Supprimer">&times;</Button>
+                        <Button variant="ghost" size="sm" disabled={!peutEcrire} onClick={() => handleDelete(vente.id)} className="text-red-600 hover:text-red-700" title="Supprimer" aria-label={`Supprimer ${sujetVente(vente)}`}>&times;</Button>
                       </div>
                     </TableCell>
                   </TableRow>
                 ))}
                 {ventes.length === 0 && (
-                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : 'Aucune vente enregistrée'}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : listeVide('Aucune vente enregistrée', { annee: periode === 'exercice' && anneeExercice })}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
           )}
+          {!isLoading && <SuiteListe affichees={ventes.length} total={totalLignes} nom="ventes" onSuite={() => setLimite((n) => n + PAS_LISTE)} />}
         </CardContent>
       </Card>
     </div>
@@ -1819,6 +1871,7 @@ interface Abattage {
   prixVente: number | null
   lieu: string | null
   nEtablissementDestination?: string | null
+  factureId?: number | null
   notes: string | null
   animal: { id: number; nom: string; identifiant: string; race: string; especeAnimale: { id: string; nom: string; couleur: string | null } } | null
   lot: { id: number; nom: string; especeAnimale: { id: string; nom: string; couleur: string | null } } | null
@@ -1826,8 +1879,14 @@ interface Abattage {
 
 // `effectifCollectif` (têtes anonymes, plafond d'un abattage de lot) est servi
 // par GET /api/elevage/lots ; repli sur le compteur stocké pour un lot non enrichi.
-interface LotActif { id: number; nom: string | null; quantiteActuelle: number; effectifCollectif?: number; especeAnimale: { nom: string } }
+interface LotActif { id: number; nom: string | null; quantiteActuelle: number; effectifCollectif?: number; especeAnimale: { id: string; nom: string; production?: string | null; productions?: string[] | null } }
 const partCollectiveLotActif = (lot: LotActif) => lot.effectifCollectif ?? lot.quantiteActuelle
+
+/** Ligne enregistrée plus ancienne que la dernière affichée : dire où elle est, sinon on la croit perdue et on la ressaisit. */
+const plusBasDansLaListe = (lignes: { date: string }[], total: number, jour: string) =>
+  total > lignes.length && lignes.length > 0 && jour < (jourCivilStocke(lignes[lignes.length - 1].date) ?? "")
+    ? "Elle est plus ancienne que les lignes affichées : « Afficher plus », au bas de la liste, la montre."
+    : null
 
 const DEST_LABELS: Record<string, string> = {
   auto_consommation: "Auto-consommation",
@@ -1835,11 +1894,17 @@ const DEST_LABELS: Record<string, string> = {
   don: "Don",
 }
 
+/** Sujet d'un abattage, dans la liste, sa fiche et la question d'annulation. */
+const sujetAbattage = (a: Pick<Abattage, "lot" | "animal">) =>
+  a.lot ? nomLot(a.lot) : a.animal ? nomAnimal(a.animal) : "fiche supprimée"
+const jourAbattage = (a: Pick<Abattage, "date">) => jourAffiche(a.date)
+
 function getEspeceFromAbattage(a: Abattage): { id: string; nom: string; couleur: string | null } | null {
   return a.lot?.especeAnimale || a.animal?.especeAnimale || null
 }
 
 function AbattagesSubTab({ year }: { year?: number } = {}) {
+  const peutEcrire = usePeutEcrire()
   const devise = useDevise()
   const formatMontant = (value: number) => devise === null ? "—" : formatMontantDevise(value, devise)
   const { toast } = useToast()
@@ -1850,10 +1915,14 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
   const anneeExercice = year ?? new Date().getFullYear()
   const [periode, setPeriode] = React.useState<PeriodeListe>("exercice")
   const [abattages, setAbattages] = React.useState<Abattage[]>([])
+  const [totaux, setTotaux] = React.useState<{ totalAnimaux: number; poidsVifTotal: number; poidsCarcasseTotal: number; revenusVente: number } | null>(null)
+  const [limite, setLimite] = React.useState(PAS_LISTE)
+  const [totalLignes, setTotalLignes] = React.useState(0)
   const [nonCharge, setNonCharge] = React.useState(false)
+  const [lecturesRatees, setLecturesRatees] = React.useState<string[]>([])
   const [lots, setLots] = React.useState<LotActif[]>([])
   const [isDialogOpen, setIsDialogOpen] = React.useState(false)
-  const [especeFilter, setEspeceFilter] = React.useState<Set<string>>(new Set())
+  const [especesChoisies, setEspeceFilter] = React.useState<Set<string>>(new Set())
   // QA 2026-05-15 — édition par ligne
   const [editingId, setEditingId] = React.useState<number | null>(null)
   // Version de la ligne ouverte en modification (refus si elle a changé ailleurs).
@@ -1865,6 +1934,11 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
     poidsVif: "", poidsCarcasse: "", destination: "auto_consommation", prixVente: "", lieu: "", notes: "",
     nEtablissementDestination: "",
   })
+
+  const [annulationEnCours, setAnnulationEnCours] = React.useState<number | null>(null)
+  // Le lot d'un abattage clôturé par lui n'est plus dans la liste des lots
+  // actifs : la fiche affiche le sien, en lecture.
+  const abattageEdite = editingId === null ? undefined : abattages.find((a) => a.id === editingId)
 
   const resetForm = () => {
     setEditingId(null)
@@ -1891,25 +1965,41 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
     setIsDialogOpen(true)
   }
 
+  const derniereDemande = useDerniereDemande()
   const fetchData = React.useCallback(async () => {
+    const actuelle = derniereDemande()
     setIsLoading(true)
     try {
       const [abatRes, lotsRes] = await Promise.all([
-        fetch(`/api/elevage/abattages?limit=500&${parametreAnnee(periode, anneeExercice)}`),
+        fetch(`/api/elevage/abattages?limit=${limite}&${parametreAnnee(periode, anneeExercice)}`),
         fetch('/api/elevage/lots?statut=actif'),
       ])
-      if (abatRes.ok) { const r = await abatRes.json(); setAbattages(r.data) }
-      if (lotsRes.ok) setLots((await lotsRes.json()).data)
+      if (!actuelle()) return
+      setLecturesRatees(lotsRes.ok ? [] : ["lots"])
+      if (abatRes.ok) {
+        const r = await abatRes.json()
+        if (!actuelle()) return
+        setAbattages(r.data)
+        setTotalLignes(r.meta?.total ?? r.data.length)
+        setTotaux(r.stats ?? null)
+      }
+      // Une ruche ne s'abat pas : le rucher n'est pas proposé (la route le refuse aussi).
+      if (lotsRes.ok) {
+        const lu = await lotsRes.json()
+        if (!actuelle()) return
+        setLots(((lu).data as LotActif[]).filter(estAbattable))
+      }
       exigerReponse(abatRes)
       setNonCharge(false)
     } catch {
+      if (!actuelle()) return
       setAbattages([])
       setNonCharge(true)
       toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les données" })
     } finally {
-      setIsLoading(false)
+      if (actuelle()) setIsLoading(false)
     }
-  }, [toast, periode, anneeExercice])
+  }, [toast, periode, anneeExercice, limite, derniereDemande])
 
   React.useEffect(() => { fetchData() }, [fetchData])
 
@@ -1938,6 +2028,12 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
     })
     return Array.from(map.values()).sort((a, b) => a.nom.localeCompare(b.nom))
   }, [abattages])
+  // Espèce sans abattage dans la période affichée : son bouton a disparu, le
+  // filtre vidait la liste sans moyen de le retirer.
+  const especeFilter = React.useMemo(
+    () => new Set(especesUniques.filter((e) => especesChoisies.has(e.id)).map((e) => e.id)),
+    [especesUniques, especesChoisies],
+  )
 
   // Abattages filtrés
   const filteredAbattages = React.useMemo(() => {
@@ -1967,11 +2063,26 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
     const domLotIdAbattage = String(new FormData(e.currentTarget).get("lotId") || "").trim()
     const submittedLotId =
       (domLotIdAbattage !== LOT_NON_CHOISI ? domLotIdAbattage : "") || formData.lotId
-    // Un abattage fait depuis la fiche d'un animal n'a pas de lot : il se
-    // corrige ici sans en exiger un (le PATCH ne lit pas `lotId`).
-    const abattageIndividuel = editingId !== null && abattages.some((a) => a.id === editingId && a.animal && !a.lot)
-    if (!submittedLotId && !abattageIndividuel) {
+    // Un abattage fait depuis la fiche d'un animal n'a pas de lot, un ancien peut
+    // avoir perdu les deux : il se corrige ici sans en exiger un.
+    if (!submittedLotId && !(abattageEdite && !abattageEdite.lot)) {
       toast({ title: "Sélectionnez un lot", variant: "destructive" })
+      return
+    }
+    const poidsVif = lireNombreSaisi(formData.poidsVif)
+    const poidsCarcasse = lireNombreSaisi(formData.poidsCarcasse)
+    // Un ancien abattage aux poids inversés garde le droit de corriger sa note : seuls des poids changés se contrôlent, comme à la route.
+    const poidsChanges = !abattageEdite || poidsVif !== (abattageEdite.poidsVif ?? null) || poidsCarcasse !== (abattageEdite.poidsCarcasse ?? null)
+    const refusPoids = Number.isNaN(poidsVif) || Number.isNaN(poidsCarcasse)
+      ? "Un des deux poids est illisible. Exemple de saisie : 12,5"
+      : poidsChanges ? motifCarcasseTropLourde(poidsVif, poidsCarcasse) : null
+    if (refusPoids) {
+      toast({ variant: "destructive", title: "Poids à vérifier", description: refusPoids })
+      return
+    }
+    const prixVente = formData.destination === 'vente' ? lireNombreSaisi(formData.prixVente) : null
+    if (Number.isNaN(prixVente)) {
+      toast({ variant: "destructive", title: "Prix de vente à vérifier", description: "Ce prix est illisible. Exemple de saisie : 120,50. Rien n’est enregistré." })
       return
     }
     setIsSubmittingAbattage(true)
@@ -1982,10 +2093,10 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
         lotId: submittedLotId ? parseInt(submittedLotId) : null,
         date: formData.date,
         quantite: formData.quantite ? parseInt(formData.quantite) : 1,
-        poidsVif: lireNombreSaisi(formData.poidsVif),
-        poidsCarcasse: lireNombreSaisi(formData.poidsCarcasse),
+        poidsVif,
+        poidsCarcasse,
         destination: formData.destination,
-        prixVente: formData.destination === 'vente' ? lireNombreSaisi(formData.prixVente) : null,
+        prixVente,
         lieu: formData.lieu || null,
         nEtablissementDestination: formData.nEtablissementDestination.trim() || null,
         notes: formData.notes || null,
@@ -2011,7 +2122,7 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
       }
       toast({
         title: isEdit ? "Abattage mis à jour" : "Abattage enregistré",
-        description: (periode === "exercice" && rangeeAilleurs(formData.date, anneeExercice)) || undefined,
+        description: (periode === "exercice" && rangeeAilleurs(formData.date, anneeExercice)) || plusBasDansLaListe(abattages, totalLignes, formData.date) || undefined,
       })
       setIsDialogOpen(false)
       resetForm()
@@ -2023,15 +2134,50 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
     }
   }
 
+  // L'annulation existait sur le serveur, sans aucun bouton : un abattage saisi
+  // sur le mauvais lot ne pouvait être ni déplacé ni retiré.
+  const handleAnnuler = async (a: Abattage) => {
+    const tetes = a.quantite > 1 ? `${a.quantite} têtes` : "1 tête"
+    const suites = [
+      a.animal ? "L’animal redevient présent dans le cheptel." : a.lot ? `Le lot retrouve ${tetes}.` : "Sa fiche n’existe plus : le cheptel ne change pas.",
+      ...(a.factureId
+        ? ["Sa facture est annulée et la vente sort des revenus."]
+        : a.destination === "vente" && a.prixVente ? [`La vente de ${formatMontant(a.prixVente)} sort des revenus.`] : []),
+    ]
+    const ok = await confirmDialog(
+      `Abattage du ${jourAbattage(a)}, ${sujetAbattage(a)}${a.animal ? "" : ` (${tetes})`}. ${suites.join(" ")}`,
+      { title: "Annuler cet abattage ?", confirmLabel: "Oui, annuler l’abattage", cancelLabel: "Garder l’abattage", variant: "destructive" },
+    )
+    if (!ok) return
+    setAnnulationEnCours(a.id)
+    try {
+      const res = await fetch(`/api/elevage/abattages?id=${a.id}`, { method: "DELETE" })
+      const p = await res.json().catch(() => null)
+      if (!res.ok) {
+        toast({ variant: "destructive", title: "Abattage non annulé", description: p?.error || "Réessayez dans un instant." })
+        return
+      }
+      toast({ title: "Abattage annulé", description: suites[0] })
+      await fetchData()
+    } catch {
+      toast({ variant: "destructive", title: "Abattage non annulé", description: "La connexion a été coupée. Actualisez la liste avant de recommencer." })
+    } finally {
+      setAnnulationEnCours(null)
+    }
+  }
+
   return (
     <div className="space-y-4">
       {/* Stats — recalculées selon le filtre espece */}
       {(() => {
         const src = especeFilter.size > 0 ? filteredAbattages : abattages
-        const totalAnimaux = src.reduce((s, a) => s + a.quantite, 0)
-        const poidsVifTotal = src.reduce((s, a) => s + (a.poidsVif || 0), 0)
-        const poidsCarcasseTotal = src.reduce((s, a) => s + (a.poidsCarcasse || 0), 0)
-        const revenusVente = src.reduce((s, a) => s + (a.destination === 'vente' ? a.prixVente || 0 : 0), 0)
+        // Sans filtre d'espèce, les sommes du serveur : la liste s'arrête aux lignes affichées, pas elles.
+        const { totalAnimaux, poidsVifTotal, poidsCarcasseTotal, revenusVente } = especeFilter.size === 0 && totaux ? totaux : {
+          totalAnimaux: src.reduce((s, a) => s + a.quantite, 0),
+          poidsVifTotal: src.reduce((s, a) => s + (a.poidsVif || 0), 0),
+          poidsCarcasseTotal: src.reduce((s, a) => s + (a.poidsCarcasse || 0), 0),
+          revenusVente: src.reduce((s, a) => s + (a.destination === 'vente' ? a.prixVente || 0 : 0), 0),
+        }
         return (
         <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
           <Card>
@@ -2085,7 +2231,7 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
                 </button>
               ))}
               {especeFilter.size > 0 && (
-                <button onClick={() => setEspeceFilter(new Set())} className="text-xs text-muted-foreground hover:text-foreground ml-1">
+                <button onClick={() => setEspeceFilter(new Set())} aria-label="Retirer le filtre par espèce" className="text-xs text-muted-foreground hover:text-foreground ml-1">
                   <X className="h-3.5 w-3.5" />
                 </button>
               )}
@@ -2094,7 +2240,7 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <SelecteurPeriodeExercice annee={anneeExercice} periode={periode} onChange={setPeriode} libelle="Période des abattages affichés" />
-          <Button variant="outline" size="sm" onClick={fetchData}>
+          <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser">
             <RefreshCw className="h-4 w-4" />
           </Button>
           <Dialog open={isDialogOpen} onOpenChange={(open) => { setIsDialogOpen(open); if (!open) resetForm() }}>
@@ -2104,14 +2250,23 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
           <DialogContent className="max-w-md">
             <DialogHeader><DialogTitle>{editingId ? "Modifier l'abattage" : "Enregistrer un abattage"}</DialogTitle></DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
+              <ListesNonLues listes={{ nonLues: lecturesRatees, enCours: isLoading, reessayer: () => void fetchData() }} suite="" />
+              {abattageEdite ? (
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">{abattageEdite.lot ? "Lot" : abattageEdite.animal ? "Animal" : "Lot ou animal"} : {sujetAbattage(abattageEdite)}</p>
+                  <p className="text-xs text-muted-foreground">
+                    Pour en changer, annulez cet abattage dans la liste, puis saisissez-le de nouveau.
+                  </p>
+                </div>
+              ) : (
               <div className="space-y-2">
-                <Label>Lot *</Label>
+                <Label htmlFor="abattage-lot">Lot *</Label>
                 <Select
                   name="lotId"
                   value={formData.lotId || LOT_NON_CHOISI}
                   onValueChange={(v) => setFormData(f => ({ ...f, lotId: v === LOT_NON_CHOISI ? "" : v }))}
                 >
-                  <SelectTrigger><SelectValue placeholder="— Sélectionner un lot —" /></SelectTrigger>
+                  <SelectTrigger id="abattage-lot"><SelectValue placeholder="— Sélectionner un lot —" /></SelectTrigger>
                   <SelectContent>
                     <SelectItem value={LOT_NON_CHOISI}>— Sélectionner un lot —</SelectItem>
                     {lots.map(l => {
@@ -2121,8 +2276,9 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
                   </SelectContent>
                 </Select>
               </div>
+              )}
               <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-2"><Label>Date</Label><Input type="date" value={formData.date} onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))} /></div>
+                <div className="space-y-2"><Label htmlFor="abattage-date">Date</Label><Input id="abattage-date" type="date" required max={editingId === null ? todayLocalISO() : undefined} value={formData.date} onChange={(e) => setFormData(f => ({ ...f, date: e.target.value }))} /></div>
                 <div className="space-y-2"><Label>Quantité</Label><ChampNombre entier min="1" max={(() => {
                   // Plafond de la route (POST) : part collective du lot choisi. Une
                   // modification (PATCH) n'est pas plafonnée par la route.
@@ -2161,7 +2317,7 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
               </div>
               <div className="space-y-2"><Label>Notes</Label><Textarea rows={2} value={formData.notes} onChange={(e) => setFormData(f => ({ ...f, notes: e.target.value }))} placeholder="Remarques (découpe, congélation…)" /></div>
               <div className="flex justify-end gap-2 pt-4">
-                <Button type="button" variant="outline" onClick={() => setIsDialogOpen(false)}>Annuler</Button>
+                <Button type="button" variant="outline" onClick={() => { setIsDialogOpen(false); resetForm() }}>Annuler</Button>
                 <Button type="submit" disabled={isSubmittingAbattage}>
                   {isSubmittingAbattage ? "Enregistrement..." : editingId ? "Mettre à jour" : "Enregistrer"}
                 </Button>
@@ -2189,6 +2345,7 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
                   <TableHead className="text-right">P. carcasse</TableHead>
                   <TableHead>Destination</TableHead>
                   <TableHead className="text-right">Prix</TableHead>
+                  <TableHead><span className="sr-only">Actions</span></TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -2196,7 +2353,7 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
                   const espece = getEspeceFromAbattage(a)
                   return (
                   <TableRow key={a.id}>
-                    <TableCell>{new Date(a.date).toLocaleDateString('fr-FR')}</TableCell>
+                    <TableCell>{jourAbattage(a)}</TableCell>
                     <TableCell>
                       {espece ? (
                         <div className="flex items-center gap-1.5">
@@ -2206,29 +2363,35 @@ function AbattagesSubTab({ year }: { year?: number } = {}) {
                       ) : '-'}
                     </TableCell>
                     <TableCell>
-                      {a.lot?.nom || a.animal?.nom || '-'}
+                      {sujetAbattage(a)}
                       {/* Ticket cmsog52qx — la note saisie était invisible dans la liste. */}
                       {a.notes && <p className="mt-0.5 max-w-[240px] text-xs text-muted-foreground break-words">{a.notes}</p>}
                     </TableCell>
                     <TableCell className="text-right font-bold">{a.quantite}</TableCell>
-                    <TableCell className="text-right">{a.poidsVif ? `${a.poidsVif} kg` : '-'}</TableCell>
-                    <TableCell className="text-right">{a.poidsCarcasse ? `${a.poidsCarcasse} kg` : '-'}</TableCell>
+                    <TableCell className="text-right">{a.poidsVif ? `${formatNombre(a.poidsVif, 3)} kg` : '-'}</TableCell>
+                    <TableCell className="text-right">{a.poidsCarcasse ? `${formatNombre(a.poidsCarcasse, 3)} kg` : '-'}</TableCell>
                     <TableCell><Badge variant="outline">{DEST_LABELS[a.destination] || a.destination}</Badge></TableCell>
                     <TableCell className="text-right text-green-600">{a.prixVente ? formatMontant(a.prixVente) : '-'}</TableCell>
-                    <TableCell className="text-right">
-                      <Button variant="ghost" size="sm" onClick={() => handleEdit(a)} title="Modifier" className="text-slate-600 hover:text-slate-900">
-                        <Pencil className="h-3.5 w-3.5" />
-                      </Button>
+                    <TableCell>
+                      <div className="flex items-center justify-end gap-1">
+                        <Button variant="ghost" size="sm" onClick={() => handleEdit(a)} title="Modifier" aria-label={`Modifier l’abattage du ${jourAbattage(a)}, ${sujetAbattage(a)}`} className="text-slate-600 hover:text-slate-900">
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button variant="ghost" size="sm" disabled={!peutEcrire || annulationEnCours !== null} onClick={() => handleAnnuler(a)} title="Annuler l’abattage" aria-label={`Annuler l’abattage du ${jourAbattage(a)}, ${sujetAbattage(a)}`} className="text-red-600 hover:text-red-700">
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
                     </TableCell>
                   </TableRow>
                   )
                 })}
                 {filteredAbattages.length === 0 && (
-                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : especeFilter.size > 0 ? 'Aucun abattage pour cette sélection' : 'Aucun abattage enregistré'}</TableCell></TableRow>
+                  <TableRow><TableCell colSpan={9} className="text-center py-8 text-muted-foreground">{nonCharge ? LISTE_NON_CHARGEE : especeFilter.size > 0 ? 'Aucun abattage pour cette sélection' : listeVide('Aucun abattage enregistré', { annee: periode === 'exercice' && anneeExercice })}</TableCell></TableRow>
                 )}
               </TableBody>
             </Table>
           )}
+          {!isLoading && <SuiteListe affichees={abattages.length} total={totalLignes} nom="abattages" onSuite={() => setLimite((n) => n + PAS_LISTE)} />}
         </CardContent>
       </Card>
     </div>

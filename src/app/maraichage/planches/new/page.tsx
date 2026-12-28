@@ -34,10 +34,13 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { useToast } from "@/hooks/use-toast"
 import { createPlancheSchema, type CreatePlancheInput } from "@/lib/validations"
+import { comparerTexte } from "@/lib/recherche/texte"
 import { TYPES_PLANCHE, TYPES_IRRIGATION, PRESETS_DIMENSIONS_PLANCHE } from "@/lib/assistant-helpers"
 import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import { ChampNombre } from "@/components/ui/champ-decimal"
 import { parcelleParDefautPlanche } from "@/lib/planches/parcelle-par-defaut"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 import { formatNombre } from "@/lib/format-utils"
 
 // Sentinelle Radix : un SelectItem ne peut pas porter une valeur vide.
@@ -67,20 +70,25 @@ export default function NewPlanchePage() {
     },
   })
 
-  React.useEffect(() => {
-    fetch("/api/planches?pageSize=500").then(r => r.json()).then(planchesData => {
-      const planches = planchesData.data || planchesData || []
-      const unique = [...new Set(planches.map((p: { ilot?: string | null }) => p.ilot).filter(Boolean))] as string[]
-      setIlotOptions(unique.sort().map(v => ({ value: v, label: v })))
-    }).catch(() => {})
-    fetch("/api/carte").then(r => (r.ok ? r.json() : null)).then(liste => {
-      if (!Array.isArray(liste)) return
-      setParcelles(liste)
-      // La seule parcelle possible est déjà choisie : laissée vide, la planche
-      // restait hors de la parcelle sans que rien ne le dise.
-      if (!form.getFieldState('parcelleGeoId').isDirty) form.setValue('parcelleGeoId', parcelleParDefautPlanche(liste))
-    }).catch(() => {})
-  }, [form])
+  const listes = useListesDeChoix(React.useCallback(() => lireListesDeChoix({
+    "îlots": {
+      url: "/api/planches?pageSize=500",
+      recevoir: (json) => {
+        const unique = [...new Set(lignesDe<{ ilot?: string | null }>(json).map((p) => p.ilot).filter(Boolean))] as string[]
+        setIlotOptions(unique.sort(comparerTexte).map(v => ({ value: v, label: v })))
+      },
+    },
+    "parcelles": {
+      url: "/api/carte",
+      recevoir: (json) => {
+        const liste = lignesDe<{ id: string; nom: string; usage: string | null; couches?: string[] }>(json)
+        setParcelles(liste)
+        // La seule parcelle possible est déjà choisie : laissée vide, la planche
+        // restait hors de la parcelle sans que rien ne le dise.
+        if (!form.getFieldState('parcelleGeoId').isDirty) form.setValue('parcelleGeoId', parcelleParDefautPlanche(liste))
+      },
+    },
+  }), [form]))
 
   // Dimensions par défaut de Paramètres > Plan du jardin, comme l'ajout depuis
   // le plan : la liste partait toujours de 0,8 × 10 m. Les réglages se lisent
@@ -113,8 +121,9 @@ export default function NewPlanchePage() {
 
   // Appliquer un preset de dimensions
   const applyPreset = (preset: typeof PRESETS_DIMENSIONS_PLANCHE[number]) => {
-    form.setValue('largeur', preset.largeur)
-    form.setValue('longueur', preset.longueur)
+    // Choix de l'exploitant : les réglages lus ensuite ne le remplacent pas.
+    form.setValue('largeur', preset.largeur, { shouldDirty: true })
+    form.setValue('longueur', preset.longueur, { shouldDirty: true })
   }
 
   const largeur = form.watch("largeur")
@@ -215,6 +224,7 @@ export default function NewPlanchePage() {
                   )}
                 />
 
+                <ListesNonLues listes={listes} suite="La planche peut être créée ; sa parcelle se choisira ensuite sur sa fiche." />
                 {parcelles?.length === 0 && (
                   <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
                     Aucune parcelle enregistrée : la météo et l&apos;arrosage ne pourront pas suivre cette planche.{" "}
@@ -291,7 +301,7 @@ export default function NewPlanchePage() {
                         <FormLabel>Largeur (m)</FormLabel>
                         <FormControl>
                           <ChampNombre
-                            step="0.1"
+                            step="any"
                             min="0"
                             {...field}
                             value={field.value ?? ""}
@@ -315,7 +325,7 @@ export default function NewPlanchePage() {
                         <FormLabel>Longueur (m)</FormLabel>
                         <FormControl>
                           <ChampNombre
-                            step="0.1"
+                            step="any"
                             min="0"
                             {...field}
                             value={field.value ?? ""}

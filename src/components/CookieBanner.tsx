@@ -12,8 +12,10 @@
  */
 
 import * as React from "react"
+import { usePathname } from "next/navigation"
 import { Cookie, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { useDialogueModalOuvert } from "@/hooks/use-dialogue-modal-ouvert"
 
 import {
   ACCORD_MESURE,
@@ -67,11 +69,13 @@ async function persistConsent(choice: Omit<ConsentChoice, "date" | "essentiel" |
 }
 
 export function CookieBanner() {
+  const pathname = usePathname()
   const [open, setOpen] = React.useState(false)
   const [detail, setDetail] = React.useState(false)
   const [analytics, setAnalytics] = React.useState(false)
   const [marketing, setMarketing] = React.useState(false)
   const [perso, setPerso] = React.useState(false)
+  const dialogueOuvert = useDialogueModalOuvert()
 
   React.useEffect(() => {
     if (typeof window === "undefined") return
@@ -125,11 +129,14 @@ export function CookieBanner() {
     setOpen(false)
   }
 
-  if (!open) return null
+  // Sur la page d’accord d’une application, il couvrirait « Autoriser » et « Refuser » : il attend la page suivante.
+  // Devant une fenêtre ouverte (panier, commande), ses boutons laisseraient passer le geste : il attend sa fermeture.
+  if (!open || dialogueOuvert || pathname?.startsWith("/oauth/")) return null
 
   return (
     <div
       role="dialog"
+      data-bandeau
       aria-label="Bannière cookies"
       className="fixed bottom-0 left-0 right-0 z-[100] border-t bg-white shadow-2xl lg:bottom-5 lg:left-auto lg:right-5 lg:w-[27rem] lg:rounded-xl lg:border"
     >

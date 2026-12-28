@@ -9,9 +9,11 @@
  */
 
 import { jourCivilStocke } from '@/lib/jour-civil'
+import { apresDemain, MESSAGE_FABRICATION_FUTURE } from '@/lib/interventions/date-realisee'
 import { refusDatesLimitesFabrication } from '@/lib/elevage/date-limite-fromage'
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { lotFromageSchema } from '@/lib/validations/lait'
@@ -19,6 +21,7 @@ import { prochainNumeroLot } from '@/lib/lait'
 import { verrouillerReglements } from '@/lib/comptabilite/verrou-reglements'
 import { ErreurElevage } from '@/lib/elevage/erreurs'
 import { corpsLaitIndisponible, jourParis, LaitIndisponibleError, verifierDisponibiliteLait, type MouvementLait } from '@/lib/elevage/bilan-lait'
+import { formatNombre } from '@/lib/format-utils'
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -41,7 +44,9 @@ export async function GET(request: NextRequest) {
   return NextResponse.json({ data: lots })
 }
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -56,6 +61,7 @@ export async function POST(request: NextRequest) {
     // imprimait une date antérieure (D247). La DLC n'était pas saisissable
     // (revue du 2026-12-19) : elle était retirée sans erreur.
     const jourFabrication = jourCivilStocke(data.dateFabrication)
+    if (apresDemain(data.dateFabrication)) return NextResponse.json({ error: MESSAGE_FABRICATION_FUTURE, champ: 'dateFabrication' }, { status: 422 })
     const refusDate = refusDatesLimitesFabrication(data.dateFabrication, { dlc: data.dlc, dluo: data.dluo })
     if (refusDate) return NextResponse.json(refusDate, { status: 422 })
 
@@ -102,7 +108,7 @@ export async function POST(request: NextRequest) {
         // ensuite du lait disponible. L'écran envoie déjà cette somme.
         const volumeCollectes = collectes.reduce((total, c) => total + Number(c.quantiteLitres), 0)
         if (Math.abs(volumeCollectes - data.volumeLaitUtiliseL) > 0.01) {
-          const litres = (v: number) => `${Math.round(v * 100) / 100} L`
+          const litres = (v: number) => `${formatNombre(v, 2)} L`
           throw new ErreurElevage(
             `Le volume déclaré (${litres(data.volumeLaitUtiliseL)}) ne correspond pas aux collectes choisies (${litres(volumeCollectes)}). Une collecte est affectée en entier à une fabrication : déclarez ${litres(volumeCollectes)} ou changez la sélection.`,
             422,

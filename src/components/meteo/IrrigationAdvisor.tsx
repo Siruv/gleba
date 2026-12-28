@@ -1,8 +1,11 @@
 "use client"
 
+import { jourAffiche } from "@/lib/jour-civil"
 import { useAccesService } from "@/hooks/use-acces-service"
 
 import * as React from "react"
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 import {
   Droplets,
   Loader2,
@@ -34,6 +37,8 @@ import {
 } from "@/lib/irrigation/meteo-indisponible"
 import { notifierEnregistrement } from "@/lib/notifications-ecran"
 import { SourceOpenMeteo } from "@/components/meteo/SourceOpenMeteo"
+import { lireJson } from "@/hooks/use-chargement"
+import { lignesDe } from "@/hooks/use-listes-de-choix"
 
 // ============================================================
 // TYPES
@@ -138,7 +143,9 @@ function IrrigationAdvisorInterne({ parcelleId, lat, lng, scopeLabel }: Irrigati
   const listeAffichee = React.useRef(false)
   const [savingPlancheId, setSavingPlancheId] = React.useState<string | null>(null)
 
+  const derniereDemande = useDerniereDemande()
   const fetchRecos = React.useCallback(async (forceRefresh = false) => {
+    const actuelle = derniereDemande()
     try {
       if (forceRefresh) setRefreshing(true)
       else setLoading(true)
@@ -151,12 +158,15 @@ function IrrigationAdvisorInterne({ parcelleId, lat, lng, scopeLabel }: Irrigati
 
       const res = await fetch(url)
       if (!res.ok) throw new Error("Erreur API")
-      setData(await res.json())
+      const lu = await res.json()
+      if (!actuelle()) return
+      setData(lu)
       // Sans cette remise à zéro, l'erreur d'un premier essai restait affichée
       // après un rechargement réussi.
       setError(null)
       listeAffichee.current = true
     } catch {
+      if (!actuelle()) return
       if (forceRefresh && listeAffichee.current) {
         toast({
           variant: "destructive",
@@ -168,10 +178,12 @@ function IrrigationAdvisorInterne({ parcelleId, lat, lng, scopeLabel }: Irrigati
         setError("Les conseils d'irrigation n'ont pas pu être chargés.")
       }
     } finally {
-      setLoading(false)
-      setRefreshing(false)
+      if (actuelle()) {
+        setLoading(false)
+        setRefreshing(false)
+      }
     }
-  }, [parcelleId, toast])
+  }, [parcelleId, toast, derniereDemande])
 
   // Ticket QA cmv3japsf : « Noter » demande la quantité versée. Avec elle, le
   // bilan retranche ces litres ; « Quantité inconnue » (litres null) compte un
@@ -226,20 +238,15 @@ function IrrigationAdvisorInterne({ parcelleId, lat, lng, scopeLabel }: Irrigati
     // La nappe d'une autre parcelle ne reste pas affichée sous la nouvelle.
     setNappeData(null)
     if (!lat || !lng) {
-      fetch("/api/carte")
-        .then((r) => r.json())
+      lireJson<unknown>("/api/carte")
         .then((parcelles) => {
-          const arr: ParcelleMeteo[] = Array.isArray(parcelles?.data)
-            ? parcelles.data
-            : Array.isArray(parcelles)
-              ? parcelles
-              : []
-          const first = arr.find((p) => p.centroidLat && p.centroidLng)
+          const first = lignesDe<ParcelleMeteo>(parcelles).find((p) => p.centroidLat && p.centroidLng)
           if (first && !perime) {
             chargerNappe(first.centroidLat as number, first.centroidLng as number)
           }
         })
-        .catch(() => {})
+        // Parcelles non lues : la nappe se dit indisponible au lieu de disparaître.
+        .catch(() => { if (!perime) setNappeIndisponible(etatNappeIndisponible(null)) })
     } else {
       chargerNappe(lat, lng)
     }
@@ -450,14 +457,14 @@ function BlocNappe({ data: nappeData, indisponible }: { data: NappeData | null; 
               <div>
                 <p className={`text-xs font-medium ${isStale ? 'text-amber-800' : 'text-cyan-800'}`}>
                   Nappe : {nappeData.station.commune}
-                  <span className={`font-normal ml-1 ${isStale ? 'text-amber-500' : 'text-cyan-500'}`}>({nappeData.station.distance_km} km)</span>
+                  <span className={`font-normal ml-1 ${isStale ? 'text-amber-500' : 'text-cyan-500'}`}>({formatNombre(nappeData.station.distance_km, 1)} km)</span>
                   {isStale && (
                     <span className="ml-2 text-[10px] uppercase tracking-wide font-bold text-amber-700">⚠ Donnée périmée</span>
                   )}
                 </p>
                 {nappeData.nappe.dateReleve && (
                   <p className={`text-[10px] ${isStale ? 'text-amber-600' : 'text-cyan-500'}`}>
-                    Relevé du {new Date(nappeData.nappe.dateReleve).toLocaleDateString("fr-FR")}
+                    Relevé du {jourAffiche(nappeData.nappe.dateReleve)}
                     {isStale && ` — ${ageMois} mois, ne pas utiliser pour piloter l'arrosage`}
                   </p>
                 )}
@@ -483,7 +490,7 @@ function BlocNappe({ data: nappeData, indisponible }: { data: NappeData | null; 
                   nappeData.nappe.variationMensuelle < -0.5 ? "text-red-500" :
                   nappeData.nappe.variationMensuelle > 0.5 ? "text-green-600" : "text-slate-400"
                 }`}>
-                  {nappeData.nappe.variationMensuelle > 0 ? "+" : ""}{nappeData.nappe.variationMensuelle}m/mois
+                  {nappeData.nappe.variationMensuelle > 0 ? "+" : ""}{formatNombre(nappeData.nappe.variationMensuelle, 2)} m/mois
                 </span>
               )}
             </div>
@@ -497,7 +504,7 @@ function BlocNappe({ data: nappeData, indisponible }: { data: NappeData | null; 
         <div className="px-3 py-1.5 border-b bg-slate-50 flex items-center gap-2">
           <Info className="h-3.5 w-3.5 text-slate-400" />
           <p className="text-[10px] text-slate-400">
-            Nappe ({nappeData.station.commune}) : dernier relevé trop ancien ({new Date(nappeData.nappe.dateReleve).toLocaleDateString("fr-FR")})
+            Nappe ({nappeData.station.commune}) : dernier relevé trop ancien ({jourAffiche(nappeData.nappe.dateReleve)})
           </p>
         </div>
       )}
@@ -536,6 +543,7 @@ function RecoRow({
   const [expanded, setExpanded] = React.useState(false)
   /** Litres en cours de saisie ; null : formulaire fermé. */
   const [litres, setLitres] = React.useState<string | null>(null)
+  const peutEcrire = usePeutEcrire()
 
   // P4 « une liste est un registre » (2026-10-09) : l'urgence se lit en
   // verbe dans une pastille, plus en fond rouge ni en badge « Critique ».
@@ -588,7 +596,7 @@ function RecoRow({
         ]}
         pastille={<PastilleEtat etat={etat} libelle={libelle} className="hidden sm:inline-flex" />}
         action={
-          arroseeAujourdhui && !aArroser
+          !peutEcrire || (arroseeAujourdhui && !aArroser)
             ? undefined
             : {
                 libelle: saving ? "…" : "Noter",
@@ -656,7 +664,7 @@ function RecoRow({
           <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[10px] text-slate-500">
             {reco.derniereIrrigation && (
               <span>
-                Dernier arrosage : {new Date(reco.derniereIrrigation).toLocaleDateString("fr-FR")}
+                Dernier arrosage : {jourAffiche(reco.derniereIrrigation)}
               </span>
             )}
             {/* « Goutte-a-goutte » enregistré par la fiche planche (QA cmv3javy4). */}

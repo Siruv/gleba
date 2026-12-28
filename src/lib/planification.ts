@@ -20,7 +20,7 @@ import { assemblerAssociations, semainesRecolteEffectives } from './associations
 import { semainesDeRecolte } from './cultures/fenetre-recolte'
 import { appliquerDecalageItp, decalageItpPourLecteur } from './calendrier-climat'
 import { datesDepuisItp, semaineVersDate } from './cultures/dates-itp'
-import { projectionRecolte } from './recolte/projection'
+import { projectionRecolte, rendementProjetable, type UniteQuantite } from './recolte/projection'
 import {
   ajouterQuantite,
   arrondirQuantites,
@@ -29,7 +29,7 @@ import {
   type QuantiteParUnite,
 } from './recolte/quantites'
 import { chargerSurchargesRendement, rendementEffectif } from './recolte/rendement-effectif'
-import { quantiteEntiereAvecMarge, type BesoinSemenceInput, type StatutSemence } from './semences/calcul'
+import { doseDeSemis, quantiteEntiereAvecMarge, type BesoinSemenceInput, type StatutSemence } from './semences/calcul'
 import { stockSemencesEffectifG, type SourceStockSemences } from './semences/stock-effectif'
 import { zoneEffectiveUser } from './terroir'
 import { etapeCycleRotation } from './rotation/etape-cycle'
@@ -186,6 +186,8 @@ export interface RecoltePrevue {
     quantite: number
     /** Ventilation complète, seule forme affichable (cf. recolte/quantites). */
     quantiteParUnite: QuantiteParUnite
+    /** Pas de rendement au m² : la quantité est inconnue, pas nulle. */
+    rendementInconnu: boolean
     surface: number // m2
   }[]
   /** Part en kilos du total de la période. */
@@ -206,6 +208,8 @@ export interface BesoinSemence {
   nbPlants: number
   /** Mode de propagation décidé par l'espèce (cf. `Espece.modeSemis`). */
   mode: 'graine_directe' | 'plant_repique' | 'bulbe_caieu' | 'bouture'
+  /** L'espèce n'en déclare pas : déduit de la plantation prévue ou non (`modeDeSemisRetenu`). */
+  modeDeduit: boolean
   /** Besoin en grammes — 0 si `mode === 'bulbe_caieu'`. */
   grainesNecessaires: number
   /** Besoin en caieux/bulbes/plants entiers — 0 si mode graine_*. */
@@ -219,8 +223,10 @@ export interface BesoinSemence {
   stockNbGraines: number | null
   /** Message d'avertissement sur le stock (graines/g manquant), sinon null. */
   stockMessage: string | null
-  /** Stock actuel en plants/caieux (modes bulbe_caieu / bouture). */
+  /** Stock compté dans l'unité de `besoinCaieux` : plants, caïeux, ou graines d'un plant à repiquer. */
   stockUnites: number
+  /** Plants de la variété déjà en stock : ils ne sont pas des graines à semer. */
+  stockPlants: number
   /** Nombre de graines par gramme. Valeur de la variété, ou fallback par espèce
    *  si non saisie (cf. nbGrainesGEstime). */
   nbGrainesG: number | null
@@ -248,6 +254,13 @@ export interface BesoinSemence {
    */
   besoinCaieuxSansMarge: number
   caieuxACommanderSansMarge: number
+  grainesNecessairesSansMarge: number
+  aCommanderSansMarge: number
+  /** Nombre de graines des plants à repiquer (`calculerBesoin`), null si le besoin ne se compte pas en graines. */
+  besoinGraines: number | null
+  grainesACommander: number | null
+  besoinGrainesSansMarge: number | null
+  grainesACommanderSansMarge: number | null
   statutSansMarge: BesoinSemence['statut']
   /**
    * Statut métier : OK / LOW / MISSING / IGNORE / DONNEE_MANQUANTE
@@ -260,6 +273,8 @@ export interface BesoinSemence {
 
 export interface BesoinPlant {
   especeId: string
+  /** Mode de semis absent du référentiel : compté ici parce qu'une plantation est prévue. */
+  modeDeduit: boolean
   especeCouleur: string | null
   varieteId: string | null
   nbPlants: number
@@ -268,6 +283,7 @@ export interface BesoinPlant {
   aCommander: number
   cultures: {
     plancheId: string
+    plancheRef?: string | null
     surface: number
     nbPlants: number
   }[]
@@ -275,12 +291,16 @@ export interface BesoinPlant {
 
 export interface AssociationCulture {
   plancheId: string
+  /** Identifiant de la planche (voir `CulturePrevue.plancheRef`). */
+  plancheRef?: string | null
   ilot: string | null
   cultureEspeceId: string | null
   /** Nom de l'espèce : l'identifiant d'une espèce personnelle est technique. */
   cultureEspeceNom?: string | null
   cultureSemaine: number | null
   planchesVoisines: string[]
+  /** Identifiant de chaque planche voisine, par nom. */
+  refsVoisines?: Record<string, string>
   culturesVoisines: {
     plancheId: string
     especeId: string | null
@@ -938,6 +958,8 @@ export interface RecoltesPrevuesDetail {
   /** Mêmes deux populations, toutes unités comprises. */
   projectionCreeesParUnite: QuantiteParUnite
   projectionSuggestionsParUnite: QuantiteParUnite
+  /** Chaque culture créée, avec la période où sa récolte commence et le jour où elle finit. */
+  recoltesCreees: { especeId: string; unite: UniteQuantite; quantite: number; rendementInconnu: boolean; periodeNum: number; fin: string | null }[]
 }
 
 export async function getRecoltesPrevues(
@@ -975,6 +997,7 @@ export async function getRecoltesPrevuesDetail(
   const realisesParCulture = await chargerRealisesParCulture(prisma, userId, [...creeeParId.values()].filter((c) => c.recolteFaite).map((c) => c.id))
   const projectionCreees: QuantiteParUnite = {}
   const projectionSuggestions: QuantiteParUnite = {}
+  const recoltesCreees: RecoltesPrevuesDetail['recoltesCreees'] = []
 
   // Grouper par periode
   const groupedMap = new Map<number, {
@@ -985,6 +1008,7 @@ export async function getRecoltesPrevuesDetail(
         especeCouleur: string | null
         quantite: number
         quantiteParUnite: QuantiteParUnite
+        rendementInconnu: boolean
         surface: number
       }
     >
@@ -1067,8 +1091,10 @@ export async function getRecoltesPrevuesDetail(
       effectif.uniteRendement,
     )
     const unite = prevu.unite
+    const inconnu = !rendementProjetable(effectif.rendement, effectif.uniteRendement)
     const quantite = realises ? resteARecolter(prevu, realises) : prevu.quantite
-    if (realises && !(quantite > 0)) continue
+    // Récolte commencée : plus rien à attendre, sauf si on ne sait pas l'estimer.
+    if (realises && !inconnu && !(quantite > 0)) continue
     ajouterQuantite(culture.existante ? projectionCreees : projectionSuggestions, unite, quantite)
     const key = culture.especeId
 
@@ -1078,12 +1104,16 @@ export async function getRecoltesPrevuesDetail(
         especeCouleur: culture.especeCouleur,
         quantite: 0,
         quantiteParUnite: {},
+        rendementInconnu: inconnu,
         surface: 0,
       })
     }
 
     const especeGroup = group.especes.get(key)!
     ajouterQuantite(especeGroup.quantiteParUnite, unite, quantite)
+    if (culture.existante) {
+      recoltesCreees.push({ especeId: key, unite, quantite, rendementInconnu: inconnu, periodeNum, fin: creee?.finRecolte ? jourCivilStocke(creee.finRecolte) : null })
+    }
     if (unite === 'kg') especeGroup.quantite += quantite
     especeGroup.surface += surfaceRetenue
   }
@@ -1123,6 +1153,7 @@ export async function getRecoltesPrevuesDetail(
     projectionSuggestionsKg: partKg(suggestions),
     projectionCreeesParUnite: creees,
     projectionSuggestionsParUnite: suggestions,
+    recoltesCreees,
   }
 }
 
@@ -1159,7 +1190,7 @@ export type MesureCulture = {
 }
 
 export function mesurerCulture(
-  culture: CulturePrevue,
+  culture: Pick<CulturePrevue, 'especeId' | 'surface' | 'cultureLongueur' | 'cultureQuantite' | 'nbRangs' | 'espacement' | 'plancheLargeur' | 'plancheLongueur'>,
   refs: {
     /** Part de la planche qui lui revient (m²), cf. `chargerSurfacesRetenues`. */
     surfaceRetenue: number
@@ -1210,6 +1241,30 @@ export function mesurerCulture(
 }
 
 /**
+ * Rangs et espacement prêtés par l'itinéraire le plus long de l'espèce à une
+ * culture qui ne porte pas les siens. Itinéraires visibles du compte seulement :
+ * le privé d'un autre compte ne prête pas ses rangs (revue 2026-10-20).
+ */
+export async function chargerRangsDeRepli(userId: string, especeIds: string[]): Promise<Map<string, { nbRangs: number; espacement: number }>> {
+  const itps = await prisma.iTP.findMany({
+    where: {
+      especeId: { in: especeIds },
+      nbRangs: { not: null },
+      espacement: { not: null },
+      AND: [visibiliteReferentiel(userId)],
+    },
+    select: { especeId: true, nbRangs: true, espacement: true },
+    orderBy: { dureeCulture: 'desc' },
+  })
+  const parEspece = new Map<string, { nbRangs: number; espacement: number }>()
+  for (const itp of itps) {
+    if (!itp.especeId || parEspece.has(itp.especeId)) continue
+    if (itp.nbRangs && itp.espacement) parEspece.set(itp.especeId, { nbRangs: itp.nbRangs, espacement: itp.espacement })
+  }
+  return parEspece
+}
+
+/**
  * Calcule les besoins en semences pour une annee.
  *
  * Refactor PROMPT 06 : on délègue le calcul à `calculerBesoin` qui couvre
@@ -1220,7 +1275,7 @@ export async function getBesoinsSemences(
   userId: string,
   annee: number
 ): Promise<BesoinSemence[]> {
-  const { calculerBesoin, grainesParGrammeRetenues } = await import('./semences/calcul')
+  const { calculerBesoin, grainesParGrammeRetenues, modeDeSemisRetenu } = await import('./semences/calcul')
   // QA cmsob4f5t — les suggestions (existante: false) comptent dans les
   // besoins, comme le fait déjà getBesoinsPlants : l'écran Plants incluait
   // les tomates suggérées, Semences ignorait les haricots suggérés. Le
@@ -1258,7 +1313,7 @@ export async function getBesoinsSemences(
   const itpIdsRattaches = [
     ...new Set(culturesPrevues.map(c => c.itpId).filter((v): v is string => !!v)),
   ]
-  const [especes, varietes, userStocks, itpsForFallback, itpsRattaches] = await Promise.all([
+  const [especes, varietes, userStocks, itpFallbackSemences, itpsRattaches] = await Promise.all([
     prisma.espece.findMany({
       where: { id: { in: especeIdsPrevues } },
       select: {
@@ -1291,21 +1346,7 @@ export async function getBesoinsSemences(
         dateStock: true,
       },
     }),
-    // Feedback Marc 2026-05-16 — Bug 12 : fallback ITP référentiel quand
-    // la culture n'a ni nbRangs ni espacement (cas le plus courant
-    // tant qu'aucun ITP n'est rattaché).
-    // Revue 2026-10-20 — ITP visibles du compte seulement : l'itinéraire privé
-    // d'un autre compte ne prête pas ses rangs à ce calcul.
-    prisma.iTP.findMany({
-      where: {
-        especeId: { in: especeIdsPrevues },
-        nbRangs: { not: null },
-        espacement: { not: null },
-        AND: [visibiliteReferentiel(userId)],
-      },
-      select: { especeId: true, nbRangs: true, espacement: true },
-      orderBy: { dureeCulture: 'desc' },
-    }),
+    chargerRangsDeRepli(userId, especeIdsPrevues),
     itpIdsRattaches.length
       ? prisma.iTP.findMany({
           where: { id: { in: itpIdsRattaches } },
@@ -1317,14 +1358,12 @@ export async function getBesoinsSemences(
   const varieteMap = new Map(varietes.map(v => [v.id, v]))
   const userStockMap = new Map(userStocks.map(us => [us.varieteId, us]))
 
-  const itpFallbackSemences = new Map<string, { nbRangs: number; espacement: number }>()
-  for (const itp of itpsForFallback) {
-    if (!itp.especeId || itpFallbackSemences.has(itp.especeId)) continue
-    if (itp.nbRangs && itp.espacement) {
-      itpFallbackSemences.set(itp.especeId, { nbRangs: itp.nbRangs, espacement: itp.espacement })
-    }
-  }
   const itpDoseMap = new Map(itpsRattaches.map(i => [i.id, i]))
+  // Un seul mode par espèce et variété : dès qu'une de leurs cultures se plante,
+  // l'écran « Plants » compte ses plants, et celui-ci leurs graines.
+  const plantees = new Set(culturesPrevues.filter((c) => c.semainePlantation !== null).map((c) => `${c.especeId}|${c.varieteId || ''}`))
+  const modeRetenu = (especeId: string, varieteId: string | null) =>
+    modeDeSemisRetenu(especeMap.get(especeId)?.modeSemis, plantees.has(`${especeId}|${varieteId || ''}`))
 
   // Accumulation par couple espèce + variété.
   type Acc = {
@@ -1381,15 +1420,9 @@ export async function getBesoinsSemences(
     // fois, sans dépendre de l'ordre des cultures d'une même variété.
     const espece = especeMap.get(culture.especeId)
     const unite = (espece?.uniteDose ?? null) as UniteDoseSemence
-    const dosesItp = culture.itpId ? itpDoseMap.get(culture.itpId) : undefined
-    const doseItp = unite === 'graines_plant'
-      ? dosesItp?.nbGrainesPlant
-      : unite === null || unite === 'g_m2' ? dosesItp?.doseSemis : null
-    const dose = doseItp ?? espece?.doseSemis ?? (
-      espece?.modeSemis === 'plant_repique' && unite === 'graines_plant' ? 1 : null
-    )
+    const { dose, deLItineraire } = doseDeSemis(espece && { ...espece, modeSemis: modeRetenu(culture.especeId, culture.varieteId).mode }, culture.itpId ? itpDoseMap.get(culture.itpId) : null)
     const poids = unite === 'graines_plant' ? mesure.nbPlants : mesure.surfaceM2
-    cur.aDoseItp ||= doseItp != null
+    cur.aDoseItp ||= deLItineraire
     if (dose != null) cur.doses.add(dose)
     if (poids > 0) {
       if (dose == null || dose <= 0) cur.doseManquante = true
@@ -1441,8 +1474,9 @@ export async function getBesoinsSemences(
       nbGrainesG: grainesParGramme,
     })
 
+    const { mode, deduit: modeDeduit } = modeRetenu(acc.especeId, acc.varieteId)
     const entree: BesoinSemenceInput = {
-      mode: (espece?.modeSemis ?? 'graine_directe') as 'graine_directe' | 'plant_repique' | 'bulbe_caieu' | 'bouture',
+      mode: mode as 'graine_directe' | 'plant_repique' | 'bulbe_caieu' | 'bouture',
       surfaceM2: acc.surfaceTotale,
       nbPlants: acc.nbPlants,
       caieuxALaSurface: acc.caieuxALaSurface,
@@ -1453,7 +1487,9 @@ export async function getBesoinsSemences(
       grainesParGramme,
       margeSecuritePct: espece?.margeSecuritePct ?? 15,
       stockGrammes: stockEffectif.grammes,
-      stockUnites: stock?.stockPlants ?? 0,
+      grainesComptees: stockEffectif.source === 'mesure' ? null : stock?.stockNbGraines ?? null,
+      // Un plant à repiquer se sème : des plants prêts n'en sont pas les graines.
+      stockUnites: (mode === 'plant_repique' ? stock?.stockNbGraines : stock?.stockPlants) ?? 0,
     }
     const calc = calculerBesoin({ ...entree, doseGParM2: doseEffective })
     const calcSansMarge = calculerBesoin({ ...entree, margeSecuritePct: 0, doseGParM2: doseEffective })
@@ -1479,6 +1515,7 @@ export async function getBesoinsSemences(
       surfaceTotale: Math.round(acc.surfaceTotale * 10) / 10,
       nbPlants: acc.nbPlants,
       mode: calc.mode,
+      modeDeduit,
       grainesNecessaires: calc.besoinGrammes,
       besoinCaieux: calc.besoinCaieux,
       margeSecuritePct: calc.margeSecuritePct,
@@ -1487,6 +1524,7 @@ export async function getBesoinsSemences(
       stockNbGraines: stock?.stockNbGraines ?? null,
       stockMessage: stockEffectif.message,
       stockUnites: calc.stockUnites,
+      stockPlants: stock?.stockPlants ?? 0,
       // Bug #7 (testeur Marc) : on retournait null alors que le calcul utilise le
       // fallback par espèce → l'UI affichait « - » avec un besoin pourtant calculé.
       // On expose la valeur réellement utilisée + un flag « estimé » pour la transparence.
@@ -1502,6 +1540,12 @@ export async function getBesoinsSemences(
       caieuxACommander: calc.manqueCaieux,
       besoinCaieuxSansMarge: calcSansMarge.besoinCaieux,
       caieuxACommanderSansMarge: calcSansMarge.manqueCaieux,
+      grainesNecessairesSansMarge: calcSansMarge.besoinGrammes,
+      aCommanderSansMarge: calcSansMarge.manqueGrammes,
+      besoinGraines: calc.besoinGraines,
+      grainesACommander: calc.manqueGraines,
+      besoinGrainesSansMarge: calcSansMarge.besoinGraines,
+      grainesACommanderSansMarge: calcSansMarge.manqueGraines,
       statutSansMarge: besoinPartiel ? 'DONNEE_MANQUANTE' : manqueSansDimension ?? calcSansMarge.statut,
       statut: besoinPartiel ? 'DONNEE_MANQUANTE' : manqueSansDimension ?? calc.statut,
       stockDateMaj: stock?.dateStock?.toISOString() ?? null,
@@ -1565,32 +1609,14 @@ export async function getBesoinsPlants(
   const varieteIds = [
     ...new Set(culturesAvecPlantation.map(c => c.varieteId).filter((v): v is string => !!v)),
   ]
-  const [itpsParEspece, userStocks] = await Promise.all([
-    prisma.iTP.findMany({
-      where: {
-        especeId: { in: especeIds },
-        nbRangs: { not: null },
-        espacement: { not: null },
-        // ITP visibles du compte seulement (revue 2026-10-20).
-        AND: [visibiliteReferentiel(userId)],
-      },
-      select: { especeId: true, nbRangs: true, espacement: true },
-      orderBy: { dureeCulture: 'desc' }, // ITP le plus long = plus représentatif
-    }),
+  const [itpFallback, userStocks] = await Promise.all([
+    chargerRangsDeRepli(userId, especeIds),
     // Stocks du compte, pour les seules variétés affichées.
     prisma.userStockVariete.findMany({
       where: { userId, varieteId: { in: varieteIds } },
       select: { varieteId: true, stockGraines: true, stockPlants: true },
     }),
   ])
-  const itpFallback = new Map<string, { nbRangs: number; espacement: number }>()
-  for (const itp of itpsParEspece) {
-    if (!itp.especeId || itpFallback.has(itp.especeId)) continue
-    if (itp.nbRangs && itp.espacement) {
-      itpFallback.set(itp.especeId, { nbRangs: itp.nbRangs, espacement: itp.espacement })
-    }
-  }
-
   // Feedback Marc 2026-05-16 — Bug 12 : fallback densite (plants/m²)
   // quand ni la culture ni l'ITP ne fournissent nbRangs/espacement.
   const densiteFallback = new Map<string, number>()
@@ -1626,6 +1652,7 @@ export async function getBesoinsPlants(
     if (!besoinsMap.has(key)) {
       besoinsMap.set(key, {
         especeId: culture.especeId,
+        modeDeduit: !modeMap.get(culture.especeId),
         especeCouleur: culture.especeCouleur,
         varieteId: culture.varieteId,
         nbPlants: 0,
@@ -1640,6 +1667,7 @@ export async function getBesoinsPlants(
     besoin.nbPlants += nbPlants
     besoin.cultures.push({
       plancheId: culture.plancheId,
+      plancheRef: culture.plancheRef ?? null,
       surface: Math.round(surfaceEffective * 10) / 10,
       nbPlants,
     })
@@ -1747,6 +1775,7 @@ export async function getAssociations(
   return assemblerAssociations(
     culturesPrevues.map(c => ({
       plancheId: c.plancheId,
+      plancheRef: c.plancheRef,
       ilot: c.ilot,
       especeId: c.especeId,
       semaineSemis: c.semaineSemis,

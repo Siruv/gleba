@@ -15,8 +15,9 @@ import PDFDocument from "pdfkit"
 import { identifiantLegalAffichage } from "@/lib/territoires"
 import { applicateurPhyto } from "@/lib/tracabilite/projection-phyto"
 import { jourCivilStocke, jourLocalISO } from "@/lib/jour-civil"
-import { classifierProduitHeuristique } from "@/lib/tracabilite/registre-phyto"
+import { classifierProduit } from "@/lib/tracabilite/registre-phyto"
 import { celluleCsv } from "@/lib/csv-cellule"
+import { contientTexte } from "@/lib/recherche/texte"
 import { METHODES_OBSERVATION_REGISTRE } from "@/lib/tracabilite/conformite-observation-phyto"
 import { lireContexteRegistre, type ContexteRegistre, type LigneAvecContexte, type ReferencesLieu } from "@/lib/tracabilite/contexte-registre"
 import { LIBELLES_SOURCE, type SourceRegistre } from "@/lib/tracabilite/historique-phyto"
@@ -26,6 +27,10 @@ import {
   mentionsSemences,
   typeUtilisation,
 } from "@/lib/tracabilite/utilisation-semences"
+import { formatNombrePdf } from "@/lib/format-utils"
+import { cibleDe, SELECT_LOT_CIBLE } from "@/lib/verger/cible"
+import { labelMethode } from "@/lib/phyto/methodes"
+import { traitementParMethode, traitementSurEspece, traitementSurParcelle } from "@/lib/tracabilite/filtres-registre"
 
 type Format = "pdf" | "csv"
 
@@ -53,7 +58,8 @@ export async function GET(request: NextRequest) {
   // annuel (revue du 2026-11-04).
   const from = fromStr ? debutJourCivil(fromStr) : new Date(new Date().getFullYear(), 0, 1)
   const to = toStr ? finJourCivil(toStr) : new Date(new Date().getFullYear(), 11, 31, 23, 59, 59, 999)
-  if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
+  // Une borne envoyée vide (« from= ») n'est pas une période : l'export prenait l'année en cours sans le dire.
+  if (fromStr === "" || toStr === "" || Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) {
     return NextResponse.json({ error: "Paramètres from/to invalides" }, { status: 400 })
   }
   if (format !== "pdf" && format !== "csv") {
@@ -63,9 +69,9 @@ export async function GET(request: NextRequest) {
   const userId = session!.user.id
   // DEV3 #2 — filtres supplémentaires (méthode + recherche produit)
   const methodeFilter = sp.get("methode")
-  const produitFilter = sp.get("produit")?.toLowerCase()
+  const produitFilter = sp.get("produit")
 
-  const [user, exploitation, interventions, observations, operationsArbres] = await Promise.all([
+  const [user, exploitation, interventions, observations, operationsArbres, parcelles] = await Promise.all([
     prisma.user.findUnique({
       where: { id: userId },
       select: { name: true, email: true, certiphytoNum: true, certiphytoValidite: true },
@@ -91,14 +97,9 @@ export async function GET(request: NextRequest) {
         fait: true,
         date: { gte: from, lte: to },
         // Traitements (tableaux A et C) et semis de semences traitées
-        // (tableau D) : même filtre que l'écran du registre, COMBINÉ au lieu
-        // demandé. Les deux portent un OR : étalés dans le même objet, le
-        // second écrasait le premier et tout arrosage ou semis ordinaire du
-        // lieu entrait au registre exporté (contre-revue ADV34-1).
-        AND: [
-          FILTRE_INTERVENTIONS_REGISTRE,
-          ...(parcelleId ? [{ OR: [{ parcelleId }, { plancheId: parcelleId }] }] : []),
-        ],
+        // (tableau D) : même filtre que l'écran du registre. Le lieu demandé se
+        // juge après lecture, sur la localisation du jour du traitement.
+        AND: [FILTRE_INTERVENTIONS_REGISTRE],
       },
       include: {
         produitPhytoRef: true,
@@ -120,10 +121,10 @@ export async function GET(request: NextRequest) {
           { produit: { not: null } },
           { numAMM: { not: null } },
         ],
-        ...(parcelleId ? { parcelleId } : {}),
       },
       include: {
-        arbre: { select: { id: true, nom: true, espece: true, variete: true } },
+        arbre: { select: { id: true, nom: true, espece: true, variete: true, parcelleGeoId: true } },
+        lotArbres: { select: { ...SELECT_LOT_CIBLE, parcelleGeoId: true } },
         operateur: { select: { name: true, email: true } },
         user: { select: { name: true, email: true } },
         parcelle: { select: { id: true, nom: true } },
@@ -141,15 +142,17 @@ export async function GET(request: NextRequest) {
         fait: true,
         date: { gte: from, lte: to },
         OR: [{ produit: { not: null } }, { description: { not: null } }],
-        ...(parcelleId ? { arbre: { parcelleGeoId: parcelleId } } : {}),
       },
       include: {
-        arbre: { select: { id: true, nom: true, espece: true, variete: true, parcelleGeo: { select: { nom: true } } } },
+        arbre: { select: { id: true, nom: true, espece: true, variete: true, parcelleGeoId: true, parcelleGeo: { select: { nom: true } } } },
+        lotArbres: { select: { ...SELECT_LOT_CIBLE, parcelleGeoId: true } },
         user: { select: { name: true, email: true } },
         operateur: { select: { name: true, email: true } },
       },
       orderBy: { date: "asc" },
     }),
+    // Relue en entier : un nom figé peut désigner plusieurs parcelles.
+    parcelleId ? prisma.parcelleGeo.findMany({ where: { userId }, select: { id: true, nom: true } }) : Promise.resolve([]),
   ])
 
   // Lookups séparés pour culture/planche/arbre (le modèle Intervention n'a
@@ -163,14 +166,14 @@ export async function GET(request: NextRequest) {
       ? prisma.culture.findMany({
           // Colonnes sans clé étrangère : chaque lecture reste bornée au compte.
           where: { id: { in: cultureIds }, userId },
-          include: { espece: { select: { id: true, nom: true } }, variete: { select: { id: true, nom: true } }, planche: { select: { nom: true } } },
+          include: { espece: { select: { id: true, nom: true } }, variete: { select: { id: true, nom: true } }, planche: { select: { nom: true, parcelleGeoId: true } } },
         })
       : Promise.resolve([]),
     plancheIds.length > 0
-      ? prisma.planche.findMany({ where: { id: { in: plancheIds }, userId }, select: { id: true, nom: true } })
+      ? prisma.planche.findMany({ where: { id: { in: plancheIds }, userId }, select: { id: true, nom: true, parcelleGeoId: true } })
       : Promise.resolve([]),
     arbreIds.length > 0
-      ? prisma.arbre.findMany({ where: { id: { in: arbreIds }, userId }, select: { id: true, nom: true, espece: true, variete: true } })
+      ? prisma.arbre.findMany({ where: { id: { in: arbreIds }, userId }, select: { id: true, nom: true, espece: true, variete: true, parcelleGeoId: true } })
       : Promise.resolve([]),
   ])
 
@@ -193,10 +196,10 @@ export async function GET(request: NextRequest) {
     ),
   )
   const contextesObservation = await Promise.all(
-    observations.map((o) => contexteDe(o, { arbreId: o.arbreId, parcelleId: o.parcelleId })),
+    observations.map((o) => contexteDe(o, { arbreId: o.arbreId, lotArbresId: o.lotArbresId, effectifConcerne: o.effectifConcerne, parcelleId: o.parcelleId })),
   )
   const contextesOperation = await Promise.all(
-    operationsArbres.map((op) => contexteDe(op, { arbreId: op.arbreId })),
+    operationsArbres.map((op) => contexteDe(op, { arbreId: op.arbreId, lotArbresId: op.lotArbresId, effectifConcerne: op.effectifConcerne })),
   )
 
   const lignesIntervention = interventions.map((i, index) => {
@@ -210,11 +213,16 @@ export async function GET(request: NextRequest) {
     // surfaceTraitee est saisie en m² : conversion en ha (audit #37, facteur 10 000).
     const surfaceHa = i.surfaceTraiteeHa ?? (i.surfaceTraitee != null ? i.surfaceTraitee / 10000 : null)
     const semis = typeUtilisation(i) === UTILISATION_SEMIS_TRAITE
+    // Nature déclarée seulement : l'export ne publie pas une classification devinée du nom.
+    const natureDeclaree = classifierProduit({ natureProduit: i.natureProduit, nom: null }).classification
     return {
       source: "intervention",
       // Jour civil, comme l'écran du registre (cmvnulry1) : `slice(0, 10)` de
       // l'ISO donnait la veille d'un traitement saisi entre minuit et 2 h à Paris.
       date: jourCivilStocke(i.date) ?? "",
+      parcelleId: i.parcelleId ?? null,
+      parcelleActuelleId: planche?.parcelleGeoId ?? arbre?.parcelleGeoId ?? null,
+      plancheId: i.plancheId ?? null,
       parcelle: i.parcelle?.nom ?? planche?.nom ?? null,
       espece,
       variete,
@@ -222,16 +230,16 @@ export async function GET(request: NextRequest) {
       surfaceHa: semis ? null : surfaceHa,
       surfaceSemeeHa: semis ? surfaceHa : null,
       cible: i.cibleTraitement ?? null,
-      methode: ref?.classification ?? null,
+      methode: ref?.classification ?? natureDeclaree,
       // Ce qui a été enregistré sur le traitement prime sur le référentiel
       // actuel (revue de conformité du 2026-11-12, C4).
       produit: i.produitPhyto ?? ref?.nomCommercial ?? null,
       amm: i.numAMM ?? ref?.amm ?? null,
       // Substances enregistrées sur la ligne (semences) avant le référentiel actuel.
       substance: i.substancesActives ?? ref?.substanceActive ?? null,
-      classification: ref?.classification ?? null,
+      classification: ref?.classification ?? natureDeclaree,
       autoriseAB: ref?.autoriseAB ?? null,
-      dose: i.doseAppliquee != null ? `${i.doseAppliquee} ${i.uniteDose ?? ""}`.trim() : null,
+      dose: i.doseAppliquee != null ? `${formatNombrePdf(i.doseAppliquee, 6)} ${i.uniteDose ?? ""}`.trim() : null,
       doseValeur: i.doseAppliquee ?? null,
       doseUnite: i.uniteDose ?? null,
       volumeBouillie: i.volumeBouillieLHa ?? null,
@@ -267,9 +275,12 @@ export async function GET(request: NextRequest) {
   const lignesObservation = observations.map((o, index) => ({
     source: "observation_sante",
     date: jourCivilStocke(o.date) ?? "",
-    parcelle: o.parcelle?.nom ?? null,
-    espece: o.arbre?.espece ?? null,
-    variete: o.arbre?.variete ?? null,
+    parcelleId: o.parcelleId ?? null,
+    parcelleActuelleId: (o.lotArbres ?? o.arbre)?.parcelleGeoId ?? null,
+    plancheId: null as string | null,
+    parcelle: o.parcelle?.nom ?? o.lotArbres?.parcelleGeo?.nom ?? null,
+    espece: (o.lotArbres ?? o.arbre)?.espece ?? null,
+    variete: (o.lotArbres ?? o.arbre)?.variete ?? null,
     surfaceHa: o.surfaceTraiteeHa ?? null,
     surfaceSemeeHa: null as number | null,
     cible: o.diagnostic ?? o.symptome ?? null,
@@ -279,7 +290,7 @@ export async function GET(request: NextRequest) {
     substance: null as string | null,
     classification: o.methodeTraitement ?? null,
     autoriseAB: null as boolean | null,
-    dose: o.doseAppliquee != null ? `${o.doseAppliquee} ${o.uniteDose ?? ""}`.trim() : null,
+    dose: o.doseAppliquee != null ? `${formatNombrePdf(o.doseAppliquee, 6)} ${o.uniteDose ?? ""}`.trim() : null,
     doseValeur: o.doseAppliquee ?? null,
     doseUnite: o.uniteDose ?? null,
     volumeBouillie: o.volumeBouillieLHa ?? null,
@@ -302,13 +313,17 @@ export async function GET(request: NextRequest) {
   }))
 
   const lignesOperation = operationsArbres.map((op, index) => {
-    const classification = classifierProduitHeuristique(op.produit ?? null)
+    const { classification } = classifierProduit({ natureProduit: op.natureProduit, nom: op.produit ?? null })
+    const cible = cibleDe(op)
     return {
       source: "operation_arbre",
       date: jourCivilStocke(op.date) ?? "",
-      parcelle: op.arbre?.parcelleGeo?.nom ?? null,
-      espece: op.arbre?.espece ?? null,
-      variete: op.arbre?.variete ?? null,
+      parcelleId: null as string | null,
+      parcelleActuelleId: (op.lotArbres ?? op.arbre)?.parcelleGeoId ?? null,
+      plancheId: null as string | null,
+      parcelle: cible.parcelle,
+      espece: cible.espece,
+      variete: cible.variete,
       // Quantité absolue (kg, L) : pas de surface saisie sur une opération.
       surfaceHa: null as number | null,
       surfaceSemeeHa: null as number | null,
@@ -319,7 +334,7 @@ export async function GET(request: NextRequest) {
       substance: null as string | null,
       classification,
       autoriseAB: null as boolean | null,
-      dose: op.quantite != null ? `${op.quantite} ${op.unite ?? ""}`.trim() : null,
+      dose: op.quantite != null ? `${formatNombrePdf(op.quantite, 6)} ${op.unite ?? ""}`.trim() : null,
       doseValeur: op.quantite ?? null,
       doseUnite: op.unite ?? null,
       volumeBouillie: null as number | null,
@@ -344,9 +359,10 @@ export async function GET(request: NextRequest) {
   })
 
   const lignes = [...lignesIntervention, ...lignesObservation, ...lignesOperation]
-    .filter((l) => !especeId || l.espece === especeId)
-    .filter((l) => !methodeFilter || l.methode === methodeFilter)
-    .filter((l) => !produitFilter || (l.produit?.toLowerCase().includes(produitFilter)))
+    .filter((l) => !parcelleId || l.plancheId === parcelleId || traitementSurParcelle(l, parcelleId, parcelles))
+    .filter((l) => !especeId || traitementSurEspece({ espece: l.espece, cultureFigee: l.contexteFige ? l.cultureRegistre : null }, especeId))
+    .filter((l) => !methodeFilter || traitementParMethode(l.methode, methodeFilter))
+    .filter((l) => !produitFilter || contientTexte(l.produit, produitFilter))
     .sort((a, b) => a.date.localeCompare(b.date))
 
   // Rectifications et suppressions (arrêté du 24 décembre 2025, art. 3 :
@@ -374,10 +390,18 @@ export async function GET(request: NextRequest) {
     auteur: r.auteurId ? nomAuteur.get(r.auteurId) ?? "compte supprimé" : null,
   }))
 
+  // Un registre filtré le dit : remis tel quel, il passerait pour complet.
+  const filtres = [
+    parcelleId ? `parcelle ${parcelles.find((p) => p.id === parcelleId)?.nom ?? plancheById.get(parcelleId)?.nom ?? parcelleId}` : null,
+    especeId?.trim() ? `espèce ${especeId.trim()}` : null,
+    methodeFilter ? `méthode ${labelMethode(methodeFilter)}` : null,
+    produitFilter?.trim() ? `produit « ${produitFilter.trim()} »` : null,
+  ].filter(Boolean).join(", ") || null
+
   if (format === "csv") {
-    return buildCsv(lignes, user, exploitation, from, to, rectifications)
+    return buildCsv(lignes, user, exploitation, from, to, rectifications, filtres)
   }
-  return buildPdf(lignes, user, exploitation, from, to, request, rectifications)
+  return buildPdf(lignes, user, exploitation, from, to, request, rectifications, filtres)
 }
 
 type Rectification = {
@@ -485,9 +509,9 @@ function texteEtatOriginal(r: Rectification): string {
     `utilisé le ${e.dateUtilisation}${e.horaires ? ` (${e.horaires})` : ""}`,
     `${e.produit ?? "—"}${e.amm ? ` (AMM ${e.amm})` : ""}`,
     semences && e.substancesActives ? `substance(s) : ${e.substancesActives}` : null,
-    e.dose != null ? `${e.dose} ${e.unite ?? ""}`.trim() : null,
-    e.surfaceHa != null ? `${e.surfaceHa} ha` : null,
-    e.surfaceSemeeHa != null ? `surface semée : ${e.surfaceSemeeHa} ha` : null,
+    e.dose != null ? `${formatNombrePdf(e.dose, 6)} ${e.unite ?? ""}`.trim() : null,
+    e.surfaceHa != null ? `${formatNombrePdf(e.surfaceHa, 4)} ha` : null,
+    e.surfaceSemeeHa != null ? `surface semée : ${formatNombrePdf(e.surfaceSemeeHa, 4)} ha` : null,
     e.quantiteSemencesTexte ? `quantité traitée : ${e.quantiteSemencesTexte}` : null,
     e.densiteSemisTexte ? `densité : ${e.densiteSemisTexte}` : null,
     semences && e.numLot ? `lot ${e.numLot}` : null,
@@ -568,6 +592,7 @@ function buildCsv(
   from: Date,
   to: Date,
   rectifications: Rectification[],
+  filtres: string | null,
 ): NextResponse {
   const siretDetenteur = exploitation?.siret ?? null
   const headers = [
@@ -657,7 +682,7 @@ function buildCsv(
         l.produit,
         l.amm,
         l.substance,
-        l.classification,
+        l.classification == null ? null : labelMethode(String(l.classification)),
         l.autoriseAB === null ? null : l.autoriseAB ? "Oui" : "Non",
         l.dose,
         l.doseValeur,
@@ -747,6 +772,8 @@ function buildCsv(
   const header = [
     `Registre phytosanitaire — ${emetteur}${siret}${agrement}`,
     `Période : ${periode}`,
+    ...(filtres ? [`Filtres : ${filtres}`] : []),
+    ...(lignes.length === 0 ? [filtres ? "Aucun traitement ne correspond à ces filtres sur la période." : "Aucun traitement sur la période."] : []),
     MENTION_LEGALE,
     "",
   ].map(celluleCsv).join("\r\n")
@@ -759,6 +786,7 @@ function buildCsv(
     headers: {
       "Content-Type": "text/csv; charset=utf-8",
       "Content-Disposition": dispositionTelechargement(filename),
+      "X-Registre-Lignes": String(lignes.length),
     },
   })
 }
@@ -776,6 +804,7 @@ async function buildPdf(
   // L'URL appelante décide de l'affichage ou du téléchargement (2026-08-19).
   requete: NextRequest,
   rectifications: Rectification[],
+  filtres: string | null,
 ): Promise<NextResponse> {
   const buffer = await new Promise<Buffer>((resolve, reject) => {
     const doc = new PDFDocument({
@@ -873,6 +902,7 @@ async function buildPdf(
       { width: 220, align: "right" }
     )
     doc.text(`Lignes : ${lignes.length}`, doc.page.width - 250, 65, { width: 220, align: "right" })
+    if (filtres) doc.text(`Filtres : ${filtres}`, doc.page.width - 250, 78, { width: 220, height: 30, ellipsis: true, align: "right" })
 
     // ── TABLEAU ──
     const tableTop = exploitation ? 130 : 110
@@ -881,17 +911,17 @@ async function buildPdf(
     const cols: Array<{ key: string; label: string; w: number }> = [
       { key: "date", label: "Date (horaire)", w: 50 },
       { key: "culture", label: "Culture (stade)", w: 70 },
-      { key: "localisation", label: "Localisation", w: 95 },
+      { key: "localisation", label: "Localisation", w: 90 },
       { key: "bio", label: "Bio", w: 22 },
       { key: "surfaceHa", label: "Surf.(ha)", w: 35 },
       { key: "cible", label: "Cible", w: 50 },
-      { key: "produit", label: "Produit (AMM)", w: 100 },
+      { key: "produit", label: "Produit (AMM)", w: 94 },
       { key: "classification", label: "Classif. (indic.)", w: 55 },
       { key: "dose", label: "Dose", w: 45 },
-      { key: "volumeBouillie", label: "Bouillie", w: 35 },
+      { key: "volumeBouillie", label: "Bouillie (total)", w: 49 },
       { key: "dar", label: "DAR", w: 22 },
       { key: "meteo", label: "Météo (T°/V/H)", w: 60 },
-      { key: "operateur", label: "Opérateur (Certiphyto)", w: 75 },
+      { key: "operateur", label: "Opérateur (Certiphyto)", w: 72 },
       { key: "justification", label: "Justification / rentrée", w: 68 },
     ]
 
@@ -911,7 +941,7 @@ async function buildPdf(
 
     const formatRow = (l: Record<string, unknown>) => {
       const meteo = [l.temperatureC, l.ventKmh, l.hygrometriePct]
-        .map((v, idx) => (v == null ? "—" : `${v}${idx === 0 ? "°C" : idx === 1 ? "km/h" : "%"}`))
+        .map((v, idx) => (v == null ? "—" : `${formatNombrePdf(Number(v), 1)}${idx === 0 ? "°C" : idx === 1 ? "km/h" : "%"}`))
         .join(" / ")
       // Annexe I, « le cas échéant » : SIRET du bénéficiaire d'une
       // prestation, à côté de l'opérateur qui l'a réalisée (il ne sortait
@@ -962,13 +992,17 @@ async function buildPdf(
         culture: `${culture}${l.stadeBBCH ? ` (BBCH ${l.stadeBBCH})` : ""}`,
         localisation: localisation || "—",
         bio: ouiNon(l.conduiteBio) ?? "—",
-        surfaceHa: l.surfaceHa != null ? String(l.surfaceHa) : l.surfaceSemeeHa != null ? `${l.surfaceSemeeHa} (semée)` : "—",
+        surfaceHa: l.surfaceHa != null ? formatNombrePdf(Number(l.surfaceHa), 4) : l.surfaceSemeeHa != null ? `${formatNombrePdf(Number(l.surfaceSemeeHa), 4)} (semée)` : "—",
         cible: String(l.cible ?? "—"),
         produit: produitAmm,
         substance: String(l.substance ?? "—"),
-        classification: String(l.classification ?? "—"),
+        classification: labelMethode(l.classification as string | null),
         dose: String(l.dose ?? "—"),
-        volumeBouillie: l.volumeBouillie != null ? String(l.volumeBouillie) : "—",
+        // « 400 » seul ne disait ni l'unité ni s'il s'agissait du total.
+        volumeBouillie: [
+          l.volumeBouillie != null ? `${formatNombrePdf(Number(l.volumeBouillie), 3)} L/ha` : null,
+          l.volumeBouillieTotal != null ? `(${formatNombrePdf(Number(l.volumeBouillieTotal), 3)} L)` : null,
+        ].filter(Boolean).join(" ") || "—",
         dar: l.dar != null ? `${l.dar}${"darIndicatif" in l && l.darIndicatif ? " (indicatif)" : ""}` : "—",
         meteo,
         operateur: operateurCol,
@@ -1006,7 +1040,7 @@ async function buildPdf(
 
     if (lignes.length === 0) {
       doc.fontSize(10).fillColor("#64748b")
-        .text("Aucun traitement sur la période.", 30, y + 12)
+        .text(filtres ? "Aucun traitement ne correspond à ces filtres sur la période." : "Aucun traitement sur la période.", 30, y + 12)
     }
 
     // Rectifications et suppressions de la période : l'état d'avant reste

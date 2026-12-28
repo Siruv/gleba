@@ -71,6 +71,7 @@ interface Reconciliation {
   parStatutTexte: Record<string, string>
 }
 
+const CATEGORIE_RECOLTES = 'Récoltes en stock'
 const STATUTS_RECOLTE: Record<string, string> = { en_stock: 'En stock', vendu: 'Vendu', livre: 'Livré', consomme: 'Consommé', perte: 'Perdu' }
 
 export default function StocksPage() {
@@ -178,7 +179,7 @@ export default function StocksPage() {
                 <SelectItem value="autre">Autres stocks</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" size="sm" onClick={fetchData}><RefreshCw className="h-4 w-4" /></Button>
+            <Button variant="outline" size="sm" onClick={fetchData} aria-label="Actualiser" title="Actualiser"><RefreshCw className="h-4 w-4" /></Button>
           </div>
         </div>
       </header>
@@ -281,7 +282,7 @@ export default function StocksPage() {
         {/* Bug cmp8sqkh2 (Marc 2026-05-16) — Conciliation Récoltes potager
             pour expliquer l'écart entre dashboard et stocks (90 kg récoltés
             ≠ 85 kg en stock = 5 kg vendus/donnés). */}
-        {reconciliation && reconciliation.aDesRecoltes && (
+        {reconciliation && reconciliation.aDesRecoltes && (selectedModule === 'all' || selectedModule === 'potager') && !alertesSeulement && (
           <Card className="mb-6 border-violet-200 bg-violet-50/50">
             <CardHeader className="pb-2">
               <CardTitle className="text-sm">
@@ -303,14 +304,13 @@ export default function StocksPage() {
               </div>
               <p className="text-xs text-violet-700 mt-2">
                 Le total récolté du tableau de bord inclut les récoltes en stock,
-                vendues, données ou perdues. La table « Récoltes en stock »
-                ci-dessous ne montre que celles qui sont encore en stock.
+                vendues, données ou perdues.{filteredStocks.some((s) => s.categorie === CATEGORIE_RECOLTES) && <> La table « {CATEGORIE_RECOLTES} »
+                ci-dessous ne montre que celles qui sont encore en stock.</>}
               </p>
             </CardContent>
           </Card>
         )}
 
-        {stats && !isLoading && alertesSeulement && filteredStocks.length === 0 && <p className="rounded-lg border bg-white p-5 text-sm text-muted-foreground">Aucun article sous le seuil minimum pour ce filtre.</p>}
         {illisible && !isLoading && (
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">Impossible de charger les stocks. Actualisez la page.</p>
         )}
@@ -377,7 +377,10 @@ export default function StocksPage() {
             {!illisible && Object.keys(stocksByCategory).length === 0 && (
               <Card>
                 <CardContent className="py-8 text-center text-muted-foreground">
-                  Aucun stock enregistré
+                  {/* Un filtre sans article n'est pas un stock vide (FB-1SJ7DV). */}
+                  {stocks.length === 0 ? "Aucun stock enregistré"
+                    : alertesSeulement ? "Aucun article sous le seuil minimum pour ce filtre."
+                    : "Aucun article dans ce module."}
                 </CardContent>
               </Card>
             )}

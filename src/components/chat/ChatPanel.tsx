@@ -21,6 +21,7 @@ interface ChatPanelProps {
   questionInitiale?: string
 }
 
+// Formulaire ouvert en consultation : poser une question est une lecture, les outils d'écriture sont refusés par le serveur.
 type ChatDisplayMessage = ChatMessage & {
   error?: boolean
 }

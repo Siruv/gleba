@@ -6,6 +6,7 @@
 
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { NextRequest, NextResponse } from "next/server"
+import { creationRejouable } from "@/lib/api/creation-rejouable"
 import { requireAuthApi } from "@/lib/auth-utils"
 import prisma from "@/lib/prisma"
 import {
@@ -18,8 +19,11 @@ import {
   type ProduitRuche,
 } from "@/lib/elevage/produits-ruche"
 import { sortieStockRucheSchema } from "@/lib/validations/elevage-stock-ruche"
+import { apresDemain, MESSAGE_SORTIE_STOCK_FUTURE } from "@/lib/interventions/date-realisee"
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -30,6 +34,10 @@ export async function POST(request: NextRequest) {
         { error: "Données invalides", details: parsed.error.flatten() },
         { status: 400 },
       )
+    }
+
+    if (parsed.data.date && apresDemain(parsed.data.date)) {
+      return NextResponse.json({ error: MESSAGE_SORTIE_STOCK_FUTURE, champ: "date" }, { status: 422 })
     }
 
     const operationId = await prisma.$transaction(async (tx) => {

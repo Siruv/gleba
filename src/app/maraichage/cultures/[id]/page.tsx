@@ -43,6 +43,9 @@ import { AIDE_QUANTITE_PLANTS, libelleQuantitePlants, useQuantiteManuelle } from
 import { nomAffichableItpAvecFenetre } from "@/lib/itp-label"
 import { AvisItpPlanche } from "@/components/cultures/AvisItpPlanche"
 import { origineBadge } from "@/lib/especes/affichage"
+import { lireJson } from "@/hooks/use-chargement"
+import { lignesDe, lireListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 import type { OrigineBadgeReferentiel } from "@/lib/referentiel-communaute"
 import { datesDepuisItp, recolteRecalee } from "@/lib/cultures/dates-itp"
 import { finRecolteApresModification } from "@/lib/cultures/fenetre-recolte"
@@ -50,6 +53,7 @@ import { jourCivilStocke } from "@/lib/jour-civil"
 import { datesApresChangementItp, datesCalculeesEnJoursSeuls, valeurChampDate } from "@/lib/cultures/champ-date"
 import { compterLignees } from "@/lib/recolte/lignee"
 import { ChampNombre } from "@/components/ui/champ-decimal"
+import { formatNombre } from "@/lib/format-utils"
 
 /** Valeur du menu « Terminée » pour une culture en cours (Radix refuse la chaîne vide). */
 const NON_TERMINEE = "en-cours"
@@ -100,6 +104,10 @@ export default function EditCulturePage() {
     etapes: { semisFait: boolean; plantationFaite: boolean; recolteFaite: boolean }
   }>({ recoltes: 0, etapes: { semisFait: false, plantationFaite: false, recolteFaite: false } })
   const [isLoading, setIsLoading] = React.useState(true)
+  const [listesNonLues, setListesNonLues] = React.useState<string[]>([])
+  // Variétés et itinéraires de l'espèce choisie : « Aucune variété » ne se dit que d'une liste lue.
+  const [choixNonLus, setChoixNonLus] = React.useState(false)
+  const [essaiChoix, setEssaiChoix] = React.useState(0)
   const [isSubmitting, setIsSubmitting] = React.useState(false)
   // Empêcher l'auto-remplissage au chargement initial
   const initialLoadDone = React.useRef(false)
@@ -167,20 +175,23 @@ export default function EditCulturePage() {
   const nbRangsDepuisITP = !!currentItp?.nbRangs && watchedNbRangs === currentItp.nbRangs
   const espacementDepuisITP = !!currentItp?.espacement && watchedEspacement === Math.round(currentItp.espacement)
 
+  // Listes de choix : non lues, elles se disent et se relancent, sans fermer la fiche.
+  const lireListes = React.useCallback(() => lireListesDeChoix({
+    "espèces": { url: "/api/especes?pageSize=500", recevoir: (json) => setEspeces(lignesDe<{ id: string; nom?: string | null }>(json)) },
+    "planches": { url: "/api/planches?pageSize=500", recevoir: (json) => setPlanches(lignesDe<{ id: string; nom?: string; longueur: number | null; type?: string | null }>(json)) },
+  }).then(setListesNonLues), [])
+
   // Charger les données
   React.useEffect(() => {
     Promise.all([
-      fetch("/api/especes?pageSize=500").then((r) => r.json()),
-      fetch("/api/planches?pageSize=500").then((r) => r.json()),
       fetch(`/api/cultures/${cultureId}`).then((res) => {
         if (!res.ok) throw new Error("Culture non trouvée")
         return res.json()
       }),
+      lireListes(),
     ])
-      .then(([especesData, planchesData, cultureData]) => {
+      .then(([cultureData]) => {
         versionFiche.retenir(cultureData)
-        setEspeces(especesData.data || [])
-        setPlanches(planchesData.data || [])
         // Récoltes saisies : un lot scindé par une sortie partielle reste une récolte.
         const nombreRecoltes = Array.isArray(cultureData.recoltes) ? compterLignees(cultureData.recoltes) : 0
         setEtapesVerrouillees({
@@ -275,7 +286,7 @@ export default function EditCulturePage() {
         })
         router.push("/maraichage/cultures")
       })
-  }, [cultureId, form, router, toast, definirQuantiteManuelle, versionFiche])
+  }, [cultureId, form, router, toast, definirQuantiteManuelle, versionFiche, lireListes])
 
   // Charger les varietes et ITPs quand l'espece change
   React.useEffect(() => {
@@ -284,25 +295,29 @@ export default function EditCulturePage() {
     let actif = true
     if (selectedEspece) {
       Promise.all([
-        fetch(`/api/especes/${encodeURIComponent(selectedEspece)}`).then((r) => r.json()),
-        fetch(`/api/itps?especeId=${encodeURIComponent(selectedEspece)}&pageSize=1000&applicable=1&calibre=1&sortBy=confiance`).then((r) => r.json()),
+        lireJson<{ varietes?: typeof varietes }>(`/api/especes/${encodeURIComponent(selectedEspece)}`),
+        lireJson<{ data?: ITPData[] }>(`/api/itps?especeId=${encodeURIComponent(selectedEspece)}&pageSize=1000&applicable=1&calibre=1&sortBy=confiance`),
       ])
         .then(([especeData, itpsData]) => {
           if (!actif) return
           setVarietes(especeData.varietes || [])
           setItps(itpsData.data || [])
+          setChoixNonLus(false)
         })
         .catch(() => {
           if (!actif) return
           setVarietes([])
           setItps([])
+          setChoixNonLus(true)
         })
     } else {
       setVarietes([])
       setItps([])
+      setChoixNonLus(false)
     }
     return () => { actif = false }
-  }, [selectedEspece])
+    // `essaiChoix` : « Réessayer » relit les listes de la même espèce.
+  }, [selectedEspece, essaiChoix])
 
   // Quand l'ITP change (seulement si c'est un changement utilisateur, pas le chargement initial)
   React.useEffect(() => {
@@ -630,6 +645,8 @@ export default function EditCulturePage() {
                 <CardTitle>Plante et emplacement</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
+                <ListesNonLues listes={{ nonLues: listesNonLues, enCours: false, reessayer: () => void lireListes() }} />
+                <ListesNonLues listes={{ nonLues: choixNonLus ? ["variétés", "itinéraires techniques"] : [], enCours: false, reessayer: () => setEssaiChoix((n) => n + 1) }} />
                 <FormField
                   control={form.control}
                   name="especeId"
@@ -681,7 +698,7 @@ export default function EditCulturePage() {
                       >
                         <FormControl>
                           <SelectTrigger>
-                            <SelectValue placeholder={varietes.length === 0 ? "Aucune variété" : "Sélectionner"} />
+                            <SelectValue placeholder={choixNonLus ? "Non chargées" : varietes.length === 0 ? "Aucune variété" : "Sélectionner"} />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
@@ -710,7 +727,7 @@ export default function EditCulturePage() {
                       >
                         <FormControl>
                           <SelectTrigger>
-                            <SelectValue placeholder={itps.length === 0 ? "Aucun ITP" : "Sélectionner un ITP"} />
+                            <SelectValue placeholder={choixNonLus ? "Non chargés" : itps.length === 0 ? "Aucun ITP" : "Sélectionner un ITP"} />
                           </SelectTrigger>
                         </FormControl>
                         <SelectContent>
@@ -1088,7 +1105,7 @@ export default function EditCulturePage() {
                             l'impression d'une valeur figée. */}
                         {watchedLongueur && watchedNbRangs && watchedEspacement && watchedEspacement > 0 && (
                           <p className="text-xs text-slate-500">
-                            = {watchedNbRangs} rang(s) × ⌊{watchedLongueur} m ÷ {watchedEspacement} cm⌋
+                            = {watchedNbRangs} rang(s) × ⌊{formatNombre(watchedLongueur, 2)} m ÷ {formatNombre(watchedEspacement, 2)} cm⌋
                             = {estimerNombrePlantsStrict(watchedLongueur, watchedNbRangs, watchedEspacement)}
                           </p>
                         )}

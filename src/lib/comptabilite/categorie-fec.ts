@@ -11,6 +11,7 @@
  */
 
 import type { ReferenceArticleStock, TypeStockCommercial } from '@/lib/commercial/stock-types'
+import { arrondiCentimes } from './arrondi'
 import { COMPTES_VENTES } from './plan-comptable-agricole'
 
 /** Type d'une `VenteProduit` → catégorie du plan. */
@@ -40,7 +41,8 @@ export function categorieFecMiroirVente<C extends string | null | undefined>(
 ): C | string {
   // Même compte que le lait vendu en direct (`categorieFecVenteElevage('lait')`).
   if (sourceType === 'paie_lait') return 'produits_transformes'
-  if (sourceType === 'reservation_elevage') return 'animaux_vivants'
+  // Une somme gardée après l'annulation n'est pas une vente d'animal.
+  if (sourceType === 'reservation_elevage' && categorie !== 'indemnite') return 'animaux_vivants'
   return categorie
 }
 
@@ -81,11 +83,10 @@ export function categorieFecBois(qualite: string | null | undefined): string {
  * `null` : facture sans source unique ; la ligne passe à l'origine d'un avoir,
  * puis à son libellé.
  *
- * Limite connue : annuler la vente d'une récolte facturée (avoir total puis
- * remise en stock) efface le lien de la récolte vers sa facture ; la facture
- * et son avoir, qui se compensent, retombent alors ensemble sur le classement
- * par libellé. Une trace d'origine portée par la ligne de facture lèverait
- * cette limite.
+ * Annuler la vente d'une récolte facturée (avoir total puis remise en stock)
+ * efface le lien de la récolte vers sa facture : `garderClassementFacture`
+ * inscrit d'abord ce classement sur la ligne de facture, qui le garde. Les
+ * factures détachées avant le 2026-12-28 se classent encore par libellé.
  */
 export function categorieFecLigneFactureElevage(
   facture: {
@@ -172,6 +173,19 @@ const CATEGORIE_PAR_TYPE_STOCK = {
 const possede = (objet: object, cle: string) => Object.prototype.hasOwnProperty.call(objet, cle)
 
 /**
+ * Compte de vente d'un produit de la boutique, le même pour la commande, le
+ * ticket de caisse et la facture : lait cru déclaré, puis sa catégorie, sa
+ * récolte, son stock relié. `null` : sa fiche ne dit rien. La reprise des
+ * ventes passées (migration du 2026-12-25) suit la même règle en SQL.
+ */
+export function categorieProduitBoutique(produit: Partial<ProduitBoutiqueFec>): string | null {
+  if ((produit.laitCruLitres ?? 0) > 0) return 'transformations'
+  if (produit.categorie) return produit.categorie
+  if (produit.recolteId != null) return 'legumes'
+  return produit.stockLieType ? categorieFecLienStock({ articleStockType: produit.stockLieType }) : null
+}
+
+/**
  * Catégorie d'une ligne d'après son lien de stock (`articleStockType`,
  * `articleStockId`) ; `null` sans lien ou quand l'article lié ne dit rien
  * (produit de la boutique introuvable ou sans catégorie, sans récolte, sans
@@ -182,14 +196,11 @@ const possede = (objet: object, cle: string) => Object.prototype.hasOwnProperty.
  * FEC classait ces lignes par les mots de leur libellé : des radis, un
  * pélardon ou un bleu partaient au 708000 (activité annexe).
  *
- * Produit de la boutique : sa catégorie d'abord (une catégorie hors du plan,
- * « fleurs » par exemple, va au 708000 comme `compteVente`), puis sa récolte,
- * son lait cru, son stock relié. Une commande en ligne range d'abord le lait
- * cru déclaré en litres (`categorieMajoritaire`, commande-boutique.ts) : le
- * même produit classé « Autre » reste ici au 708000.
+ * Produit de la boutique : `categorieProduitBoutique` ; une catégorie hors du
+ * plan, « fleurs » par exemple, va au 708000 comme `compteVente`.
  *
  * La catégorie gardée à l'émission de la facture passe avant tout : la fiche
- * relue ici peut avoir changé depuis (`categoriesAGarder`).
+ * relue ici peut avoir changé depuis (`classementsAGarder`).
  */
 export function categorieFecLienStock(
   ligne: ReferenceArticleStock & { categorieComptable?: string | null },
@@ -201,12 +212,8 @@ export function categorieFecLienStock(
   const id = ligne.articleStockId ?? ''
   if (type === 'bois') return categorieFecBois(articles.qualitesBois?.get(id))
   if (type === 'boutique') {
-    const produit = articles.produitsBoutique?.get(id)
-    if (!produit) return null
-    if (produit.categorie) return possede(COMPTES_VENTES, produit.categorie) ? produit.categorie : 'autre'
-    if (produit.recolteId != null) return 'legumes'
-    if (produit.laitCruLitres != null && produit.laitCruLitres > 0) return 'produits_transformes'
-    return produit.stockLieType ? categorieFecLienStock({ articleStockType: produit.stockLieType }) : null
+    const categorie = categorieProduitBoutique(articles.produitsBoutique?.get(id) ?? {})
+    return categorie === null || possede(COMPTES_VENTES, categorie) ? categorie : 'autre'
   }
   return CATEGORIE_PAR_TYPE_STOCK[type as TypeStockCommercial]
 }
@@ -263,15 +270,19 @@ type FactureFec = Parameters<typeof categorieFecLigneFactureElevage>[0] & { id: 
  * Avoir dont le taux couvre plusieurs comptes sur la facture d'origine (des
  * radis et un fromage à 5,5 %) : ses lignes de ce taux sont réparties entre
  * ces comptes au prorata du TTC d'origine (même règle que les revenus par
- * culture, `repartition-avoir.ts`), arrondi au centime, le reste sur la plus
- * grosse part. Un avoir total retrouve ainsi exactement les comptes de
- * sa facture, et une réduction ne part pas seule au 708000 quand la vente
- * sort en 701. Les montants et la TVA de la pièce ne changent pas.
+ * culture, `repartition-avoir.ts`), au centime. Un avoir qui reprend tout le
+ * HT et toute la TVA d'un taux rend à chaque compte ses montants d'origine
+ * (FB-6D87VD), et une réduction ne part pas seule au 708000 quand la vente
+ * sort en 701. Les montants et la TVA de la pièce ne changent pas. Plusieurs
+ * avoirs : chacun prend sa part de ce que les précédents ont laissé, et celui
+ * qui solde le taux rend à chaque compte exactement son reste.
  */
 export function lignesFacturePourFec(
   facture: FactureFec,
   contexte: ContexteCategorieFec,
   origine?: ReadonlyArray<LigneFecClassee>,
+  /** Avoirs émis avant celui-ci sur la même facture (`chargerAvoirsPrecedents`). */
+  precedents: ReadonlyArray<{ lignes: ReadonlyArray<{ tauxTVA: number; montantHT: number; montantTVA: number }> }> = [],
 ): LigneFecClassee[] {
   const source = () => categorieFecLigneFactureElevage(facture, contexte.recoltesParFacture.get(facture.id) ?? 0)
   const classees: LigneFecClassee[] = []
@@ -298,35 +309,67 @@ export function lignesFacturePourFec(
     } else if (poids.size === 0) {
       for (const l of groupe) classees.push(ligneClassee(l, categorieFecLibelle(l.description)))
     } else {
-      const categories = [...poids.keys()]
-      const valeurs = categories.map((c) => poids.get(c) ?? 0)
-      const ht = repartirAuProrata(groupe.reduce((s, l) => s + l.montantHT, 0), valeurs)
-      const tva = repartirAuProrata(groupe.reduce((s, l) => s + (l.montantTVA || 0), 0), valeurs)
-      categories.forEach((categorie, i) => {
-        if (ht[i] === 0 && tva[i] === 0) return
-        classees.push({ description: groupe[0].description, categorie, montantHT: ht[i], montantTVA: tva[i], tauxTVA: groupe[0].tauxTVA })
-      })
+      const restes = new Map<string, { ht: number; tva: number }>()
+      for (const o of origine ?? []) {
+        if (!memeTaux(o.tauxTVA, t)) continue
+        const r = restes.get(o.categorie) ?? { ht: 0, tva: 0 }
+        restes.set(o.categorie, { ht: r.ht + arrondiCentimes(o.montantHT), tva: r.tva + arrondiCentimes(o.montantTVA || 0) })
+      }
+      for (const p of precedents) {
+        const rendu = cumul(p.lignes.filter((l) => memeTaux(l.tauxTVA, t)))
+        for (const [categorie, part] of partagerEntreComptes(rendu, restes, poids)) {
+          const r = restes.get(categorie)!
+          restes.set(categorie, { ht: r.ht - part.ht, tva: r.tva - part.tva })
+        }
+      }
+      for (const [categorie, part] of partagerEntreComptes(cumul(groupe), restes, poids)) {
+        if (part.ht || part.tva) classees.push({ description: groupe[0].description, categorie, montantHT: part.ht / 100, montantTVA: part.tva / 100, tauxTVA: groupe[0].tauxTVA })
+      }
     }
   }
   return classees
 }
+
+/** Part de chaque compte dans un montant rendu, en centimes : son reste exact quand l'avoir solde le taux, sinon au prorata des restes. */
+function partagerEntreComptes(rendu: { montantHT: number; montantTVA: number }, restes: ReadonlyMap<string, { ht: number; tva: number }>, origine: ReadonlyMap<string, number>) {
+  const [ht, tva] = [arrondiCentimes(rendu.montantHT), arrondiCentimes(rendu.montantTVA)]
+  const comptes = [...restes]
+  if (comptes.reduce((s, [, r]) => s + r.ht, 0) === ht && comptes.reduce((s, [, r]) => s + r.tva, 0) === tva) return comptes
+  const ouverts = [...origine.keys()].filter((c) => { const r = restes.get(c); return r && r.ht + r.tva > 0 })
+  // Tout était déjà rendu (avoirs anciens, sans contrôle) : les montants d'origine servent de clé.
+  const categories = ouverts.length ? ouverts : [...origine.keys()]
+  const poids = categories.map((c) => { const r = restes.get(c)!; return ouverts.length ? (r.ht + r.tva) / 100 : origine.get(c)! })
+  const parts = [repartirAuProrata(ht / 100, poids), repartirAuProrata(tva / 100, poids)]
+  return categories.map((c, i) => [c, { ht: arrondiCentimes(parts[0][i]), tva: arrondiCentimes(parts[1][i]) }] as const)
+}
+
+/** HT et TVA cumulés, au centime exact. */
+const cumul = (lignes: ReadonlyArray<{ montantHT: number; montantTVA: number }>) => ({
+  montantHT: lignes.reduce((s, l) => s + arrondiCentimes(l.montantHT), 0) / 100,
+  montantTVA: lignes.reduce((s, l) => s + arrondiCentimes(l.montantTVA || 0), 0) / 100,
+})
 
 function ligneClassee(l: LigneFactureFec, categorie: string): LigneFecClassee {
   return { description: l.description, categorie, montantHT: l.montantHT, montantTVA: l.montantTVA, tauxTVA: l.tauxTVA }
 }
 
 /**
- * Répartit `total` (montant au centime) selon `poids` (positifs) : chaque
- * part arrondie au centime, la plus grosse part (la première en cas
- * d'égalité) prend le reste, de sorte que la somme des parts reste `total`.
+ * Répartit `total` (montant au centime) selon `poids` (positifs), au plus fort
+ * reste : chaque part prend ses centimes entiers, puis les centimes restants
+ * vont aux plus grands restes, à égalité la plus grosse part d'abord, puis
+ * l'ordre. La somme des parts reste `total` et aucune n'a le signe opposé
+ * (FB-VSHR71).
  */
 export function repartirAuProrata(total: number, poids: ReadonlyArray<number>): number[] {
   const somme = poids.reduce((s, p) => s + p, 0)
   if (!(somme > 0)) throw new Error('Répartition sans poids positif')
-  const centimes = Math.round(total * 100)
-  let iMax = 0
-  poids.forEach((p, i) => { if (p > poids[iMax]) iMax = i })
-  const parts = poids.map((p, i) => (i === iMax ? 0 : Math.round((centimes * p) / somme)))
-  parts[iMax] = centimes - parts.reduce((s, p) => s + p, 0)
-  return parts.map((c) => c / 100)
+  const aRepartir = Math.abs(arrondiCentimes(total))
+  const exactes = poids.map((p) => (aRepartir * p) / somme)
+  // Un millionième de centime absorbe le bruit des décimaux binaires.
+  const parts = exactes.map((e) => Math.floor(e + 1e-6))
+  const reste = (i: number) => Math.round((exactes[i] - parts[i]) * 1e6)
+  const manquants = aRepartir - parts.reduce((s, p) => s + p, 0)
+  const ordre = poids.map((_, i) => i).sort((a, b) => reste(b) - reste(a) || poids[b] - poids[a] || a - b)
+  for (const i of ordre.slice(0, manquants)) parts[i] += 1
+  return parts.map((c) => (total < 0 ? -c : c) / 100 || 0)
 }

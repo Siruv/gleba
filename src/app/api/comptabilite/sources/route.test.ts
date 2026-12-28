@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({ auth: vi.fn(), ventes: vi.fn(), factures: vi.f
 vi.mock('@/lib/auth-utils', () => ({ requireAuthApi: mocks.auth }))
 vi.mock('@/lib/prisma', () => ({ default: {
   venteManuelle: { findMany: mocks.ventes }, exploitation: { findUnique: mocks.exploitation },
+  cibleReglement: { findMany: async () => [] },
 } }))
 // Les factures viennent du même chargeur que la liste des revenus (D231).
 vi.mock('@/lib/kpi/compta', async (importOriginal) => ({
@@ -54,6 +55,19 @@ describe('GET /api/comptabilite/sources : une ligne par devise, jamais EUR + XPF
     const select = mocks.ventes.mock.calls[0][0].select
     expect('contexteFiscal' in select).toBe(CONTEXTE_FISCAL_VENTE_DISPONIBLE)
     expect(mocks.ventes.mock.calls[0][0].where.userId).toBe('qa')
+  })
+
+  it('nomme en clair les ventes et les remboursements au marché', async () => {
+    const auMarche = { module: 'potager', categorie: 'autre', auto: true }
+    mocks.ventes.mockResolvedValue([
+      { ...auMarche, montant: 30, sourceType: 'caisse' },
+      { ...auMarche, montant: -8, sourceType: 'caisse_avoir' },
+    ])
+    const { sources } = await appeler()
+    expect(sources.map((s: { label: string; montant: number }) => [s.label, s.montant])).toEqual([
+      ['Ventes au marché', 30],
+      ['Remboursements au marché', -8],
+    ])
   })
 
   it('applique le filtre d’atelier de la liste, ventes sans module comprises (D231)', async () => {

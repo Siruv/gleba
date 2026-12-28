@@ -1,3 +1,4 @@
+import { messageFicheChangee, vueRecolte } from "@/lib/api/etat-vu"
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
@@ -34,6 +35,7 @@ vi.mock("@/lib/prisma", () => {
       findMany: mocks.recolteFindMany, updateMany: mocks.recolteUpdateMany, delete: mocks.recolteDelete,
     },
     venteManuelle: { findFirst: vi.fn().mockResolvedValue(null) },
+    actionApplication: { findMany: vi.fn().mockResolvedValue([]) },
     produitBoutique: { count: vi.fn().mockResolvedValue(0) },
     // Verdict DAR de la mise en vente : aucun traitement sur ce lot.
     intervention: { findMany: vi.fn().mockResolvedValue([]) },
@@ -659,6 +661,21 @@ describe("lignée d'une récolte scindée", () => {
       { where: { userId: "u1", id: 1151 }, data: { recolteOrigineId: null } },
     ])
     expect(mocks.recolteUpdateMany.mock.invocationCallOrder.at(-1)!).toBeLessThan(mocks.recolteDelete.mock.invocationCallOrder[0])
+  })
+
+  it("vendue depuis : supprimée par une application (prudent) ou par un écran qui ne l'a pas vue vendue, elle reste avec sa vente", async () => {
+    mocks.recolteDelete.mockClear()
+    mocks.recolteFindUnique.mockResolvedValue({ ...SAISIE, statut: "vendu" })
+    const supprimer = (suite: string) => DELETE(new Request(`http://localhost/api/recoltes/1150${suite}`, { method: "DELETE" }) as never, params)
+    const refusee = await supprimer("?prudent=1")
+    expect([refusee.status, (await refusee.json()).error]).toEqual([409, "Cette récolte a été vendue ou est sortie du stock depuis : annulez d’abord cette sortie, puis la récolte."])
+    expect((await supprimer("")).status).toBe(409)
+    // L'écran la montrait en stock : sa question parlait d'autre chose.
+    const surUnLot = await supprimer(`?vu=${encodeURIComponent(vueRecolte({ statut: "en_stock", quantite: SAISIE.quantite, stockDisponibleCommercial: null }))}`)
+    expect([surUnLot.status, (await surUnLot.json()).error]).toEqual([409, messageFicheChangee("Cette récolte")])
+    expect(mocks.recolteDelete).not.toHaveBeenCalled()
+    // Il la montrait vendue, et la question l'annonçait : elle part avec sa vente.
+    expect((await supprimer(`?vu=${encodeURIComponent(vueRecolte({ statut: "vendu", quantite: SAISIE.quantite, stockDisponibleCommercial: null }))}`)).status).toBe(200)
   })
 
   it("supprimée sans part : aucune écriture de lignée", async () => {

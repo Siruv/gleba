@@ -7,14 +7,16 @@ import { Prisma } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { verrouillerStockCommercial } from '@/lib/stocks/verrou-commercial'
 import { createVenteFromRecolteArbre, createVenteFromProductionBois, deleteAutoEntry } from '@/lib/auto-compta'
-import { annulerFactureLiee, creerFacture } from '@/lib/facture-utils'
+import { annulerFactureLiee, creerFacture, garderClassementFacture } from '@/lib/facture-utils'
 import { ajouterReglementTx } from '@/lib/comptabilite/reglements'
 import { modeReglementSchema, modePaiementDepuisReglement } from '@/lib/validations/reglement'
 import { nouveauReglementSchema } from '@/lib/validations/reglements'
 import { suiviReglementActif, suiviReglementParCle } from '@/lib/comptabilite/suivi-reglement-source'
 import { cleSourceReglement } from '@/lib/comptabilite/cle-reglement'
-import { finJourLivraison } from '@/lib/commercial/dates-stock'
+import { finDuJourEnCours } from '@/lib/commercial/dates-stock'
 import { indisponibiliteLotVerger } from './disponibilite-lot'
+import { quantiteCanonique } from '@/lib/stocks/milliemes'
+import { formatNombre } from '@/lib/format-utils'
 import { quantiteBois } from '@/lib/commercial/stock-types'
 import { invalidateKpi } from '@/lib/kpi/cache'
 import { ErreurVerger } from './erreur'
@@ -22,10 +24,27 @@ import { controlerPromessesBoutique, lirePromessesBoutique } from '@/lib/boutiqu
 import { prixFruitApi, dateRecolteApi } from './creation-recolte'
 import { montantVenteFruit, tarifVenteFruit } from './montant-vente'
 import { arrondiEuros } from '@/lib/comptabilite/arrondi'
+import { ventilerTTC } from '@/lib/comptabilite/ventilation-ttc'
 import { libellesVenteBois } from './production-bois'
 import { verdictDarFruit } from './dar'
+import { cibleDe, refCible, SELECT_LOT_CIBLE } from './cible'
 import { exigerVenteHorsDar } from '@/lib/phyto/refus-dar'
 import { TAUX_TVA_BOIS_PAR_DEFAUT } from './tva-bois'
+import { categorieFecBois } from '@/lib/comptabilite/categorie-fec'
+
+/**
+ * La vente directe porte le lot entier : la fenêtre ouverte sur 11 kg en vendait
+ * 22 quand la récolte avait été corrigée entre-temps (fiche du 2026-12-27).
+ * L'écran joint la quantité qu'il affiche ; changée, elle se revoit avant de vendre.
+ */
+function exigerQuantiteLue(lue: unknown, lot: { quantite: number; unite: string }) {
+  if (lue === undefined || lue === null) return
+  if (typeof lue !== 'number' || !Number.isFinite(lue)) throw new ErreurVerger('Quantité lue invalide.', 400, 'quantiteLue')
+  if (quantiteCanonique(lue) === quantiteCanonique(lot.quantite)) return
+  const dire = (q: number) => `${formatNombre(q, 3)} ${lot.unite}`
+  throw new ErreurVerger(`Ce lot a été corrigé depuis l’ouverture de cette fenêtre : il contient ${dire(lot.quantite)}, et non ${dire(lue)}. Rien n’est vendu. Vérifiez le total, puis validez à nouveau.`,
+    409, undefined, 'LOT_CHANGE', { quantiteActuelle: lot.quantite })
+}
 
 /** Lecture et décision sous le même verrou que les BL et les règlements. */
 export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string, acteurId: string, id: number, saisie: Record<string, unknown>) {
@@ -52,8 +71,8 @@ export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string
     await verrouillerStockCommercial(tx, userId)
     const table = type === 'fruit' ? 'recoltes_arbres' : 'production_bois'
     await tx.$queryRaw(Prisma.sql`SELECT id FROM ${Prisma.raw(table)} WHERE id = ${id} AND user_id = ${userId} FOR UPDATE`)
-    const fruit = type === 'fruit' ? await tx.recolteArbre.findUnique({ where: { id, userId }, include: { arbre: true } }) : null
-    const bois = type === 'bois' ? await tx.productionBois.findUnique({ where: { id, userId }, include: { arbre: true } }) : null
+    const fruit = type === 'fruit' ? await tx.recolteArbre.findUnique({ where: { id, userId }, include: { arbre: true, lotArbres: { select: SELECT_LOT_CIBLE } } }) : null
+    const bois = type === 'bois' ? await tx.productionBois.findUnique({ where: { id, userId }, include: { arbre: true, lotArbres: { select: SELECT_LOT_CIBLE } } }) : null
     const courant = fruit ?? bois
     if (!courant) throw new ErreurVerger('Lot introuvable.', 404)
     if (sortiePhysique) return sortirReliquatVerger(tx, userId, type, courant, saisie)
@@ -74,6 +93,7 @@ export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string
     const nouvelleVente = statut === 'vendu' && courant.statut !== 'vendu'
     const sourceType = fruit ? 'recolte_arbre' : 'production_bois'
     if (nouvelleVente && courant.statut !== 'en_stock') throw new ErreurVerger('Remettez ce lot en stock avant de le vendre.', 409)
+    if (nouvelleVente) exigerQuantiteLue(saisie.quantiteLue, fruit ? { quantite: fruit.quantite, unite: 'kg' } : quantiteBois(bois!))
     // Vendre un lot promis à une commande de la boutique demande confirmation, comme pour un BL.
     const promesses = nouvelleVente && saisie.confirmerStockPromis !== true ? await lirePromessesBoutique(tx, userId, [type]) : null
     if (nouvelleVente && await suiviReglementParCle(tx, userId, cleSourceReglement('vente', sourceType, id))) throw new ErreurVerger('Ce lot possède déjà un historique de vente et de règlements. Préparez un nouveau BL pour revendre le stock retourné avec son propre suivi.', 409)
@@ -82,7 +102,7 @@ export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string
     if (courant.factureId && statut === 'vendu' && ['prixKg', 'prixTotal', 'prixVente', 'dateVente', 'clientId', 'clientNom'].some(c => saisie[c] !== undefined)) throw new ErreurVerger('Cette vente est facturée. Corrigez-la avec un avoir depuis Comptabilité > Factures.', 409)
     // Mise en vente d'une récolte de fruits : refusée (ErreurDarEnCours, 409)
     // tant qu'un délai avant récolte légal court ; un rappel n'empêche rien.
-    const dar = fruit ? await verdictDarFruit(tx, userId, fruit.arbreId, fruit.parcelleId, fruit.date) : null
+    const dar = fruit ? await verdictDarFruit(tx, userId, refCible(fruit), fruit.parcelleId, fruit.date) : null
     if (nouvelleVente) exigerVenteHorsDar(dar)
     if (saisie.clientId) {
       const client = await tx.client.findFirst({ where: { id: Number(saisie.clientId), userId }, select: { id: true } })
@@ -90,14 +110,15 @@ export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string
     }
     let factureId = courant.factureId
     if (factureId && courant.statut === 'vendu' && statut !== 'vendu') {
-      const annulation = await annulerFactureLiee(tx, userId, factureId)
+      const annulation = await annulerFactureLiee(tx, userId, factureId, saisie.prudent === true)
       if (!annulation.ok) throw new ErreurVerger(annulation.raison, 409)
+      await garderClassementFacture(tx, userId, factureId, { articleStockType: type, articleStockId: String(id), categorieComptable: fruit ? 'fruits' : categorieFecBois(bois!.qualiteBois), atelier: 'verger' })
       factureId = null
     }
     const dateVente = statut === 'vendu'
       ? saisie.dateVente !== undefined ? dateRecolteApi(saisie.dateVente, 'dateVente', new Date())! : nouvelleVente ? new Date() : courant.dateVente ?? new Date()
       : courant.dateVente
-    if (statut === 'vendu' && dateVente! > finJourLivraison(new Date())) throw new ErreurVerger('Une vente réelle ne peut pas être datée dans le futur.', 400, 'dateVente')
+    if (statut === 'vendu' && dateVente! > finDuJourEnCours()) throw new ErreurVerger('Une vente réelle ne peut pas être datée dans le futur.', 400, 'dateVente')
     const indisponible = statut === 'vendu' ? indisponibiliteLotVerger(courant, dateVente!) : null
     if (indisponible === 'avant_production') throw new ErreurVerger('Ce lot n’existait pas à la date de vente. Corrigez la date ou attendez sa production.', 409, 'dateVente')
     if (indisponible === 'perime') throw new ErreurVerger('Ce lot est périmé à la date de vente. Vérifiez sa date ou enregistrez sa perte.', 409)
@@ -121,16 +142,19 @@ export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string
     if (statut === 'vendu' && q.quantite <= 0) throw new ErreurVerger('Le lot ne contient aucune quantité vendable.')
     if (saisie.creerFacture) {
       const tauxTVA = fruit ? 5.5 : TAUX_TVA_BOIS_PAR_DEFAUT
-      const totalHT = total / (1 + tauxTVA / 100)
-      const textes = bois ? libellesVenteBois({ ...bois, arbreNom: bois.arbre?.nom }) : null
-      const description = fruit ? `${fruit.arbre.nom}${fruit.arbre.espece ? ` - ${fruit.arbre.espece}` : ''}` : textes!.ligneFacture
-      const f = await creerFacture(tx, { userId, type: 'facture', neeDUneVente: true, clientId, clientNom: clientNom ?? undefined, date: dateVente!,
+      // Même ventilation que la vente directe, l'aide CA3 et le FEC (FB-E1G6DS).
+      const { montantHT: totalHT, montantTVA: totalTVA } = ventilerTTC(total, tauxTVA)
+      const textes = bois ? libellesVenteBois({ ...bois, arbreNom: (bois.lotArbres ?? bois.arbre)?.nom }) : null
+      const origine = fruit ? cibleDe(fruit) : null
+      const description = origine ? `${origine.nom}${origine.espece ? ` - ${origine.espece}` : ''}` : textes!.ligneFacture
+      const f = await creerFacture(tx, { userId, type: 'facture', neeDUneVente: true, clientId, clientNom: clientNom ?? undefined, date: dateVente!, jourVente: dateVente!,
         objet: fruit ? `Vente de ${description}` : textes!.objetFacture,
-        totalHT, totalTVA: total - totalHT, totalTTC: total, statut: historique?.paye ? 'payee' : 'emise',
+        totalHT, totalTVA, totalTTC: total, statut: historique?.paye ? 'payee' : 'emise',
         datePaiement: historique?.paye ? dateVente! : null,
         modePaiement: historique ? modePaiementDepuisReglement(historique.modeReglement) : null,
-        lignes: [{ description, quantite: q.quantite, unite: q.unite, prixUnitaire: totalHT / q.quantite, tauxTVA,
-          montantHT: totalHT, montantTVA: total - totalHT, montantTTC: total }],
+        lignes: [{ description, quantite: q.quantite, unite: q.unite, prixUnitaire: total / (1 + tauxTVA / 100) / q.quantite, tauxTVA,
+          montantHT: totalHT, montantTVA: totalTVA, montantTTC: total,
+          articleStockType: type, articleStockId: String(id), categorieComptable: fruit ? 'fruits' : categorieFecBois(bois!.qualiteBois), atelier: 'verger' }],
       })
       factureId = f.id
     }
@@ -140,9 +164,9 @@ export async function modifierVenteVerger(type: 'fruit' | 'bois', userId: string
       ? await tx.recolteArbre.update({ where: { id, userId }, data: { ...commun, ...INCREMENT_VERSION,
         ...(statut === 'vendu' ? { prixTotal: total, prixKg: tarifKg } : { prixTotal: totalSaisi, prixKg: prixKgSaisi }),
         ...(saisie.datePeremption !== undefined ? { datePeremption: dateRecolteApi(saisie.datePeremption, 'datePeremption') } : {}),
-      }, include: { arbre: { select: { id: true, nom: true, type: true, espece: true } } } })
+      }, include: { arbre: { select: { id: true, nom: true, type: true, espece: true } }, lotArbres: { select: SELECT_LOT_CIBLE } } })
       : await tx.productionBois.update({ where: { id, userId }, data: { ...commun, destination: statut === 'vendu' ? 'vente' : texte('destination'),
-        prixVente: statut === 'vendu' ? total : totalSaisi }, include: { arbre: { select: { id: true, nom: true, type: true, espece: true } } } })
+        prixVente: statut === 'vendu' ? total : totalSaisi }, include: { arbre: { select: { id: true, nom: true, type: true, espece: true } }, lotArbres: { select: SELECT_LOT_CIBLE } } })
     await controlerPromessesBoutique(tx, userId, promesses)
     let miroir: { id: number } | null = null
     if (updated.statut === 'vendu') {

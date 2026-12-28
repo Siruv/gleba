@@ -1,5 +1,8 @@
 import { z } from 'zod'
 import { dateEcritureSchema } from '@/lib/exercices'
+import { arrondiEuros } from '@/lib/comptabilite/arrondi'
+import { formatNombre } from '@/lib/format-utils'
+import { REFUS_PAYEE_A_CREDIT } from '@/lib/comptabilite/encaissement-vente'
 import { refusVentilationFournie } from '@/lib/comptabilite/ventilation-ttc'
 import { modeReglementSchema } from './reglement'
 import { pjUrlSchema } from './justificatif'
@@ -17,13 +20,15 @@ const venteManuelleBase = z.object({
   unite: z.string().max(50).nullable().optional(),
   prixUnitaire: z.number().min(0).nullable().optional(),
   tauxTVA: z.number().min(0).max(100).optional().default(5.5),
-  montant: z.number().min(0, 'Montant requis'),
+  // Au centime dès la saisie ; quantité et prix unitaire gardent leur précision (FB-88N2JL).
+  montant: z.number().min(0, 'Montant requis').transform(arrondiEuros),
   montantHT: z.number().min(0).nullable().optional(),
   montantTVA: z.number().min(0).nullable().optional(),
   clientId: z.number().int().nullable().optional(),
   clientNom: z.string().max(200).nullable().optional(),
   module: z.string().max(50).nullable().optional(),
-  paye: z.boolean().optional().default(true),
+  // Payée sauf mention contraire ; « À crédit » la laisse à régler (voir la création).
+  paye: z.boolean().optional(),
   notes: z.string().max(5000).nullable().optional(),
   // PROMPT 15A
   journal: z.enum(JOURNAUX).optional().default('VE'),
@@ -31,6 +36,18 @@ const venteManuelleBase = z.object({
   numeroPiece: z.string().max(50).nullable().optional(),
   pjUrl: pjUrlSchema,
 })
+
+/**
+ * Quantité × prix unitaire doit donner le total : 10 kg à 10,55 € faisaient
+ * 220 €. L'écart admis est celui d'un prix unitaire lui-même arrondi au
+ * centime (3 kg à 3,33 € pour 10 €).
+ */
+export function refusTotal(quantite: number | null | undefined, prixUnitaire: number | null | undefined, montant: number): string | null {
+  if (!quantite || prixUnitaire == null) return null
+  const attendu = arrondiEuros(quantite * prixUnitaire)
+  if (Math.abs(quantite * prixUnitaire - montant) <= Math.max(0.01, quantite * 0.005) + 1e-9) return null
+  return `Le total ne correspond pas : ${formatNombre(quantite, 3)} × ${formatNombre(prixUnitaire, 4)} font ${formatNombre(attendu, 2)}, pas ${formatNombre(montant, 2)}. Corrigez la quantité, le prix unitaire ou le total.`
+}
 
 /**
  * COM-02 (revue Codex du 2026-11-12) : HT et TVA fournis doivent être
@@ -41,7 +58,10 @@ const venteManuelleBase = z.object({
 export const createVenteManuelleSchema = venteManuelleBase.superRefine((v, ctx) => {
   const refus = refusVentilationFournie(v.montant, v.tauxTVA, v.montantHT, v.montantTVA)
   if (refus) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['montantTVA'], message: refus })
-})
+  const total = refusTotal(v.quantite, v.prixUnitaire, v.montant)
+  if (total) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['montant'], message: total })
+  if (v.paye && v.modeReglement === 'À crédit') ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['modeReglement'], message: REFUS_PAYEE_A_CREDIT })
+}).transform((v) => ({ ...v, paye: v.paye ?? v.modeReglement !== 'À crédit' }))
 
 export const updateVenteManuelleSchema = venteManuelleBase.partial().extend({
   id: z.number().int().min(1, 'ID requis'),

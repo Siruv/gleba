@@ -1,3 +1,4 @@
+import { filtrePeriodeRegistreSoins } from '@/lib/elevage/date-registre-soin'
 import { FicheModifieeAilleurs, INCREMENT_VERSION, lireVersionLue, versionFichePerimee } from '@/lib/api/version-fiche'
 import { darIndicatifApresCorrection, MESSAGE_NATURE_AVEC_AMM, natureContreditAmm } from '@/lib/phyto/delai-avant-recolte'
 import { verrouillerReglements } from '@/lib/comptabilite/verrou-reglements'
@@ -11,15 +12,20 @@ import { ErreurReglement } from '@/lib/comptabilite/monnaie'
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
+import { CODE_FICHE_CHANGEE, etatVuPerime, messageFicheChangee, vueVersion } from '@/lib/api/etat-vu'
 import { invalidateKpi } from '@/lib/kpi'
 import { whereArrosageNote } from '@/lib/irrigation/arrosages-notes'
 import { apresDemain, MESSAGE_REALISEE_FUTURE } from '@/lib/interventions/date-realisee'
 import { calculerStatsInterventions } from '@/lib/interventions/stats'
+import { coutTotalCorrige, coutTotalIntervention, SOURCES_DEPENSE_INTERVENTION, type CoutsIntervention } from '@/lib/interventions/couts'
+import { selectPrixFertilisant, valeurFertilisation } from '@/lib/comptabilite/valorisation-fertilisation'
 import { irrigationCache } from '@/lib/irrigation-cache'
 import { supprimerArrosageNote } from '@/lib/irrigation-recording'
 import { lireAnnee } from '@/lib/api/annee'
+import { refusDatesFiltre } from '@/lib/api/dates-filtre'
 import { createDepenseFromIntervention, deleteAutoEntry } from '@/lib/auto-compta'
 import { createInterventionSchema, updateInterventionSchema } from '@/lib/validations/intervention'
 import { verifierReferencesIntervention } from '@/lib/interventions/references'
@@ -37,8 +43,12 @@ import {
   journaliserRectificationPhyto,
   motifRectification,
 } from '@/lib/tracabilite/historique-phyto'
+import { nomAnimal, nomLot } from '@/lib/elevage/cible'
 import type { Prisma } from '@prisma/client'
 import type { ZodError } from 'zod'
+import { formatNombre } from '@/lib/format-utils'
+import { filtreOperationsArbresVisibles } from '@/lib/verger/arbres-vivants'
+import { cibleDe, SELECT_LOT_CIBLE } from '@/lib/verger/cible'
 
 /**
  * Un refus de validation nomme le champ fautif : « Données invalides » seul
@@ -81,6 +91,9 @@ type EntreeRegistre = Record<string, unknown> & {
   source: string
 }
 
+/** Lignes rendues à l'écran, les plus récentes ; `total` et `stats` portent sur toutes. */
+const LIGNES_RENDUES = 500
+
 /**
  * Espèce et variété d'une culture, réduites à ce que le registre affiche :
  * la ligne complète portait l'id de l'auteur d'une entrée partagée par un
@@ -99,6 +112,8 @@ export async function GET(request: NextRequest) {
     const dateFrom = searchParams.get('dateFrom')
     const dateTo = searchParams.get('dateTo')
     const fait = searchParams.get('fait')
+    const refusDates = refusDatesFiltre(searchParams, 'dateFrom', 'dateTo')
+    if (refusDates) return refusDates
     // Revue 2026-09-28 : `annee=all` (registre phyto du verger, qui n'a pas
     // d'exercice et perdait ses traitements de l'an passé au 1er janvier).
     const { annee, bornes } = lireAnnee(searchParams)
@@ -126,7 +141,6 @@ export async function GET(request: NextRequest) {
     const manualInterventions = await prisma.intervention.findMany({
       where,
       orderBy: { date: 'desc' },
-      take: 500,
     })
 
     // Résoudre les noms des cultures et planches liées
@@ -346,7 +360,7 @@ export async function GET(request: NextRequest) {
       },
       include: {
         planche: true,
-        fertilisant: true,
+        fertilisant: { select: { id: true, type: true, ...selectPrixFertilisant(userId) } },
       },
     })
 
@@ -357,11 +371,11 @@ export async function GET(request: NextRequest) {
       cultureId: null,
       plancheId: f.plancheId,
       arbreId: null,
-      description: `${f.fertilisant?.id || 'Fertilisation'} - ${f.quantite}${f.fertilisant?.type === 'liquide' ? 'L' : 'kg'} sur ${f.planche?.nom || '?'}`,
+      description: `${f.fertilisant?.id || 'Fertilisation'} - ${formatNombre(f.quantite, 3)} ${f.fertilisant?.type === 'liquide' ? 'L' : 'kg'} sur ${f.planche?.nom || '?'}`,
       dureeMinutes: null,
       nbPersonnes: null,
       coutMainOeuvre: null,
-      coutTotal: f.fertilisant?.prix ? f.quantite * f.fertilisant.prix : null,
+      coutTotal: valeurFertilisation(f),
       datePrevue: null,
       fait: true,
       produitPhyto: null, numAMM: null, cibleTraitement: null,
@@ -370,7 +384,7 @@ export async function GET(request: NextRequest) {
       intrantNom: f.fertilisant?.id || null,
       intrantQuantite: f.quantite,
       intrantUnite: f.fertilisant?.type === 'liquide' ? 'L' : 'kg',
-      intrantCout: f.fertilisant?.prix ? f.quantite * f.fertilisant.prix : null,
+      intrantCout: valeurFertilisation(f),
       intrantNumLot: null,
       notes: f.notes,
       createdAt: f.createdAt,
@@ -382,12 +396,16 @@ export async function GET(request: NextRequest) {
     }))
 
     // === 5. Operations arbres ===
+    // Même liste que Verger > Opérations : un travail prévu sur un arbre mort ou
+    // un lot clos n'attend plus rien.
     const opsArbres = await prisma.operationArbre.findMany({
       where: {
-        userId,
+        ...filtreOperationsArbresVisibles(userId),
+        // Une greffe ou un traitement seulement proposé n'est pas une intervention ; noté fait, il en est une.
+        AND: [{ OR: [{ fait: true }, { aConfirmer: false }] }],
         date: periode,
       },
-      include: { arbre: true },
+      include: { arbre: { select: { id: true, nom: true } }, lotArbres: { select: SELECT_LOT_CIBLE } },
     })
 
     const arbreEntries = opsArbres.map((op) => ({
@@ -397,7 +415,7 @@ export async function GET(request: NextRequest) {
       cultureId: null,
       plancheId: null,
       arbreId: op.arbreId,
-      description: `${op.description || op.type} - ${op.arbre?.nom || 'Arbre #' + op.arbreId}`,
+      description: `${op.description || op.type} - ${cibleDe(op).libelle}`,
       dureeMinutes: null,
       nbPersonnes: null,
       coutMainOeuvre: null,
@@ -428,7 +446,8 @@ export async function GET(request: NextRequest) {
     const soins = await prisma.soinAnimal.findMany({
       where: {
         userId,
-        date: periode,
+        // Un parage saisi en décembre pour janvier compte à sa date prévue, comme au registre des soins.
+        ...filtrePeriodeRegistreSoins(periode),
       },
       include: {
         animal: true,
@@ -443,7 +462,7 @@ export async function GET(request: NextRequest) {
       cultureId: null,
       plancheId: null,
       arbreId: null,
-      description: `Soin ${s.type} - ${s.animal?.nom || s.lot?.nom || 'Animal'}${s.description ? ' : ' + s.description : ''}`,
+      description: `Soin ${s.type} - ${s.animal ? nomAnimal(s.animal) : s.lot ? nomLot(s.lot) : 'Animal'}${s.description ? ' : ' + s.description : ''}`,
       dureeMinutes: null,
       nbPersonnes: null,
       coutMainOeuvre: null,
@@ -457,7 +476,7 @@ export async function GET(request: NextRequest) {
       intrantQuantite: s.quantite,
       intrantUnite: s.unite,
       intrantCout: s.cout,
-      intrantNumLot: null,
+      intrantNumLot: s.numeroLotMedicament,
       notes: s.notes,
       createdAt: s.createdAt,
       updatedAt: s.createdAt,
@@ -540,7 +559,7 @@ export async function GET(request: NextRequest) {
 
     const stats = calculerStatsInterventions(allEntries)
 
-    return NextResponse.json({ data: allEntries.slice(0, 500), stats })
+    return NextResponse.json({ data: allEntries.slice(0, LIGNES_RENDUES), stats, total: allEntries.length })
   } catch (err) {
     if (err instanceof ErreurReglement) return NextResponse.json({ error: err.message }, { status: err.status })
     console.error('Erreur GET /api/interventions:', err)
@@ -551,7 +570,9 @@ export async function GET(request: NextRequest) {
 /** L'arrosage noté à remplacer n'existe plus : un autre envoi l'a déjà complété. */
 class ArrosageDejaComplete extends Error {}
 
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -618,7 +639,7 @@ export async function POST(request: NextRequest) {
           dureeMinutes: d.dureeMinutes ?? null,
           nbPersonnes: d.nbPersonnes,
           coutMainOeuvre: d.coutMainOeuvre ?? null,
-          coutTotal: d.coutTotal ?? null,
+          coutTotal: coutTotalIntervention(d),
           datePrevue: d.datePrevue ?? null,
           fait: d.fait,
           // Phyto fields
@@ -872,6 +893,12 @@ export async function PATCH(request: NextRequest) {
         ;(data as Record<string, unknown>)[champ] =
           typeof valeur === 'string' && valeur.trim() === '' ? null : valeur ?? null
       }
+      // Le total suit les coûts finaux, même si un seul est envoyé (FB-9TU9GV).
+      const coutsEnvoyes: CoutsIntervention = {}
+      for (const champ of ['intrantCout', 'coutMainOeuvre', 'coutTotal'] as const) {
+        if (present(champ)) coutsEnvoyes[champ] = v[champ] ?? null
+      }
+      if (Object.keys(coutsEnvoyes).length) data.coutTotal = coutTotalCorrige(existing, coutsEnvoyes)
       // Un délai changé ou expressément confirmé ici est celui de l'exploitant :
       // il cesse d'être l'indication recopiée du catalogue. Le même délai renvoyé
       // par le formulaire (correction des notes) reste une indication (ADV221).
@@ -993,7 +1020,7 @@ export async function PATCH(request: NextRequest) {
         })
       }
       // Le helper retire aussi le miroir d'une intervention planifiée ou sans coût.
-      await createDepenseFromIntervention(userId, updated, tx)
+      await createDepenseFromIntervention(userId, updated, tx, existing)
       return updated
     })
 
@@ -1040,6 +1067,7 @@ export async function DELETE(request: NextRequest) {
       // changer ce qui doit être conservé (contre-revue ADV248-1).
       const courante = await tx.intervention.findFirst({ where: { id: existing.id, userId } })
       if (!courante) return false
+      if (etatVuPerime(request, vueVersion(courante))) return 'changee' as const
       // Un traitement réalisé ne disparaît plus sans trace : son état complet
       // est déposé dans l'historique du registre avant la suppression
       // (arrêté du 24 décembre 2025, art. 3 ; revue de conformité, C3).
@@ -1054,12 +1082,15 @@ export async function DELETE(request: NextRequest) {
           auteurId: session!.user.id,
         })
       }
-      await deleteAutoEntry('intervention', courante.id, 'depense', userId, tx)
+      for (const source of SOURCES_DEPENSE_INTERVENTION) await deleteAutoEntry(source, courante.id, 'depense', userId, tx)
       await tx.intervention.delete({ where: { id: courante.id, userId } })
       return true
     })
     if (!supprimee) {
       return NextResponse.json({ error: 'Intervention non trouvée' }, { status: 404 })
+    }
+    if (supprimee === 'changee') {
+      return NextResponse.json({ error: messageFicheChangee('Cette intervention'), code: CODE_FICHE_CHANGEE }, { status: 409 })
     }
     invalidateKpi(userId)
     irrigationCache.invalidateUser(userId)

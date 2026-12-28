@@ -22,6 +22,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
+import { contientTexte } from "@/lib/recherche/texte"
 import { especeBaseId } from "@/lib/elevage/espece-base"
 import { signalerFromagesEcartes } from "@/lib/elevage/signalement-fromages"
 
@@ -70,8 +71,9 @@ export function ComposerLotDialog({
       .then((payload: { data: AnimalChoix[] }) => {
         if (annule) return
         const base = especeBaseId(lot.especeAnimaleId)
+        // Un membre d'une autre espèce (lot dont le profil a changé) reste à l'écran pour être retiré.
         const eligibles = payload.data
-          .filter((a) => especeBaseId(a.especeAnimale.id) === base)
+          .filter((a) => especeBaseId(a.especeAnimale.id) === base || a.lot?.id === lot.id)
           .sort((a, b) => libelle(a).localeCompare(libelle(b), "fr"))
         setAnimaux(eligibles)
         setCoches(new Set(eligibles.filter((a) => a.lot?.id === lot.id).map((a) => a.id)))
@@ -94,10 +96,7 @@ export function ComposerLotDialog({
   const ajouter = animaux.filter((a) => coches.has(a.id) && !membresInitiaux.has(a.id)).map((a) => a.id)
   const retirer = animaux.filter((a) => !coches.has(a.id) && membresInitiaux.has(a.id)).map((a) => a.id)
 
-  const filtre = recherche.trim().toLowerCase()
-  const visibles = filtre
-    ? animaux.filter((a) => `${a.nom ?? ""} ${a.identifiant ?? ""}`.toLowerCase().includes(filtre))
-    : animaux
+  const visibles = animaux.filter((a) => contientTexte(`${a.nom ?? ""} ${a.identifiant ?? ""}`, recherche))
 
   const basculer = (id: number, coche: boolean) => {
     setCoches((courant) => {

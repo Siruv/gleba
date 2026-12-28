@@ -8,7 +8,9 @@ export const cibleReglementSchema = z.object({
 export type CibleDeReglement = z.infer<typeof cibleReglementSchema>
 export const nouveauReglementSchema = cibleReglementSchema.extend({
   montant: z.union([z.number(), z.string().min(1).max(30)]),
-  date: z.coerce.date().min(new Date('1990-01-01')),
+  /** Devise dans laquelle l'écran montrait le montant ; absente, celle de la pièce. */
+  devise: z.string().regex(/^[A-Z]{3}$/).optional(),
+  date: z.coerce.date({ error: 'Date invalide.' }).min(new Date('1990-01-01'), 'Date invalide : trop ancienne.'),
   modeReglement: z
     .enum(MODES_REGLEMENT)
     .refine((v) => v !== 'À crédit', 'Un règlement doit avoir un mode de paiement effectif.'),
@@ -21,6 +23,8 @@ export const nouveauReglementSchema = cibleReglementSchema.extend({
 export const annulerReglementSchema = z.object({
   id: z.string().min(1).max(100),
   motif: z.string().trim().min(3).max(500),
+  /** `erreur` : la saisie était fausse ; `rejet` : l'argent est venu puis reparti. */
+  nature: z.enum(['erreur', 'rejet']).default('erreur'),
 })
 /**
  * Correction en place d'un règlement : référence et note seulement. Tout autre

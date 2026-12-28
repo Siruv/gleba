@@ -9,11 +9,15 @@
  * = ancienne + days. Sinon utilise `date` comme valeur absolue.
  */
 
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { INCREMENT_VERSION } from '@/lib/api/version-fiche'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { z } from 'zod'
+
+// « Reporter de 7 jours » relancé après une réponse perdue décalait deux fois (revue du 2026-12-28).
+export const POST = creationRejouable(reporter)
 
 const schema = z
   .object({
@@ -23,7 +27,7 @@ const schema = z
   })
   .refine((d) => d.days != null || d.date != null, { message: 'days ou date requis' })
 
-export async function POST(request: NextRequest) {
+async function reporter(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
 
@@ -45,15 +49,16 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ updated: r.count, mode: 'absolute' })
     }
 
-    // Décalage relatif : on lit pour chaque soin sa datePrevue actuelle puis ajoute days
+    // Décalage relatif : depuis l'échéance de chaque soin, son rappel ou sa
+    // propre date. Un soin à faire sans rappel n'était jamais reporté.
     const soins = await prisma.soinAnimal.findMany({
-      where: { id: { in: ids }, userId: session.user.id, datePrevue: { not: null } },
-      select: { id: true, datePrevue: true },
+      where: { id: { in: ids }, userId: session.user.id, OR: [{ datePrevue: { not: null } }, { fait: false }] },
+      select: { id: true, date: true, datePrevue: true },
     })
 
     await prisma.$transaction(
       soins.map((s) => {
-        const next = new Date(s.datePrevue!)
+        const next = new Date(s.datePrevue ?? s.date)
         next.setUTCDate(next.getUTCDate() + (days ?? 0))
         return prisma.soinAnimal.update({ where: { id: s.id }, data: { datePrevue: next, ...INCREMENT_VERSION } })
       })

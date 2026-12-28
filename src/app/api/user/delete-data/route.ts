@@ -5,6 +5,7 @@
 
 import { NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
+import { oublierCreations } from '@/lib/api/creation-traces'
 import { requireAuthApi } from '@/lib/auth-utils'
 import { getUserId, refusSiPasProprietaire } from '@/lib/exploitation/garde-session'
 import { MESSAGES_REFUS_DEMO, refusSiCompteDemo } from '@/lib/demo-garde'
@@ -61,6 +62,7 @@ export async function DELETE() {
       // du 2026-10-30). Puis les produits transformés jamais livrés, issus de
       // ces fruits.
       await tx.mouvementStockCommercial.deleteMany({ where: { userId, nature: { not: 'livraison' } } })
+      await oublierCreations(tx, userId)
       const lotsTransformes = await tx.lotTransforme.deleteMany({ where: { userId } })
 
       // 1. Irrigations planifiées (dépendent de cultures)
@@ -108,24 +110,42 @@ export async function DELETE() {
         where: { userId },
       })
 
-      // 8. Arbres. Leur bois est conservé, sans arbre : un lot entamé est figé
-      // par la base tant qu'il a un reliquat, il est donc détaché d'abord.
+      // 8. Arbres et lots d'arbres. Leur bois est conservé, sans eux : un lot
+      // entamé est figé par la base tant qu'il a un reliquat, il est donc
+      // détaché d'abord.
       const boisEntames = await tx.productionBois.findMany({
-        where: { userId, arbreId: { not: null }, stockDisponibleCommercial: { not: null } },
+        where: { userId, OR: [{ arbreId: { not: null } }, { lotArbresId: { not: null } }], stockDisponibleCommercial: { not: null } },
         select: { id: true, stockDisponibleCommercial: true },
       })
       for (const { id, stockDisponibleCommercial } of boisEntames) {
         await tx.productionBois.update({ where: { id }, data: { stockDisponibleCommercial: null } })
-        await tx.productionBois.update({ where: { id }, data: { arbreId: null, stockDisponibleCommercial } })
+        await tx.productionBois.update({ where: { id }, data: { arbreId: null, lotArbresId: null, effectifConcerne: null, stockDisponibleCommercial } })
       }
+      await tx.productionBois.updateMany({ where: { userId, lotArbresId: { not: null } }, data: { lotArbresId: null, effectifConcerne: null } })
       const arbres = await tx.arbre.deleteMany({
         where: { userId },
       })
+      // Un lot d'arbres suit la même règle, avec ses récoltes, ses travaux et ses
+      // observations : leur clé étrangère ne cascade pas.
+      await tx.recolteArbre.deleteMany({ where: { userId, lotArbresId: { not: null } } })
+      await tx.operationArbre.deleteMany({ where: { userId, lotArbresId: { not: null } } })
+      await tx.observationSante.deleteMany({ where: { userId, lotArbresId: { not: null } } })
+      const lotsArbres = await tx.lotArbres.deleteMany({ where: { userId } })
+      // Boutures, greffons et porte-greffes de la pépinière, avec leurs comptages.
+      const materielVegetal = await tx.materielVegetal.deleteMany({ where: { userId } })
+
+      // 8 bis. Commandes des clients : des promesses sur ces récoltes, pas des
+      // pièces comptables.
+      const commandes = await tx.commandeClient.deleteMany({ where: { userId } })
 
       // 9. Notes
       const notes = await tx.note.deleteMany({
         where: { userId },
       })
+
+      // 10. Trace des saisies faites par une application connectée : elle cite
+      // ces données. Les connexions elles-mêmes suivent le compte.
+      const saisiesApplications = await tx.actionApplication.deleteMany({ where: { userId } })
 
       return {
         irrigations: irrigations.count,
@@ -137,7 +157,11 @@ export async function DELETE() {
         planches: planches.count,
         objets: objets.count,
         arbres: arbres.count,
+        lotsArbres: lotsArbres.count,
+        materielVegetal: materielVegetal.count,
+        commandes: commandes.count,
         notes: notes.count,
+        saisiesApplications: saisiesApplications.count,
         lotsTransformes: lotsTransformes.count,
       }
     })

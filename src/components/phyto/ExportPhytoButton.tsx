@@ -12,6 +12,7 @@
  * L'export consomme la route /api/registre-phyto/export.
  */
 
+import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
 import * as React from "react"
 import { ouvrirApercu } from "@/lib/apercu-document"
 import { Button } from "@/components/ui/button"
@@ -21,7 +22,7 @@ import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Download, FileText } from "lucide-react"
 import { METHODES_TRAITEMENT, PRODUIT_CLASSIFICATIONS } from "@/lib/phyto/methodes"
-import { alertDialog } from "@/lib/global-dialog"
+import { alertDialog, confirmDialog } from "@/lib/global-dialog"
 
 interface ExportPhytoButtonProps {
   format: "pdf" | "csv"
@@ -38,18 +39,22 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
   const [parcelles, setParcelles] = React.useState<{ id: string; nom: string }[]>([])
   const [downloading, setDownloading] = React.useState(false)
 
-  React.useEffect(() => {
-    if (!open) return
+  const [parcellesNonLues, setParcellesNonLues] = React.useState(false)
+  const lireParcelles = React.useCallback(() => {
     fetch("/api/parcelles")
-      .then((r) => (r.ok ? r.json() : []))
+      .then((r) => { if (!r.ok) throw new Error("parcelles non lues"); return r.json() })
       .then((data) => {
         const arr = Array.isArray(data) ? data : Array.isArray(data?.data) ? data.data : []
         setParcelles(arr.map((p: { id: string; nom: string }) => ({ id: p.id, nom: p.nom })))
+        setParcellesNonLues(false)
       })
-      .catch(() => {})
-  }, [open])
+      .catch(() => setParcellesNonLues(true))
+  }, [])
+  React.useEffect(() => { if (open) lireParcelles() }, [open, lireParcelles])
 
   const handleExport = async () => {
+    // Une date vidée exportait l'année en cours, une date à moitié écrite aussi.
+    if (saisieInvalide()) return
     setDownloading(true)
     try {
       const params = new URLSearchParams({
@@ -57,8 +62,8 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
         from,
         to,
         ...(parcelleId && parcelleId !== "all" ? { parcelleId } : {}),
-        ...(especeId ? { especeId } : {}),
-        ...(produit ? { produit } : {}),
+        ...(especeId.trim() ? { especeId: especeId.trim() } : {}),
+        ...(produit.trim() ? { produit: produit.trim() } : {}),
         ...(methode && methode !== "all" ? { methode } : {}),
       })
       // 2026-08-19 — le PDF s'AFFICHE (écran d'aperçu, téléchargement à un clic) ;
@@ -78,6 +83,17 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
         return
       }
       const blob = await res.blob()
+      // Un fichier sans ligne passait pour un registre vide : le dire avant de l'enregistrer.
+      if (res.headers.get("x-registre-lignes") === "0") {
+        const filtre = params.has("parcelleId") || params.has("especeId") || params.has("produit") || params.has("methode")
+        const garder = await confirmDialog(
+          filtre
+            ? "Aucun traitement de la période ne correspond à ces filtres. Vérifiez la parcelle, l’espèce, le produit et la méthode choisis."
+            : "Aucun traitement n’est enregistré sur cette période.",
+          { title: "Registre sans traitement", confirmLabel: "Télécharger quand même", cancelLabel: filtre ? "Revoir les filtres" : "Annuler" },
+        )
+        if (!garder) return
+      }
       const url = URL.createObjectURL(blob)
       const link = document.createElement("a")
       link.href = url
@@ -115,7 +131,7 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
           {label}…
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-md">
+      <DialogContent lecture className="max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Icon className="h-4 w-4" />
@@ -128,18 +144,18 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <Label className="text-xs">Du</Label>
-              <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} />
+              <Label htmlFor="export-phyto-du" className="text-xs">Du</Label>
+              <Input id="export-phyto-du" type="date" required value={from} onChange={(e) => setFrom(e.target.value)} />
             </div>
             <div>
-              <Label className="text-xs">Au</Label>
-              <Input type="date" value={to} onChange={(e) => setTo(e.target.value)} />
+              <Label htmlFor="export-phyto-au" className="text-xs">Au</Label>
+              <Input id="export-phyto-au" type="date" required value={to} onChange={(e) => setTo(e.target.value)} />
             </div>
           </div>
           <div>
-            <Label className="text-xs">Parcelle (toutes par défaut)</Label>
+            <Label htmlFor="export-phyto-parcelle" className="text-xs">Parcelle (toutes par défaut)</Label>
             <Select value={parcelleId} onValueChange={setParcelleId}>
-              <SelectTrigger><SelectValue placeholder="Toutes" /></SelectTrigger>
+              <SelectTrigger id="export-phyto-parcelle"><SelectValue placeholder="Toutes" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Toutes</SelectItem>
                 {parcelles.map((p) => (
@@ -147,11 +163,16 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
                 ))}
               </SelectContent>
             </Select>
+            {parcellesNonLues && (
+              <p role="alert" className="mt-1 text-sm text-amber-800">
+                Vos parcelles n’ont pas pu être lues. <button type="button" className="underline" onClick={lireParcelles}>Réessayer</button>
+              </p>
+            )}
           </div>
           <div>
-            <Label className="text-xs">Méthode / Classification</Label>
+            <Label htmlFor="export-phyto-methode-classification" className="text-xs">Méthode / Classification</Label>
             <Select value={methode} onValueChange={setMethode}>
-              <SelectTrigger><SelectValue placeholder="Toutes" /></SelectTrigger>
+              <SelectTrigger id="export-phyto-methode-classification"><SelectValue placeholder="Toutes" /></SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">Toutes</SelectItem>
                 {PRODUIT_CLASSIFICATIONS.map((c) => (
@@ -164,16 +185,16 @@ export function ExportPhytoButton({ format }: ExportPhytoButtonProps) {
             </Select>
           </div>
           <div>
-            <Label className="text-xs">Produit (recherche libre)</Label>
-            <Input
+            <Label htmlFor="export-phyto-produit" className="text-xs">Produit (recherche libre)</Label>
+            <Input id="export-phyto-produit"
               placeholder="Ex: bouillie bordelaise"
               value={produit}
               onChange={(e) => setProduit(e.target.value)}
             />
           </div>
           <div>
-            <Label className="text-xs">Espèce</Label>
-            <Input
+            <Label htmlFor="export-phyto-espece" className="text-xs">Espèce</Label>
+            <Input id="export-phyto-espece"
               placeholder="Ex: Pommier"
               value={especeId}
               onChange={(e) => setEspeceId(e.target.value)}

@@ -29,6 +29,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useToast } from "@/hooks/use-toast"
 import { confirmDialog } from "@/lib/global-dialog"
 import { lireConflitVersion, useVersionFiche } from "@/hooks/use-version-fiche"
+import { EtiquettesCaisses } from "@/components/etiquettes/EtiquettesCaisses"
 import { BoutonPartagerRecolte } from "@/components/avis/PartagerRecolte"
 import { AppHeader, PageToolbar } from "@/components/shell/AppHeader"
 import {
@@ -36,6 +37,8 @@ import {
   UNITES_QUANTITE,
   type UniteQuantite,
 } from "@/lib/recolte/projection"
+import { usePeutEcrire, ZoneSaisie } from "@/components/exploitation/ZoneSaisie"
+import { avecEtatVu, vueRecolte } from "@/lib/api/etat-vu"
 
 interface RecolteFormData {
   date: string
@@ -46,6 +49,7 @@ interface RecolteFormData {
 }
 
 export default function EditRecoltePage() {
+  const peutEcrire = usePeutEcrire()
   const router = useRouter()
   const params = useParams()
   const recolteId = params.id as string
@@ -60,6 +64,8 @@ export default function EditRecoltePage() {
     especeNom?: string
     /** null : lot d'inventaire, né d'un comptage du stock. */
     cultureId: number | null
+    /** Quantité enregistrée, celle des étiquettes (pas la saisie en cours). */
+    quantite: number
     /**
      * Unité FIGÉE sur la récolte à sa saisie (kg, tige, pièce, botte ; null =
      * kg). La quantité se modifie dans cette unité : « Quantité (kg) » en dur
@@ -67,6 +73,9 @@ export default function EditRecoltePage() {
      * ne la reçoit jamais du client) et la conserve.
      */
     unite: UniteQuantite
+    /** Ce que la fiche montrait du lot, joint à sa suppression. */
+    vue: string
+    vendue: boolean
   } | null>(null)
 
   const versionFiche = useVersionFiche()
@@ -92,10 +101,13 @@ export default function EditRecoltePage() {
           especeId: data.especeId,
           especeNom: data.espece?.nom ?? data.especeId,
           cultureId: data.cultureId,
+          quantite: data.stockDisponibleCommercial ?? data.quantite ?? 0,
           unite:
             typeof data.unite === "string" && (UNITES_QUANTITE as readonly string[]).includes(data.unite)
               ? (data.unite as UniteQuantite)
               : "kg",
+          vue: vueRecolte(data),
+          vendue: data.statut === "vendu",
         })
         form.reset({
           // Jour civil de la date stockée (minuit UTC = jour saisi). La lecture
@@ -189,16 +201,17 @@ export default function EditRecoltePage() {
   }
 
   const handleDelete = async () => {
-    if (!(await confirmDialog(`Supprimer cette récolte ?`))) return
+    if (!recolteInfo) return
+    if (!(await confirmDialog(recolteInfo.vendue ? "Supprimer cette récolte et sa vente ? La recette correspondante est retirée de vos comptes." : "Supprimer cette récolte ?"))) return
 
     try {
-      const response = await fetch(`/api/recoltes/${recolteId}`, {
+      const response = await fetch(avecEtatVu(`/api/recoltes/${recolteId}`, recolteInfo.vue), {
         method: "DELETE",
       })
 
       if (!response.ok) {
-        const error = await response.json()
-        throw new Error(error.error || "Erreur lors de la suppression")
+        const error = await response.json().catch(() => null)
+        throw new Error(error?.error || "Erreur lors de la suppression")
       }
 
       toast({
@@ -243,20 +256,31 @@ export default function EditRecoltePage() {
           </Link>
           <div className="flex items-center gap-2">
             <BarChart3 className="h-6 w-6 text-blue-600" />
-            <h1 className="text-xl font-bold">Modifier récolte #{recolteId}</h1>
+            <h1 className="text-xl font-bold">{peutEcrire ? "Modifier récolte" : "Récolte"} #{recolteId}</h1>
           </div>
         </div>
-        <Button variant="destructive" size="sm" onClick={handleDelete}>
+        {peutEcrire && <Button variant="destructive" size="sm" onClick={handleDelete}>
           <Trash2 className="h-4 w-4 mr-2" />
           Supprimer
-        </Button>
+        </Button>}
       </PageToolbar>
 
       {/* Form */}
       <main className="container mx-auto px-4 py-6 max-w-md">
-        <div className="mb-4 flex justify-end"><BoutonPartagerRecolte recolteId={Number(recolteId)} /></div>
+        <div className="mb-4 flex flex-wrap justify-end gap-2">
+          {recolteInfo && (
+            <EtiquettesCaisses
+              api={`/api/recoltes/${recolteId}`}
+              quantite={recolteInfo.quantite}
+              nom={recolteInfo.especeNom ?? recolteInfo.especeId}
+              className="min-h-10"
+            />
+          )}
+          <BoutonPartagerRecolte recolteId={Number(recolteId)} />
+        </div>
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="space-y-6">
+          <form onSubmit={form.handleSubmit(onSubmit)} onChange={() => setSubmitError(null)} className="space-y-6">
+            <ZoneSaisie espace="space-y-6">
             <Card>
               <CardHeader>
                 <CardTitle>Détails de la récolte</CardTitle>
@@ -363,18 +387,20 @@ export default function EditRecoltePage() {
               </CardContent>
             </Card>
 
+            </ZoneSaisie>
+
             {submitError && (
               <p role="alert" className="text-sm text-red-600">{submitError}</p>
             )}
 
             <div className="flex justify-end gap-4">
               <Link href="/maraichage/recoltes">
-                <Button variant="outline">Annuler</Button>
+                <Button type="button" variant="outline">{peutEcrire ? "Annuler" : "Retour"}</Button>
               </Link>
-              <Button type="submit" disabled={isSubmitting}>
+              {peutEcrire && <Button type="submit" disabled={isSubmitting}>
                 <Save className="h-4 w-4 mr-2" />
                 {isSubmitting ? "Enregistrement..." : "Enregistrer"}
-              </Button>
+              </Button>}
             </div>
           </form>
         </Form>

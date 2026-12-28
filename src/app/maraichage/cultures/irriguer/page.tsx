@@ -62,6 +62,7 @@ import {
   type FiltreUrgence,
 } from '@/lib/irrigation/page-irriguer'
 import { SourceOpenMeteo } from "@/components/meteo/SourceOpenMeteo"
+import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
 
 interface MeteoResume {
   pluie48h: number
@@ -159,6 +160,7 @@ interface ErreurChargement {
 const ERREUR_CHARGEMENT = "Les cultures à irriguer n'ont pas pu être chargées."
 
 function CulturesIrriguerContent() {
+  const peutEcrire = usePeutEcrire()
   const searchParams = useSearchParams()
   const { toast } = useToast()
 
@@ -240,6 +242,9 @@ function CulturesIrriguerContent() {
   React.useEffect(() => {
     fetchData()
   }, [fetchData])
+  // Toujours la lecture de la saison affichée, même si elle a changé pendant l'envoi.
+  const relire = React.useRef(fetchData)
+  relire.current = fetchData
 
   const toggleIrrigation = async (cultureId: number, currentValue: boolean | null) => {
     try {
@@ -259,7 +264,7 @@ function CulturesIrriguerContent() {
         description: currentValue ? "Irrigation désactivée" : "Irrigation activée",
       })
       // La tournée du jour dépend de la coche : on la relit du serveur.
-      fetchData(true)
+      relire.current(true)
     } catch {
       toast({
         variant: "destructive",
@@ -294,10 +299,10 @@ function CulturesIrriguerContent() {
         annuler: async () => {
           const annule = await annulerArrosage(resultat.annulation)
           if (!annule.ok) throw new Error(annule.erreur)
-          await fetchData(true)
+          await relire.current(true)
         },
       })
-      void fetchData(true)
+      void relire.current(true)
     } catch (e) {
       toast({
         variant: "destructive",
@@ -340,10 +345,10 @@ function CulturesIrriguerContent() {
         annuler: async () => {
           const annule = await annulerArrosage(resultat.annulation)
           if (!annule.ok) throw new Error(annule.erreur)
-          await fetchData(true)
+          await relire.current(true)
         },
       })
-      void fetchData(true)
+      void relire.current(true)
     } catch (e) {
       toast({
         variant: "destructive",
@@ -709,7 +714,7 @@ function CulturesIrriguerContent() {
                 <CardTitle className="text-sm text-muted-foreground">Consommation</CardTitle>
               </CardHeader>
               <CardContent>
-                <p className="text-2xl font-bold text-cyan-600">{stats.consommationTotaleEstimee}L</p>
+                <p className="text-2xl font-bold text-cyan-600">{formatNombre(stats.consommationTotaleEstimee, 3)}L</p>
                 <p className="text-xs text-muted-foreground mt-1">par semaine (estimé)</p>
               </CardContent>
             </Card>
@@ -749,7 +754,7 @@ function CulturesIrriguerContent() {
                           Tout OK
                         </Badge>
                       ) : (
-                        groupBy === 'ilot' && (
+                        groupBy === 'ilot' && peutEcrire && (
                           <Button
                             size="sm"
                             variant="outline"
@@ -797,6 +802,7 @@ function CulturesIrriguerContent() {
                             <div className="flex items-start sm:items-center gap-3 flex-1 min-w-0">
                               <Checkbox
                                 checked={culture.aIrriguer || false}
+                                disabled={!peutEcrire}
                                 onCheckedChange={() => toggleIrrigation(culture.id, culture.aIrriguer)}
                                 className="mt-1 sm:mt-0"
                                 aria-label={libelleCoche}
@@ -959,7 +965,8 @@ function CulturesIrriguerContent() {
                         )}
                       </div>
                       <span className="text-muted-foreground text-xs">
-                        {new Date(c.derniereIrrigation!).toLocaleDateString('fr-FR', {
+                        {/* Un arrosage est un instant : avec son heure, pas le midi d'un jour civil. */}
+                        {new Date(c.derniereIrrigation!).toLocaleString('fr-FR', {
                           day: 'numeric',
                           month: 'short',
                           hour: '2-digit',

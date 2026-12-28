@@ -122,6 +122,33 @@ export function aujourdhuiPiece(maintenant: Date = new Date()): string {
   return dateIsoFacture(maintenant)
 }
 
+/**
+ * Refus d'un avoir daté d'un jour antérieur à sa facture, ou `null`
+ * (FB-0L823C) : il diminuerait les recettes d'un exercice où elle n'existe pas.
+ * Même texte à l'écran et au serveur.
+ */
+export function refusDateAvoir(origine: { numero: string; date: Date | string }, date: Date | string): string | null {
+  // « 26 » saisi pour 2026 donne l'an 26 : complété à quatre chiffres, il se compare.
+  const jour = (d: Date | string) => dateIsoFacture(d).padStart(10, "0")
+  // Une date illisible (année trop longue en cours de frappe) est refusée à l'envoi.
+  return formatJourPiece(date) && jour(date) < jour(origine.date)
+    ? `La facture ${origine.numero} est datée du ${formatJourPiece(origine.date)} : son avoir ne peut pas porter une date antérieure.`
+    : null
+}
+
+/**
+ * Refus d'une échéance antérieure à la facture, ou `null`. Émise ainsi, la
+ * facture ne s'exportait plus (BR-FR : échéance après émission). Le même jour
+ * passe ; une pièce payée à l'émission, un avoir ou un acompte n'en dépendent
+ * pas, comme dans `validerFactureStructuree` (revue du 2026-12-27).
+ */
+export function refusEcheance(f: { type?: string | null; statut?: string | null; date: Date | string; dateEcheance?: Date | string | null }): string | null {
+  if (!f.dateEcheance || ["avoir", "acompte"].includes(f.type ?? "") || ["payee", "annulee"].includes(f.statut ?? "")) return null
+  return formatJourPiece(f.dateEcheance) && formatJourPiece(f.date) && dateIsoFacture(f.dateEcheance).padStart(10, "0") < dateIsoFacture(f.date).padStart(10, "0")
+    ? `L’échéance (${formatJourPiece(f.dateEcheance)}) précède la date de la facture (${formatJourPiece(f.date)}). Choisissez le même jour ou plus tard.`
+    : null
+}
+
 /** AAAAMMJJ (CII, format 102). */
 export function date102Facture(d: Date | string): string {
   const j = jourFacture(d)

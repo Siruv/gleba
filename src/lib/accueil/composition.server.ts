@@ -1,4 +1,7 @@
-import { filtreArbresVivants } from "@/lib/verger/arbres-vivants"
+import { filtreArbresVivants, filtreCiblesVivantes } from "@/lib/verger/arbres-vivants"
+import { SELECT_LOT_CIBLE } from "@/lib/verger/cible"
+import { controlesVerger } from "@/lib/verger/greffes.server"
+import { jourCivilStocke } from "@/lib/jour-civil"
 /**
  * Composition serveur de l'accueil v2 (« La ferme d'abord », bento) : la
  * liste Aujourd'hui classée par urgence, l'état du jour des planches pour la
@@ -28,14 +31,17 @@ import { getTachesPotager } from "@/lib/taches-potager"
 import { getKpiCompta, getKpiMaraichage } from "@/lib/kpi"
 import { chargerAgendaElevage } from "@/lib/elevage/agenda.server"
 import { chargerDeclarationsReglementaires } from "@/lib/elevage/declarations-reglementaires.server"
-import { DEFAULT_MODULES_ACTIFS, sanitizeModulesActifs, type ModuleId } from "@/lib/modules"
+import type { ModuleId } from "@/lib/modules"
+import { lireModulesActifs } from "@/lib/modules-actifs.server"
 import { formatMontantDevise } from "@/lib/format-utils"
+import { lignesAuCentime } from "@/lib/comptabilite/arrondi"
 import { chargerEncoursCompta } from "@/lib/comptabilite/encours"
 import { chargerFacturesRevenus, whereVentesRevenus } from "@/lib/kpi/compta"
 import { ventilerRevenusParDevise } from "@/lib/comptabilite/ventilation-revenus"
 import { chargerCheptelEnStock } from "@/lib/elevage/stock-cheptel"
 import { deviseCouranteExploitation, monnaieFacture } from "@/lib/comptabilite/devise-reglement"
 import { monnaieVente, SELECT_CONTEXTE_FISCAL_VENTE } from "@/lib/comptabilite/devise-vente"
+import { avecDeviseVersee, SELECT_IDENTITE_DEPENSE } from "@/lib/comptabilite/devise-ecritures"
 import { monnaieImpayee } from "@/lib/comptabilite/ventilation-impayees"
 import { sommerParDevise, totalSiUneDevise, type TotalDevise } from "@/lib/comptabilite/totaux-devise"
 
@@ -88,24 +94,7 @@ const PLANCHE_LONGUEUR_DEFAUT = 2
 const HORIZON_ELEVAGE_JOURS = 7
 
 async function lireModulesAffichables(acteurId: string, restriction: ModuleId[] | null | undefined): Promise<ModuleId[]> {
-  let modules: ModuleId[] = DEFAULT_MODULES_ACTIFS
-  try {
-    const pref = await prisma.userPreference.findUnique({
-      where: { userId_key: { userId: acteurId, key: "modulesActifs" } },
-      select: { value: true },
-    })
-    if (pref) {
-      let valeur: unknown
-      try {
-        valeur = JSON.parse(pref.value)
-      } catch {
-        valeur = pref.value
-      }
-      modules = sanitizeModulesActifs(valeur)
-    }
-  } catch (e) {
-    console.error("[accueil] préférence modulesActifs illisible :", e)
-  }
+  const modules = await lireModulesActifs(acteurId)
   // Les modules d'un membre organisent l'affichage ; la restriction de
   // l'exploitation (propriétaire) s'y ajoute. Aucun n'est une autorisation.
   return restriction ? modules.filter((m) => restriction.includes(m)) : modules
@@ -256,6 +245,9 @@ export async function composerAujourdhui(
       // 500 € affichaient encore 500 € (revue du 2026-11-04).
       comptaActif ? lire("factures", () => chargerEncoursCompta(userId, null, finJour, devise), null) : null,
     ])
+  const controles = modules.includes("verger") && accesService.ateliers.includes("verger")
+    ? await lire("verger", () => controlesVerger(userId, finJour, maintenant), [])
+    : []
   const resteDuParFacture = new Map(
     (encours?.creances.items ?? []).filter((i) => i.source === "Facture").map((i) => [i.id, i.montant]),
   )
@@ -412,6 +404,22 @@ export async function composerAujourdhui(
     }
   }
 
+  // ── Verger : greffes et lots en pépinière à contrôler ─────────────────
+  for (const c of controles) {
+    const retard = joursDepuis(jourCivilStocke(c.date) ?? "")
+    elements.push({
+      id: `controle-${c.genre}:${c.id}`,
+      source: "verger",
+      module: "verger",
+      etat: etatPourRetard(retard, { critiqueApres: 30 }),
+      titre: c.titre,
+      meta: [c.detail ?? "", retard > 0 ? `attendu depuis ${retard} j` : ""].filter(Boolean),
+      action: { libelle: "Ouvrir", href: c.href },
+      retardJours: retard,
+      plancheIds: [],
+    })
+  }
+
   // ── Déclarations réglementaires sous délai ────────────────────────────
   if (declarations) {
     for (const d of declarations.declarations) {
@@ -425,7 +433,7 @@ export async function composerAujourdhui(
         etat: d.statut === "HORS_DELAI" ? "critique" : etatPourRetard(retard, { critiqueApres: 0 }),
         titre: `Déclarer ${d.libelle}`,
         meta: [d.organisme, retard > 0 ? `hors délai depuis ${retard} j` : d.joursRestants === 0 ? "dernier jour" : `sous ${d.joursRestants} j`],
-        action: { libelle: "Ouvrir", href: "/elevage?tab=alimentation&sub=registre" },
+        action: { libelle: "Ouvrir", href: `/elevage?tab=alimentation&sub=registre&annee=${annee}` },
         retardJours: retard,
         plancheIds: [],
       })
@@ -444,7 +452,8 @@ export async function composerAujourdhui(
         etat: "ok",
         titre: `Facture ${f.clientNom}`,
         meta: ["brouillon prêt", montant],
-        action: { libelle: "Envoyer", href: "/comptabilite/factures" },
+        // La facture elle-même, quel que soit son exercice : la page s'ouvrait sur les impayées de l'année en cours.
+        action: { libelle: "Ouvrir", href: `/comptabilite/factures?id=${f.id}` },
         retardJours: 0,
         plancheIds: [],
       })
@@ -463,7 +472,7 @@ export async function composerAujourdhui(
       etat: etatPourRetard(retard, { critiqueApres: 30 }),
       titre: `Relancer ${f.clientNom}`,
       meta: [f.numero, `échue depuis ${retard} j`, montantPiece(resteDu, monnaieParFacture.get(f.id) ?? null)],
-      action: { libelle: "Ouvrir", href: "/comptabilite/factures" },
+      action: { libelle: "Ouvrir", href: `/comptabilite/factures?id=${f.id}` },
       retardJours: retard,
       plancheIds: [],
     })
@@ -608,7 +617,7 @@ export async function composerAujourdhui(
           async () =>
             regrouperLotsVerger(
               await prisma.operationArbre.findMany({
-                where: { userId, arbre: filtreArbresVivants(userId), fait: false, abandonneeLe: null },
+                where: { userId, AND: [filtreCiblesVivantes(userId)], fait: false, abandonneeLe: null, aConfirmer: false },
                 select: {
                   id: true,
                   type: true,
@@ -618,7 +627,9 @@ export async function composerAujourdhui(
                   dateLimite: true,
                   abandonneeLe: true,
                   fait: true,
+                  effectifConcerne: true,
                   arbre: { select: { id: true, nom: true } },
+                  lotArbres: { select: SELECT_LOT_CIBLE },
                 },
                 orderBy: { datePrevue: "asc" },
                 take: 500,
@@ -662,7 +673,7 @@ export async function composerAujourdhui(
             const [dernieres, dernieresFactures, ventesMois, facturesMois] = await Promise.all([
               prisma.venteManuelle.findMany({
                 where: { userId },
-                select: { id: true, date: true, description: true, montant: true, clientNom: true, paye: true, client: { select: { nom: true } }, ...SELECT_CONTEXTE_FISCAL_VENTE },
+                select: { ...SELECT_IDENTITE_DEPENSE, date: true, description: true, montant: true, clientNom: true, paye: true, client: { select: { nom: true } }, ...SELECT_CONTEXTE_FISCAL_VENTE },
                 orderBy: { date: "desc" },
                 take: LIGNES_TUILE,
               }),
@@ -676,7 +687,7 @@ export async function composerAujourdhui(
               chargerFacturesRevenus(userId, debutMois, finJour),
             ])
             const lignes = [
-              ...dernieres.map((v) => ({
+              ...lignesAuCentime(await avecDeviseVersee(userId, dernieres, devise), "montant").map((v) => ({
                 id: `vente-${v.id}`,
                 date: v.date,
                 description: v.description,
@@ -685,7 +696,7 @@ export async function composerAujourdhui(
                 paye: v.paye,
                 monnaie: monnaieVente(v, devise),
               })),
-              ...dernieresFactures.map((f) => ({
+              ...lignesAuCentime(dernieresFactures, "totalTTC").map((f) => ({
                 id: `facture-${f.id}`,
                 date: f.date,
                 description: `${f.type === "avoir" ? "Avoir" : "Facture"} ${f.numero}${f.objet ? ` · ${f.objet}` : ""}`,
@@ -700,7 +711,7 @@ export async function composerAujourdhui(
             // Total du mois devise par devise (pièce : devise figée ; vente sans
             // contexte figé : devise courante), jamais additionnées.
             const totalMoisParDevise = ventilerRevenusParDevise(
-              ventesMois, facturesMois,
+              lignesAuCentime(await avecDeviseVersee(userId, ventesMois, devise), "montant"), facturesMois,
               (v) => monnaieVente(v, devise),
               (f) => monnaieFacture(f.emetteurSnapshot, f.date),
               devise,

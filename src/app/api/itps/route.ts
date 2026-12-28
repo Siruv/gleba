@@ -5,6 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import prisma from '@/lib/prisma'
 import { createITPSchema } from '@/lib/validations'
 import {
@@ -17,6 +18,7 @@ import { requireAuthApi } from '@/lib/auth-utils'
 import { statsAvisPourRefs } from '@/lib/avis/stats-liste'
 import { visibiliteReferentiel, attributionCreation, masquerEntree, originePourBadge } from '@/lib/referentiel-communaute'
 import { normalizeReferentielKey } from '@/lib/normalize'
+import { idsItpTexteSansAccent } from '@/lib/recherche/sans-accent.server'
 import {
   conflitNomItp,
   doublonVisibleItp,
@@ -157,10 +159,11 @@ export async function GET(request: NextRequest) {
       where.OR = [
         { id: { contains: search, mode: 'insensitive' } },
         { nom: { contains: search, mode: 'insensitive' } },
-        ...(cleNormalisee ? [{ nomNormalise: { contains: cleNormalisee } }] : []),
+        ...(cleNormalisee ? [{ nomNormalise: { contains: cleNormalisee } }, { espece: { nomNormalise: { contains: cleNormalisee } } }] : []),
         { notes: { contains: search, mode: 'insensitive' } },
         { sourceReference: { contains: search, mode: 'insensitive' } },
         { contexteClimatique: { contains: search, mode: 'insensitive' } },
+        { id: { in: await idsItpTexteSansAccent(search) } },
         { espece: { id: { contains: search, mode: 'insensitive' } } },
         { espece: { nom: { contains: search, mode: 'insensitive' } } },
       ]
@@ -278,7 +281,9 @@ export async function GET(request: NextRequest) {
 // - Admin : crée un ITP du catalogue Gleba officiel (userId null).
 // - Utilisateur : crée un ITP perso (userId = lui), proposé à la communauté
 //   (partageCommunaute=true) ou gardé privé (false).
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
   const isAdmin = session!.user.role === 'ADMIN'
