@@ -9,6 +9,8 @@ import { serviceAutorise } from "@/lib/abonnement/serveur"
  */
 
 import prisma from "@/lib/prisma"
+import { compterGrainesDepassees } from "@/lib/semences/nb-lots"
+import { grainesDisponibles } from "@/lib/semences/disponible"
 import { fetchOpenMeteoForecast, fetchOpenMeteoHistory } from "@/lib/meteo"
 import { jourMeteoISO, previsionDuJour } from "@/lib/meteo-jour"
 import { chargerArrosagesDuJour } from "@/lib/irrigation/a-arroser"
@@ -129,8 +131,12 @@ export interface StocksPourDetection {
 }
 
 /** Charge les stocks utilisateur nécessaires à la détection des seuils bas. */
-export async function fetchStocksPourDetection(userId: string): Promise<StocksPourDetection> {
-  const [varietes, fertilisants, aliments] = await Promise.all([
+export async function fetchStocksPourDetection(
+  userId: string,
+  maintenant: Date = new Date(),
+): Promise<StocksPourDetection> {
+  const [grainesDepassees, varietes, fertilisants, aliments] = await Promise.all([
+    compterGrainesDepassees(userId, undefined, maintenant),
     prisma.userStockVariete.findMany({
       where: { userId },
       select: {
@@ -174,7 +180,8 @@ export async function fetchStocksPourDetection(userId: string): Promise<StocksPo
       varieteNom: stock.variete.nom ?? stock.varieteId,
       especeId: stock.variete.especeId,
       stockGraines: stock.stockGraines,
-      stockNbGraines: stock.stockNbGraines,
+      // Le seuil ne porte que sur les graines à date non dépassée.
+      stockNbGraines: grainesDisponibles(stock.stockNbGraines, grainesDepassees.get(stock.varieteId)),
       stockPlants: stock.stockPlants,
       stockMinGraines: stock.stockMinGraines,
       stockMinNbGraines: stock.stockMinNbGraines,

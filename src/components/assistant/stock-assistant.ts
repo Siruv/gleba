@@ -5,6 +5,7 @@
  */
 
 import { grainesParGrammeRetenues } from "@/lib/semences/calcul"
+import { grainesDisponibles } from "@/lib/semences/disponible"
 import { stockSemencesEffectifG } from "@/lib/semences/stock-effectif"
 import { estEnStockSemences } from "@/lib/stocks/affichage-stock-variete"
 import type { VarieteData } from "./AssistantDialog"
@@ -57,8 +58,10 @@ export function verifierStock({
 }: EntreeVerificationStock): VerificationStock | null {
   const stockGraines = variete.userStockGraines ?? 0
   const stockPlants = variete.userStockPlants ?? 0
-  const nbGraines = variete.userStockNbGraines ?? 0
-  const compteSansPoids = stockGraines <= 0 && nbGraines > 0
+  const nbGraines = grainesDisponibles(variete.userStockNbGraines, variete.userStockNbGrainesDepassees) ?? 0
+  const toutDepasse = nbGraines === 0 && (variete.userStockNbGrainesDepassees ?? 0) > 0
+  // Tout dépassé reste un stock compté : « Stock insuffisant », pas « rien de saisi ».
+  const compteSansPoids = stockGraines <= 0 && (nbGraines > 0 || toutDepasse)
 
   if (besoinDirectG !== null && compteSansPoids) {
     const { grammes, source } = stockSemencesEffectifG({

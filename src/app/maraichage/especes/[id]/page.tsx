@@ -147,6 +147,7 @@ interface Variete {
   // Planification > Stocks ; la variété n'a pas de stock propre (cmv29j6q7).
   userStockGraines: number | null
   userStockNbGraines: number | null
+  userStockNbGrainesDepassees?: number
   userStockPlants: number | null
   /** Lots de semences du compte pour cette variété : avec lots, le nombre de graines est leur somme. */
   nbLots?: number
@@ -301,7 +302,7 @@ export default function EditEspecePage() {
     const relue = lues.find((v) => v.id === editingVarieteId)
     if (!relue) return
     setVarieteForm((f) => avecStockNbGrainesRelu(f, relue))
-    setEditingVariete((e) => (e && e.id === relue.id ? { ...e, nbLots: relue.nbLots, nbMouvements: relue.nbMouvements, userStockNbGraines: relue.userStockNbGraines } : e))
+    setEditingVariete((e) => (e && e.id === relue.id ? { ...e, nbLots: relue.nbLots, nbMouvements: relue.nbMouvements, userStockNbGraines: relue.userStockNbGraines, userStockNbGrainesDepassees: relue.userStockNbGrainesDepassees } : e))
   }, [lireVarietes, editingVarieteId])
 
   const actions = useReferentielActions("/api/varietes", reloadVarietes, toast)
@@ -1897,7 +1898,7 @@ export default function EditEspecePage() {
                                 />
                               </TableCell>
                               <TableCell className="text-right">
-                                <CelluleStockGraines poidsG={v.userStockGraines} nbGraines={v.userStockNbGraines} nbGrainesG={v.nbGrainesG} />
+                                <CelluleStockGraines poidsG={v.userStockGraines} nbGraines={v.userStockNbGraines} nbGrainesG={v.nbGrainesG} grainesDepassees={v.userStockNbGrainesDepassees} />
                               </TableCell>
                               <TableCell className="text-right">{v.userStockPlants ?? "-"}</TableCell>
                               <TableCell className="text-right">
@@ -2062,6 +2063,7 @@ export default function EditEspecePage() {
                 onChange={(champ, valeur) => setVarieteForm({ ...varieteForm, [champ]: valeur })}
                 catalogueVerrouille={catalogueVerrouille}
                 nbLots={editingVariete?.nbLots ?? 0}
+              grainesDepassees={editingVariete?.userStockNbGrainesDepassees}
                 nbMouvements={editingVariete?.nbMouvements ?? 0}
                 varieteId={editingVariete?.id ?? null}
                 nomVariete={editingVariete?.nom ?? editingVariete?.id}

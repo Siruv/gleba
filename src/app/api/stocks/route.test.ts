@@ -132,7 +132,7 @@ describe("GET /api/stocks", () => {
     const partagee = await servie(true)
     expect(partagee).toEqual({
       id: "v1", varieteNom: "Oca rouge", especeId: "e1", especeNom: "Oca", stockGraines: 200, stockPlants: null,
-      dateStock: dateStock.toISOString(), nbGrainesG: 300, fournisseurId: "f1", nbLots: 0, nbMouvements: 0,
+      dateStock: dateStock.toISOString(), nbGrainesG: 300, fournisseurId: "f1", nbLots: 0, nbMouvements: 0, grainesDepassees: 0,
     })
     expect(await servie(false)).toEqual({ ...partagee, nbGrainesG: null, fournisseurId: null })
   })
@@ -428,12 +428,14 @@ describe("GET /api/stocks — nbLots", () => {
         userStocks: [{ stockGraines: null, stockNbGraines: 15, stockPlants: null, dateStock: null }] },
       { id: "v2", nom: "V2", especeId: "Tomate", nbGrainesG: null, fournisseurId: null, espece: { nom: "Tomate" }, userStocks: [] },
     ])
-    mocks.lotSemencesGroupBy.mockResolvedValue([{ varieteId: "v1", _count: { _all: 3 } }])
+    mocks.lotSemencesGroupBy.mockImplementation(async (args: { _sum?: unknown }) =>
+      args._sum ? [] : [{ varieteId: "v1", _count: { _all: 3 } }])
     const { calculerStocksNet } = await import("@/lib/stocks-helpers")
     vi.mocked(calculerStocksNet).mockResolvedValue({})
     const corps = await (await GET(new NextRequest("http://localhost/api/stocks"))).json()
     expect(corps.graines.map((v: { id: string; nbLots: number }) => [v.id, v.nbLots])).toEqual([["v1", 3], ["v2", 0]])
-    expect(mocks.lotSemencesGroupBy).toHaveBeenCalledTimes(1)
+    // Une requête pour le nombre de lots, une pour les graines à date dépassée.
+    expect(mocks.lotSemencesGroupBy).toHaveBeenCalledTimes(2)
     expect(mocks.lotSemencesGroupBy).toHaveBeenCalledWith(expect.objectContaining({ by: ["varieteId"], where: { userId: "user-1" } }))
   })
 
@@ -468,9 +470,26 @@ describe("GET /api/stocks — nbLots", () => {
       { stockGraines: null, stockNbGraines: 40, stockPlants: null, dateStock: null,
         variete: { id: "v1", nom: "V1", especeId: "Tomate", nbGrainesG: 300, fournisseurId: null, espece: { nom: "Tomate" } } },
     ])
-    mocks.lotSemencesGroupBy.mockResolvedValue([{ varieteId: "v1", _count: { _all: 2 } }])
+    mocks.lotSemencesGroupBy.mockImplementation(async (args: { _sum?: unknown }) =>
+      args._sum ? [] : [{ varieteId: "v1", _count: { _all: 2 } }])
     const corps = await (await GET(new NextRequest("http://localhost/api/stocks?type=graines"))).json()
     expect(corps.data[0].nbLots).toBe(2)
-    expect(mocks.lotSemencesGroupBy).toHaveBeenCalledTimes(1)
+    // Une requête pour le nombre de lots, une pour les graines à date dépassée.
+    expect(mocks.lotSemencesGroupBy).toHaveBeenCalledTimes(2)
+  })
+
+  it("grainesDepassees : par variété, sans toucher au total, dans les deux vues", async () => {
+    const stock = { stockGraines: null, stockNbGraines: 100, stockPlants: null, dateStock: null }
+    const fiche = { id: "v1", nom: "V1", especeId: "Tomate", nbGrainesG: null, fournisseurId: null, espece: { nom: "Tomate" } }
+    mocks.varieteFindMany.mockResolvedValue([{ ...fiche, userStocks: [stock] }, { ...fiche, id: "v2", userStocks: [] }])
+    mocks.userStockVarieteFindMany.mockResolvedValue([{ ...stock, variete: fiche }])
+    mocks.lotSemencesGroupBy.mockImplementation(async (args: { _sum?: unknown }) =>
+      args._sum ? [{ varieteId: "v1", _sum: { quantiteRestante: 30 } }] : [])
+    const { calculerStocksNet } = await import("@/lib/stocks-helpers")
+    vi.mocked(calculerStocksNet).mockResolvedValue({})
+    const tout = await (await GET(new NextRequest("http://localhost/api/stocks"))).json()
+    expect(tout.graines.map((v: { stockNbGraines: number | null; grainesDepassees: number }) => [v.stockNbGraines, v.grainesDepassees])).toEqual([[100, 30], [null, 0]])
+    const parType = await (await GET(new NextRequest("http://localhost/api/stocks?type=graines"))).json()
+    expect(parType.data[0]).toMatchObject({ stockNbGraines: 100, grainesDepassees: 30 })
   })
 })

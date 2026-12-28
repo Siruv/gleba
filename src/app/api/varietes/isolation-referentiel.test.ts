@@ -86,6 +86,8 @@ describe('GET /api/varietes', () => {
   it('nbLots : les lots du compte par variété, en UNE requête groupée limitée aux variétés de la page', async () => {
     const demandes: unknown[] = []
     const groupBy = vi.fn(async (demande: unknown) => {
+      // La somme des graines à date dépassée est une requête à part.
+      if ((demande as { _sum?: unknown })._sum) return [{ varieteId: 'v-gleba-1', _sum: { quantiteRestante: 7 } }]
       demandes.push(demande)
       return [{ varieteId: 'v-gleba-1', _count: { _all: 2 } }]
     })
@@ -95,7 +97,8 @@ describe('GET /api/varietes', () => {
     const nbLots = (id: string) => corps.data.find((v: Ligne) => v.id === id).nbLots
     expect(nbLots('v-gleba-1')).toBe(2)
     expect(nbLots('v-cm-moi')).toBe(0)
-    expect(groupBy).toHaveBeenCalledTimes(1)
+    expect(corps.data.find((v: Ligne) => v.id === 'v-gleba-1').userStockNbGrainesDepassees).toBe(7)
+    expect(groupBy).toHaveBeenCalledTimes(2)
     const demande = demandes[0] as { by: string[]; where: { userId: string; varieteId: { in: string[] } } }
     expect(demande.by).toEqual(['varieteId'])
     expect(demande.where.userId).toBe(MOI)

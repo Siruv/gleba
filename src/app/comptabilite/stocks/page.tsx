@@ -20,6 +20,7 @@ import { Badge } from "@/components/ui/badge"
 import { useToast } from "@/hooks/use-toast"
 import { updateDashboardSearchParams } from "@/lib/dashboard-navigation"
 import { computeStocksTotaux } from "@/lib/stocks/agregation"
+import { mentionDateDepassee } from "@/lib/semences/disponible"
 
 interface StockItem {
   id: string
@@ -30,6 +31,8 @@ interface StockItem {
   unite: string
   stockMin: number | null
   alerteBas: boolean
+  /** Graines comptées seulement : part du total à date limite dépassée. */
+  grainesDepassees?: number
   valeur: number | null
   /** Méthode de la valeur (récoltes en stock, cultures en cours), cf. `valorisation.ts`. */
   valeurMethode?: string | null
@@ -270,6 +273,7 @@ export default function StocksPage() {
                     </div>
                     <div className="text-right">
                       <p className="font-bold text-orange-600">{formatQuantite(a.stock)} {a.unite}</p>
+                      {!!a.grainesDepassees && <p className="text-xs text-muted-foreground">{mentionDateDepassee(a.grainesDepassees)}</p>}
                       <p className="text-xs text-muted-foreground">min : {a.stockMin === null ? '-' : formatQuantite(a.stockMin)}</p>
                     </div>
                   </div>
@@ -348,6 +352,7 @@ export default function StocksPage() {
                           <TableCell className="font-medium">{item.nom}</TableCell>
                           <TableCell className="text-right font-bold">
                             {formatQuantite(item.stock)} {item.unite}
+                            {!!item.grainesDepassees && <p className="text-xs font-normal text-muted-foreground">{mentionDateDepassee(item.grainesDepassees)}</p>}
                           </TableCell>
                           <TableCell className="text-right text-muted-foreground">
                             {item.stockMin !== null ? `${formatQuantite(item.stockMin)} ${item.unite}` : '-'}

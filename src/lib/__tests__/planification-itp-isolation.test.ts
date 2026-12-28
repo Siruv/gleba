@@ -13,6 +13,7 @@ vi.mock('@/lib/prisma', () => ({
     espece: { findMany: vi.fn().mockResolvedValue([]) },
     variete: { findMany: vi.fn().mockResolvedValue([]) },
     userStockVariete: { findMany: vi.fn().mockResolvedValue([]) },
+    lotSemences: { groupBy: vi.fn(async () => []) },
     userStockEspece: { findMany: vi.fn().mockResolvedValue([]) },
     culture: { findMany: vi.fn() },
     iTP: { findMany: vi.fn().mockResolvedValue([]) },

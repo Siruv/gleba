@@ -24,6 +24,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { symboleDevise } from "@/lib/format-utils"
 import { lireNombreSaisi } from "@/lib/saisie/nombre"
 import { grainesParGrammeRetenues } from "@/lib/semences/calcul"
+import { mentionDateDepassee } from "@/lib/semences/disponible"
 import { LIBELLE_UNITE_PRIX_GRAINE, UNITES_PRIX_GRAINE, valeurGraines } from "@/lib/semences/cout-semis"
 import { stockSemencesEffectifG } from "@/lib/semences/stock-effectif"
 import type { Devise } from "@/lib/territoires"
@@ -58,6 +59,8 @@ interface PropsChampsStockVariete {
   catalogueVerrouille?: boolean
   /** Nombre de lots de la variété pour le compte (`nbLots` de l'API) ; absent : aucun. */
   nbLots?: number
+  /** Part du nombre de graines dont la date limite est dépassée. */
+  grainesDepassees?: number
   /** Mouvements de la variété (`nbMouvements` de l'API) : sans lot, l'historique reste accessible s'il y en a ; absent : aucun. */
   nbMouvements?: number
   /** Variété ouverte ; `null` pour une variété pas encore créée (pas de lien vers ses lots). */
@@ -85,7 +88,7 @@ function reperePoids(nbGrainesG: string, nbGraines: string, especeNom?: string):
   return `Repère : environ ${g} g (${n} graine${stockNbGraines > 1 ? "s" : ""} à ${gg} graines/g${origine}), non enregistré.`
 }
 
-export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, nbMouvements = 0, varieteId = null, nomVariete, onHistoriqueChange, especeNom, devise }: PropsChampsStockVariete) {
+export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = false, nbLots = 0, nbMouvements = 0, varieteId = null, nomVariete, onHistoriqueChange, especeNom, devise, grainesDepassees }: PropsChampsStockVariete) {
   const id = useId()
   const avecLots = nbLots > 0
   const repere = reperePoids(valeurs.nbGrainesG, valeurs.stockNbGraines, especeNom)
@@ -191,6 +194,7 @@ export function ChampsStockVariete({ valeurs, onChange, catalogueVerrouille = fa
             />
           </div>
         </div>
+        {!!grainesDepassees && <p className="text-xs text-muted-foreground">{mentionDateDepassee(grainesDepassees)}</p>}
         {avecLots && varieteId ? (
           <MentionTotalLots varieteId={varieteId} nomVariete={nomVariete ?? varieteId} nbLots={nbLots} onHistoriqueChange={onHistoriqueChange} />
         ) : (
