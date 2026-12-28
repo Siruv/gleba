@@ -30,7 +30,7 @@ export interface EntreeManqueSemis {
 }
 
 export interface StockSaisi {
-  /** Total des lots, à date dépassée comprise. */
+  /** Disponible : les lots à date dépassée n'y sont pas. */
   graines?: number
   grammes?: number
   depassees?: number
@@ -51,6 +51,8 @@ export type ManqueSemis =
       estime: boolean
       margePct: number
       tauxGermination: number | null
+      /** Semis direct : de quoi dire les grammes en graines à l'affichage. */
+      grainesParGramme?: number | null
     }
 
 /** `null` : le besoin ne se compte ni en graines ni en grammes de semences. */
@@ -61,7 +63,7 @@ export function manqueSemis(e: EntreeManqueSemis): ManqueSemis | null {
   const repique = mode === "plant_repique"
   const total = variete.userStockNbGraines ?? 0
   const depassees = variete.userStockNbGrainesDepassees ?? 0
-  // Le besoin se compare au disponible ; l'affichage garde le total.
+  // Le besoin se compare au disponible, et c'est lui qui s'affiche.
   const nb = grainesDisponibles(total, depassees) ?? 0
   const poids = variete.userStockGraines ?? 0
   if (repique) {
@@ -91,12 +93,13 @@ export function manqueSemis(e: EntreeManqueSemis): ManqueSemis | null {
   const besoinBrut = repique ? brut.besoinGraines : brut.besoinGrammes
   if (!besoinBrut) return null
 
-  const saisi = stockSemencesEffectifG({ stockGraines: poids, stockNbGraines: total, nbGrainesG: gpg })
-  const stock: StockSaisi = {
-    ...(saisi.source === "mesure" ? { grammes: saisi.grammes }
-      : repique ? { graines: total }
-      : saisi.source === "estime" ? { grammes: saisi.grammes, graines: total }
-      : saisi.source === "non_convertible" ? { graines: total }
+  // Sans graines par gramme, un plant à repiquer se compare aux graines comptées.
+  const poidsCompare = effectif.source === "mesure" && (!repique || !!gpg || total <= 0)
+  // Un poids saisi qui prime n'est pas diminué des lots dépassés : pas de mention.
+  const stock: StockSaisi = poidsCompare ? { grammes: effectif.grammes } : {
+    ...(repique ? { graines: nb }
+      : effectif.source === "estime" ? { grammes: effectif.grammes, graines: nb }
+      : effectif.source === "non_convertible" ? { graines: nb }
       : { grammes: 0 }),
     ...(depassees > 0 && { depassees }),
   }
@@ -118,5 +121,6 @@ export function manqueSemis(e: EntreeManqueSemis): ManqueSemis | null {
     estime: effectif.source === (repique ? "mesure" : "estime"),
     margePct: avecMarge.margeSecuritePct,
     tauxGermination: espece.tauxGermination ?? null,
+    grainesParGramme: repique ? null : gpg,
   }
 }

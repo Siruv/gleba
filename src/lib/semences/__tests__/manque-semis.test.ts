@@ -46,16 +46,33 @@ describe("graines manquantes à la saisie d'un semis", () => {
     expect(direct({ userStockNbGraines: 1000 })).toMatchObject({ niveau: "rouge", manque: 10, estime: true, stock: { grammes: 10, graines: 1000 } })
     expect(direct({ userStockNbGraines: 1000 }, "Plante inconnue")).toEqual({ niveau: "non_verifiable", stock: { graines: 1000 } })
   })
-  it("les lots à date dépassée ne comptent pas, le total reste affiché", () => {
+  it("les lots à date dépassée ne comptent pas, le stock montré est le disponible", () => {
     expect(repique({ userStockNbGraines: 120, userStockNbGrainesDepassees: 40 })).toMatchObject({
-      niveau: "rouge", manque: 20, stock: { graines: 120, depassees: 40 },
+      niveau: "rouge", manque: 20, stock: { graines: 80, depassees: 40 },
     })
     expect(direct({ userStockNbGraines: 1200, userStockNbGrainesDepassees: 400 })).toMatchObject({
-      niveau: "rouge", manque: 12, stock: { grammes: 12, graines: 1200, depassees: 400 },
+      niveau: "rouge", manque: 12, stock: { grammes: 8, graines: 800, depassees: 400 },
     })
     expect(direct({ userStockNbGraines: 1000, userStockNbGrainesDepassees: 1000 })).toMatchObject({
-      niveau: "rouge", manque: 20, stock: { grammes: 10, graines: 1000, depassees: 1000 },
+      niveau: "rouge", manque: 20, stock: { grammes: 0, depassees: 1000 },
     })
+  })
+  it("un poids saisi prime sans être diminué : pas de mention", () => {
+    const lots = { userStockNbGraines: 1000, userStockNbGrainesDepassees: 400 }
+    expect(direct({ userStockGraines: 12, ...lots })).toMatchObject({ stock: { grammes: 12 } })
+    expect(direct({ userStockGraines: 12, ...lots })).not.toHaveProperty("stock.depassees")
+    expect(repique({ userStockGraines: 0.1, nbGrainesG: 800, ...lots })).not.toHaveProperty("stock.depassees")
+  })
+  it("semis direct : rend les graines par gramme retenues, variété puis espèce", () => {
+    expect(direct({ userStockGraines: 12 })).toMatchObject({ grainesParGramme: 100 })
+    expect(direct({ userStockGraines: 12, nbGrainesG: 90 })).toMatchObject({ grainesParGramme: 90 })
+    expect(direct({ userStockGraines: 12 }, "Plante inconnue")).toMatchObject({ grainesParGramme: null })
+    expect(repique({ userStockNbGraines: 80 })).toMatchObject({ grainesParGramme: null })
+  })
+  it("plant à repiquer sans graines par gramme : le stock montré est celui comparé, les graines comptées", () => {
+    expect(repique({ userStockGraines: 2, userStockNbGraines: 80 }, {
+      espece: { nom: "Plante inconnue", modeSemis: "plant_repique", uniteDose: "graines_plant", doseSemis: 1 },
+    })).toMatchObject({ niveau: "rouge", manque: 20, stock: { graines: 80 } })
   })
   it("ne s'applique pas : bulbes, plants achetés, plants prêts sans graines, plants inconnus", () => {
     expect(manqueSemis({ espece: { modeSemis: "bulbe_caieu" }, variete: {}, surfaceM2: 10, nbPlants: 100, semisPrevu: false, plantationPrevue: true })).toBeNull()

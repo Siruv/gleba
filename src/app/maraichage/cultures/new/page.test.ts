@@ -101,8 +101,8 @@ describe("Nouvelle culture : avertissements de l'enregistrement", () => {
 
 describe("Nouvelle culture : graines manquantes", () => {
   it.each([
-    ["les dit dès la variété choisie", { userStockGraines: 12 }, /il manque 8 g/, ""],
-    ["sans les graines à date dépassée, et le dit", { userStockNbGraines: 1200, userStockNbGrainesDepassees: 400 }, /il manque ≈ 12 g/, "dont 400 à date dépassée"],
+    ["les dit dès la variété choisie", { userStockGraines: 12 }, /il manque ≈ 800 graines \(8 g\)/, "Stock utilisable : ≈ 1 200 graines (12 g)."],
+    ["sans les graines à date dépassée, et le dit", { userStockNbGraines: 1200, userStockNbGrainesDepassees: 400 }, /il manque ≈ 1 200 graines \(12 g\)/, "Stock utilisable : 800 graines (≈ 8 g ; 400 à date dépassée)."],
   ])("%s, sans bloquer l'enregistrement", async (_cas, stock, manque, mention) => {
     reponses["/api/especes?"] = () => Response.json({ data: [{ id: "radis", nom: "Radis", type: "legume", modeSemis: "graine_directe", doseSemis: 2, uniteDose: "g_m2", margeSecuritePct: 15 }] })
     reponses["/api/planches?"] = () => Response.json({ data: [{ id: "p1", nom: "Planche 1", longueur: 10, largeur: 1, type: null }] })
@@ -115,7 +115,7 @@ describe("Nouvelle culture : graines manquantes", () => {
     fireEvent.change(variete, { target: { value: "v1" } })
 
     expect(await screen.findByText(manque)).toBeTruthy()
-    expect(document.body.textContent).toContain(mention)
+    expect(document.body.textContent?.replace(/\s/g, " ")).toContain(mention)
     expect((screen.getByRole("button", { name: /Enregistrer/ }) as HTMLButtonElement).disabled).toBe(false)
     window.history.replaceState(null, "", "/")
   })
