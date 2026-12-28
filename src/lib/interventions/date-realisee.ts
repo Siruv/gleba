@@ -34,6 +34,12 @@ export const MESSAGE_SOIN_FAIT_FUTUR =
 export const MESSAGE_REALISEE_FUTURE =
   "Une intervention réalisée se date au plus tard aujourd'hui. Datez-la du jour où elle a été faite, ou laissez-la planifiée."
 
+/** Observation de santé du verger, et traitement appliqué qu'elle porte. */
+export const MESSAGE_OBSERVATION_FUTURE =
+  "Une observation se date au plus tard aujourd'hui : indiquez le jour où vous l'avez faite."
+export const MESSAGE_TRAITEMENT_FUTUR =
+  "Un traitement fait se date au plus tard aujourd'hui. S'il est prévu, planifiez-le dans Interventions : il entrera au registre une fois réalisé."
+
 /** Même règle pour une récolte : le lot entre au stock et l'étape passe faite. */
 export const MESSAGE_RECOLTE_FUTURE =
   "Une récolte se date au plus tard aujourd'hui : elle entre au stock dès son enregistrement. Datez-la du jour où elle a été faite."
@@ -77,6 +83,10 @@ export const MESSAGE_ABATTAGE_FUTUR =
 
 export const MESSAGE_ARRIVEE_LOT_FUTURE =
   "L'arrivée d'un lot se date au plus tard aujourd'hui : ses animaux entrent au cheptel dès son enregistrement. Notez-la le jour où ils arrivent."
+
+/** Vidée, la date d'arrivée retirait l'entrée des registres et des déclarations, sans un mot (revue du 2026-12-28). */
+export const MESSAGE_ARRIVEE_VIDEE = (qui: 'ce lot' | 'cet animal') =>
+  `La date d'arrivée inscrit ${qui} au registre d'élevage : corrigez-la au lieu de la vider.`
 
 /** Sortie posée à la main sur la fiche d'un animal : même règle que le geste qu'elle remplace. */
 export function refusSortieAnimalFuture(statut: unknown, date: Date, maintenant: Date = new Date()): string | null {

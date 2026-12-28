@@ -49,7 +49,7 @@ import {
   X,
 } from "lucide-react"
 import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projection"
-import { formatQuantite, formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
+import { formatQuantite, formatQuantiteParUnite, quantitesNonNulles, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { arrondiEuros } from "@/lib/comptabilite/arrondi"
 import type { CoutsParPoste } from "@/lib/comptabilite/postes-couts"
 import type { VentesUnite } from "@/lib/comptabilite/revenus-cultures"
@@ -67,6 +67,7 @@ interface EspeceData {
   nbCultures: number
   surface: number
   production: number
+  productionParUnite?: QuantiteParUnite
   revenus: number
   quantiteVendue: number
   coutSemences: number
@@ -88,6 +89,13 @@ interface EspeceData {
   rendement: number
 }
 
+/** Production d'une ligne, unité par unité quand elle en mêle plusieurs. */
+function texteProduction(l: { production: number; productionParUnite?: QuantiteParUnite; unite?: UniteQuantite }): string {
+  const unites = quantitesNonNulles(l.productionParUnite ?? {})
+  if (unites.length < 2) return formatQuantite(l.production || unites[0]?.quantite || 0, l.production ? l.unite ?? "kg" : unites[0]?.unite ?? l.unite ?? "kg")
+  return unites.map((u) => formatQuantite(u.quantite, u.unite)).join(" + ")
+}
+
 interface CultureData {
   cultureId: number
   especeId: string
@@ -98,6 +106,7 @@ interface CultureData {
   plancheNom: string | null
   surface: number
   production: number
+  productionParUnite?: QuantiteParUnite
   revenus: number
   quantiteVendue: number
   coutSemences: number
@@ -186,6 +195,9 @@ interface CoutsData {
 // ============================================================
 // Helpers
 // ============================================================
+
+/** Barres lisibles d'un coup d'œil ; le tableau porte toutes les espèces. */
+const ESPECES_DU_GRAPHIQUE = 15
 
 const formatNumber = (value: number, decimals = 1) =>
   new Intl.NumberFormat("fr-FR", { maximumFractionDigits: decimals }).format(value)
@@ -374,7 +386,6 @@ export default function CoutsProductionPage() {
         }
       })
       .sort((a, b) => b.margeKg - a.margeKg)
-      .slice(0, 15)
   }, [data?.parEspece])
 
   const semencesAPreciser = resumeSemences(data?.parCulture ?? [])
@@ -643,7 +654,7 @@ export default function CoutsProductionPage() {
                         </TableCell>
                         <TableCell className="text-right">{formatNumber(espece.surface)}</TableCell>
                         <TableCell className="text-right">
-                          {formatQuantite(espece.production, espece.unite ?? "kg")}
+                          {texteProduction(espece)}
                         </TableCell>
                         <TableCell className="text-right">
                           {formatNumber(espece.rendement, 2)} {libelleUniteQuantite(espece.unite ?? "kg")}/m²
@@ -737,7 +748,7 @@ export default function CoutsProductionPage() {
                                         <TableCell className="text-sm">{culture.variete || "-"}</TableCell>
                                         <TableCell className="text-sm">{culture.plancheNom || "-"}</TableCell>
                                         <TableCell className="text-right text-sm">{formatNumber(culture.surface)} m²</TableCell>
-                                        <TableCell className="text-right text-sm">{formatNumber(culture.production)}</TableCell>
+                                        <TableCell className="text-right text-sm">{texteProduction(culture)}</TableCell>
                                         <TableCell className="text-right text-sm text-green-600">
                                           {formatMontant(culture.revenus)}
                                           {culture.ventesParUnite && culture.ventesParUnite.length > 1 && culture.ventesParUnite.map((v) => (
@@ -977,12 +988,13 @@ export default function CoutsProductionPage() {
                 </CardTitle>
                 <CardDescription>
                   Compare le coût de production au prix de vente moyen, dans l’unité de chaque espèce
+                  {profitabilityData.length > ESPECES_DU_GRAPHIQUE && `. Les ${ESPECES_DU_GRAPHIQUE} meilleures marges sur ${profitabilityData.length} espèces ; toutes sont dans le tableau.`}
                 </CardDescription>
               </CardHeader>
               <CardContent>
                 {profitabilityData.length > 0 ? (
                   <ResponsiveContainer width="100%" height={350}>
-                    <BarChart data={profitabilityData}>
+                    <BarChart data={profitabilityData.slice(0, ESPECES_DU_GRAPHIQUE)}>
                       <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" />
                       <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-30} textAnchor="end" height={60} />
                       <YAxis tick={{ fontSize: 11 }} tickFormatter={(v) => formatMontant(Number(v))} />

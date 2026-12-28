@@ -4,6 +4,7 @@ import { refusProductionBoisFuture } from "@/lib/verger/date-recolte-arbre"
 import { jourCivilStocke } from "@/lib/jour-civil"
 import { modifierVenteVerger } from "@/lib/verger/vente"
 import { ErreurVerger } from "@/lib/verger/erreur"
+import { SELECT_LOT_CIBLE } from "@/lib/verger/cible"
 import { etatSortiesLotVerger, reliquatApresCorrection } from "@/lib/verger/sortie-stock"
 import { quantiteBois } from "@/lib/commercial/stock-types"
 import { verrouillerStockCommercial } from '@/lib/stocks/verrou-commercial'
@@ -23,6 +24,7 @@ import { invalidateKpi } from "@/lib/kpi/cache"
 import { annulerFactureLiee } from "@/lib/facture-utils"
 import { m3PleinToStere } from "@/lib/recolte/lot"
 import { refusTypeProductionBois } from "@/lib/verger/production-bois"
+import { etatVuPerime, messageFicheChangee, vueLot } from "@/lib/api/etat-vu"
 
 interface Params {
   params: Promise<{ id: string }>
@@ -54,6 +56,7 @@ export async function GET(request: NextRequest, { params }: Params) {
             espece: true,
           },
         },
+        lotArbres: { select: SELECT_LOT_CIBLE },
       },
     })
 
@@ -166,6 +169,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
               type: true,
             },
           },
+          lotArbres: { select: SELECT_LOT_CIBLE },
         },
       })
 
@@ -193,7 +197,8 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     return NextResponse.json(await modifierVenteVerger('bois', session!.user.id, session!.user.acteurId ?? session!.user.id, Number(id), await request.json()))
   } catch (err) {
     if (err instanceof ErreurCommerciale) return NextResponse.json({ error: err.message }, { status: err.status })
-    if (err instanceof ErreurVerger || err instanceof ErreurReglement) return NextResponse.json({ error: err.message }, { status: err.status })
+    if (err instanceof ErreurVerger) return NextResponse.json({ error: err.message, champ: err.champ, code: err.code, ...err.details }, { status: err.status })
+    if (err instanceof ErreurReglement) return NextResponse.json({ error: err.message }, { status: err.status })
     if (String(err).includes('STOCK_COMMERCIAL_LIE')) return NextResponse.json({ error: 'Ce lot est lié à un document commercial. Actualisez les stocks.' }, { status: 409 })
     console.error('PATCH /api/arbres/bois/[id] error:', err)
     return NextResponse.json({ error: 'Erreur lors de la mise à jour' }, { status: 500 })
@@ -232,6 +237,11 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       // internes (revue du 2026-10-29) ; un lot livré est conservé.
       const sorties = await etatSortiesLotVerger(tx, session!.user.id, 'bois', courante)
       if (sorties.fige) throw new ErreurReglement('Ce lot est lié à un document commercial. Conservez ses mouvements de stock.')
+      // Même règle que les fruits : seul un lot en stock se supprime.
+      if (courante.statut !== 'en_stock') throw new ErreurReglement('Ce bois a été vendu ou est sorti du stock depuis : annulez d’abord cette sortie, puis supprimez le lot.')
+      if (etatVuPerime(request, vueLot({ statut: courante.statut, reste: courante.stockDisponibleCommercial ?? sorties.production.quantite, sorties: sorties.sorties.length }))) {
+        throw new ErreurReglement(messageFicheChangee('Ce lot de bois'))
+      }
       if (sorties.sorties.length) await tx.mouvementStockCommercial.deleteMany({ where: { userId: session!.user.id, id: { in: sorties.sorties.map(m => m.id) } } })
       if (courante.factureId) {
         const liee = await annulerFactureLiee(tx, session!.user.id, courante.factureId)

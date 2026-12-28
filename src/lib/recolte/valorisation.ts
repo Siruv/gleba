@@ -39,11 +39,14 @@
  * le chargement des ventes reçoit son client en paramètre.
  */
 
+import { arrondiEuros } from '@/lib/comptabilite/arrondi'
 import type { PrismaClient } from '@prisma/client'
 
 import { formatPrixUnitaire } from '@/lib/comptabilite/prix-unitaire'
 import { libelleUniteQuantite, UNITES_QUANTITE, uniteQuantiteRecolte, type UniteQuantite } from '@/lib/recolte/projection'
 import { prixReferenceKg } from '@/lib/stocks/prix-reference'
+import { symboleDevise } from '@/lib/format-utils'
+import type { Devise } from '@/lib/territoires'
 
 /** Fenêtre des ventes qui font le prix de vente moyen. */
 export const FENETRE_PRIX_VENTE_JOURS = 90
@@ -234,7 +237,7 @@ export function valoriserLot(
   return {
     source: prix.source,
     prixUnitaire: prix.prixUnitaire,
-    valeur: Math.round(lot.quantite * prix.prixUnitaire * 100) / 100,
+    valeur: arrondiEuros(lot.quantite * prix.prixUnitaire),
     unite,
     nombreVentes,
   }
@@ -260,13 +263,13 @@ export function libelleCourtValorisation(v: Pick<ValorisationLot, 'source' | 'no
   return v.source === 'ventes' ? `${court}, ${nbVentes(v.nombreVentes)}` : court
 }
 
-/** « au prix de vente moyen (90 jours, 2 ventes), 1,20 € par tige ». */
-export function libelleValorisationLot(v: ValorisationLot): string {
+/** « au prix de vente moyen (90 jours, 2 ventes), 1,20 € par tige » ; sans le prix tant que la monnaie n'est pas lue. */
+export function libelleValorisationLot(v: ValorisationLot, devise: Devise | null): string {
   if (v.source === 'aucune') return `sans prix de vente en ${libelleUniteQuantite(v.unite, 2)}`
   const libelle = v.source === 'ventes'
     ? `au prix de vente moyen (${FENETRE_PRIX_VENTE_JOURS} jours, ${nbVentes(v.nombreVentes)})`
     : LIBELLES_SOURCE_VALORISATION[v.source]
-  return `${libelle}, ${formatPrixUnitaire(v.prixUnitaire)} € par ${libelleUniteQuantite(v.unite, 1)}`
+  return devise === null ? libelle : `${libelle}, ${formatPrixUnitaire(v.prixUnitaire, devise)} ${symboleDevise(devise)} par ${libelleUniteQuantite(v.unite, 1)}`
 }
 
 /**

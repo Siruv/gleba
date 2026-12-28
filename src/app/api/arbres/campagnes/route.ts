@@ -1,6 +1,8 @@
 import { verifierReferencesCampagne, masquerReferencesCampagnes } from "@/lib/verger/references-campagne"
 import { ErreurVerger } from "@/lib/verger/erreur"
 import { lireNombresCampagne } from "@/lib/verger/saisie-campagne"
+import { champsFruitiers } from "@/lib/verger/champs-fruitiers"
+import { lireLignesCampagne, totalLignes } from "@/lib/verger/lignes-campagne"
 /**
  * API Routes pour les Campagnes de plantation (replantation forestière, haie, agroforesterie, verger)
  * GET /api/arbres/campagnes - Liste
@@ -8,6 +10,7 @@ import { lireNombresCampagne } from "@/lib/verger/saisie-campagne"
  */
 
 import { NextRequest, NextResponse } from "next/server"
+import { creationRejouable } from "@/lib/api/creation-rejouable"
 import prisma from "@/lib/prisma"
 import { requireAuthApi } from "@/lib/auth-utils"
 import { ETAPES_TYPES, datePrevueEtapeType, type TypeFormation } from "@/data/essences-forestieres"
@@ -53,7 +56,9 @@ export async function GET(request: NextRequest) {
 }
 
 // POST /api/arbres/campagnes
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { error, session } = await requireAuthApi()
   if (error) return error
 
@@ -68,6 +73,9 @@ export async function POST(request: NextRequest) {
     }
 
     const nombres = lireNombresCampagne(body)
+    // Rangs détaillés : le nombre de plants est leur somme.
+    const lignes = lireLignesCampagne(body.lignes)
+    if (lignes) nombres.nombrePlants = totalLignes(lignes)
 
     // Densité calculée si non fournie mais surface + nombre disponibles
     let densite = nombres.densitePlantsParHa ?? null
@@ -95,6 +103,9 @@ export async function POST(request: NextRequest) {
     }
 
     await verifierReferencesCampagne(prisma, uid, body)
+    for (const porteGreffeId of new Set(lignes?.flatMap((l) => (l.porteGreffeId ? [l.porteGreffeId] : [])))) {
+      await verifierReferencesCampagne(prisma, uid, { porteGreffeId })
+    }
     const campagne = await prisma.campagnePlantation.create({
       data: {
         userId: session!.user.id,
@@ -128,10 +139,9 @@ export async function POST(request: NextRequest) {
         objectifs: body.objectifs || null,
         notes: body.notes || null,
         // PROMPT 09 — Spécificités verger fruitier (NULL pour les autres types).
-        porteGreffeId: body.porteGreffeId || null,
-        typePlant: body.typePlant || null,
-        conduite: body.conduite || null,
+        ...champsFruitiers(body.typeFormation, body),
         labelProvenance: body.labelProvenance || null,
+        ...(lignes ? { lignes: { create: lignes.map((ligne, ordre) => ({ ...ligne, ordre, userId: uid })) } } : {}),
       },
     })
 

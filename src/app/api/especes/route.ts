@@ -5,6 +5,7 @@
  */
 
 import { NextRequest, NextResponse } from 'next/server'
+import { creationRejouable } from '@/lib/api/creation-rejouable'
 import { ESPECE_TYPES_VERGER } from '@/lib/validations/espece'
 import prisma from '@/lib/prisma'
 import { createEspeceSchema } from '@/lib/validations'
@@ -17,6 +18,7 @@ import { statsAvisPourRefs } from '@/lib/avis/stats-liste'
 import { appliquerSurcharges, chargerSurchargesRendement } from '@/lib/recolte/rendement-effectif'
 import { isAvisFiltre, retenuParAvis, whereZoneCultivable } from '@/lib/especes/filtres'
 import { ZONES_CLIMAT, type ZoneClimat } from '@/lib/terroir'
+import { debutDeMotLitteral } from '@/lib/recherche/like'
 
 // GET /api/especes - Référentiel global (lecture)
 export async function GET(request: NextRequest) {
@@ -44,6 +46,8 @@ export async function GET(request: NextRequest) {
     const origine = searchParams.get('origine') // 'perso' | 'gleba' | 'communaute' | null
     // Zone climatique visée (valeur de ZONES_CLIMAT) et filtre avis.
     const zone = searchParams.get('zone')
+    // Noms des variétés, pour les listes où l'on cherche par variété (`?varietes=1`).
+    const avecVarietes = searchParams.get('varietes') === '1'
     const avisFiltre = searchParams.get('avisFiltre')
 
     // Audit Marc Bug #6 — Compteur "Cultures" : par défaut "saison active"
@@ -65,6 +69,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (search) {
+      const cleRecherche = normalizeReferentielKey(search)
       // `nom` est indispensable : une espèce perso a un id technique (cuid) et
       // ne porte son libellé que dans `nom`. Sans cette clause, un membre ne
       // retrouvait aucune de ses propres espèces par leur nom (friction
@@ -95,6 +100,21 @@ export async function GET(request: NextRequest) {
         ...(idsSansAccents.length > 0
           ? [{ id: { in: idsSansAccents.map((r) => r.espece) } }]
           : []),
+        // « Marmande » retrouve la tomate : une variété visible dont le nom (ou
+        // l'id, pour une variété officielle sans nom) a un mot qui commence par
+        // la saisie. « marma » oui, « mande » non : une sous-chaîne au milieu d'un
+        // mot rattachait Poireau à « automne » (« tom »). Même règle que le filtre
+        // client (`recherche-varietes`) ; la clé normalisée a déjà des espaces
+        // pour les tirets.
+        { varietes: { some: { AND: [
+          visibiliteReferentiel(session!.user.id),
+          { OR: [
+            ...debutDeMotLitteral(search).flatMap((m) => [{ id: m }, { nom: m }]),
+            ...(cleRecherche
+              ? debutDeMotLitteral(cleRecherche, [' ', "'"]).map((m) => ({ nomNormalise: m }))
+              : []),
+          ] },
+        ] } } },
       ]
     }
 
@@ -169,6 +189,11 @@ export async function GET(request: NextRequest) {
         where: whereVisible,
         include: {
           famille: true,
+          // Noms seuls, mêmes règles de visibilité que GET /api/varietes : sert à
+          // retrouver une espèce par une de ses variétés.
+          varietes: avecVarietes
+            ? { where: visibiliteReferentiel(me), select: { id: true, nom: true }, orderBy: { id: 'asc' } }
+            : false,
           _count: {
             select: {
               // Variétés que le compte voit : le total brut comptait aussi les
@@ -202,7 +227,11 @@ export async function GET(request: NextRequest) {
     const data = appliquerSurcharges(
       avecAvis,
       await chargerSurchargesRendement(me, avecAvis.map((e) => e.id)),
-    ).map((e) => ({ ...masquerEntree(e, me), origine: originePourBadge(e, me) }))
+    ).map(({ varietes, ...e }) => ({
+      ...masquerEntree(e, me),
+      ...(varietes ? { varietesVisibles: varietes } : {}),
+      origine: originePourBadge(e, me),
+    }))
 
     return NextResponse.json({
       data,
@@ -226,7 +255,9 @@ export async function GET(request: NextRequest) {
 // - Admin : crée une espèce du catalogue Gleba officiel (userId null).
 // - Utilisateur : crée une espèce perso (userId = lui), proposée à la communauté
 //   (partageCommunaute=true) ou gardée privée (false).
-export async function POST(request: NextRequest) {
+export const POST = creationRejouable(creer)
+
+async function creer(request: NextRequest) {
   const { session, error } = await requireAuthApi()
   if (error) return error
   const isAdmin = session!.user.role === 'ADMIN'

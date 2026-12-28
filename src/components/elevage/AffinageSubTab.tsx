@@ -14,13 +14,15 @@ import { Warehouse, ArrowDownToLine, AlertTriangle, Pencil } from "lucide-react"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
 import { ChampDecimal, ChampNombre } from "@/components/ui/champ-decimal"
 import { lireNombreSaisi } from "@/lib/saisie/nombre"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { useToast } from "@/hooks/use-toast"
 import { usePeutEcrire } from "@/components/exploitation/ZoneSaisie"
-import { demainLocalISO, formatNombre, todayLocalISO } from "@/lib/format-utils"
+import { demainLocalISO, formatMontantDevise, formatNombre, symboleDevise, todayLocalISO } from "@/lib/format-utils"
+import { useDevise } from "@/hooks/use-devise"
 import { envoyerAvecConfirmationLait } from "@/lib/elevage/confirmation-lait"
 import { MESSAGE_SORTIE_STOCK_FUTURE, MESSAGE_VENTE_FUTURE } from "@/lib/interventions/date-realisee"
 import { jourCivilStocke, libelleJourCivil } from "@/lib/jour-civil"
@@ -72,6 +74,9 @@ const piecesEntieresLisibles = (n: number) =>
   `${n > 1 ? `environ ${n} entières` : n === 1 ? "environ une entière" : "sans doute aucune entière"}, d’après le poids`
 
 export function AffinageSubTab() {
+  const devise = useDevise()
+  const symbole = devise === null ? "—" : symboleDevise(devise)
+  const montant = (valeur: number) => devise === null ? "—" : formatMontantDevise(valeur, devise)
   const { toast } = useToast()
   const peutEcrire = usePeutEcrire()
   const [lots, setLots] = React.useState<LotCave[]>([])
@@ -132,7 +137,9 @@ export function AffinageSubTab() {
     if (!sortie) return
     // D386 — « 2,50 » se lit comme « 2.50 » (le champ numérique avalait la virgule).
     const nbPieces = Number(form.nbPieces) || 0
-    const poidsKg = lireNombreSaisi(form.poidsKg) || 0
+    const poidsLu = lireNombreSaisi(form.poidsKg)
+    if (Number.isNaN(poidsLu)) { toast({ variant: "destructive", title: "Poids à vérifier", description: "Ce poids est illisible. Exemple de saisie : 1,6. Rien n’est sorti de la cave." }); return }
+    const poidsKg = poidsLu ?? 0
 
     // Une VENTE passe par l'endpoint ventes (type 'fromage') : il décrémente la
     // cave, enregistre la recette en compta ET trace le lot — une seule action.
@@ -169,7 +176,7 @@ export function AffinageSubTab() {
       if (!envoi) return
       const { res, json: j } = envoi
       if (!res.ok) { toast({ variant: "destructive", title: "Erreur", description: j.error }); return }
-      toast({ title: "Vente enregistrée", description: `${formatNombre(quantite, 3)} ${enKg ? "kg" : "pièce(s)"} · ${arrondiEuros(quantite * prixUnitaire).toLocaleString("fr-FR")} €` })
+      toast({ title: "Vente enregistrée", description: `${formatNombre(quantite, 3)} ${enKg ? "kg" : "pièce(s)"} · ${montant(arrondiEuros(quantite * prixUnitaire))}` })
       setSortie(null); resetForm(); reload()
       return
     }
@@ -218,7 +225,7 @@ export function AffinageSubTab() {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
             <div className="rounded-lg border p-3"><div className="text-xs text-slate-500">Lots en stock</div><div className="text-xl font-semibold">{stats.nbLots}</div></div>
             <div className="rounded-lg border p-3"><div className="text-xs text-slate-500">Pièces / poids</div><div className="text-xl font-semibold">{stats.stockPiecesTotal} <span className="text-sm text-slate-400">pc</span> · {formatNombre(stats.stockKgTotal, 3)} <span className="text-sm text-slate-400">kg</span></div></div>
-            <div className="rounded-lg border p-3"><div className="text-xs text-slate-500">Valorisation stock</div><div className="text-xl font-semibold">{stats.valorisationTotale.toLocaleString("fr-FR")} €</div></div>
+            <div className="rounded-lg border p-3"><div className="text-xs text-slate-500">Valorisation stock</div><div className="text-xl font-semibold">{montant(stats.valorisationTotale)}</div></div>
             <div className={`rounded-lg border p-3 ${stats.nbAlerteDlc > 0 ? "border-red-200 bg-red-50" : ""}`}><div className="text-xs text-slate-500 flex items-center gap-1">{stats.nbAlerteDlc > 0 && <AlertTriangle className="h-3 w-3 text-red-600" />}Échéance ≤ 7 j</div><div className={`text-xl font-semibold ${stats.nbAlerteDlc > 0 ? "text-red-700" : ""}`}>{stats.nbAlerteDlc}</div></div>
           </div>
         )}
@@ -292,11 +299,11 @@ export function AffinageSubTab() {
                       </Button>
                     </td>
                     <td className="p-2 text-right">
-                      {l.valorisation != null ? `${l.valorisation.toLocaleString("fr-FR")} €` : "—"}
+                      {l.valorisation != null ? montant(l.valorisation) : "—"}
                       {l.avertissementValorisation && <span className="block text-xs text-amber-700">{l.avertissementValorisation}</span>}
                       {l.prixConstate != null && l.unitePrixConstate && (
                         <span className="block text-xs text-slate-500" data-testid="prix-constate">
-                          {l.prixConstate.toLocaleString("fr-FR")} €/{l.unitePrixConstate === "piece" ? "pièce" : "kg"}
+                          {l.prixConstate.toLocaleString("fr-FR")} {symbole}/{l.unitePrixConstate === "piece" ? "pièce" : "kg"}
                         </span>
                       )}
                     </td>
@@ -322,7 +329,7 @@ export function AffinageSubTab() {
           </DialogHeader>
           <div className="grid gap-3">
             <div className="grid grid-cols-2 gap-3">
-              <div><Label htmlFor="sortie-cave-date">Date</Label><Input id="sortie-cave-date" type="date" min={sortie ? jourCivilStocke(sortie.dateFabrication) ?? undefined : undefined} max={form.type === "sortie_vente" ? demainLocalISO() : todayLocalISO()} value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} /></div>
+              <div><Label htmlFor="sortie-cave-date">Date</Label><Input id="sortie-cave-date" type="date" required min={sortie ? jourCivilStocke(sortie.dateFabrication) ?? undefined : undefined} max={form.type === "sortie_vente" ? demainLocalISO() : todayLocalISO()} value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} /></div>
               <div><Label htmlFor="sortie-cave-type">Type</Label><select id="sortie-cave-type" className="block h-10 w-full rounded-md border border-slate-300 px-2 bg-white" value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value }))}>{TYPES_SORTIE.map((t) => <option key={t.v} value={t.v}>{t.l}</option>)}</select></div>
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -332,7 +339,7 @@ export function AffinageSubTab() {
             {form.type === "sortie_vente" ? (
               <>
                 <div className="grid grid-cols-2 gap-3">
-                  <div><Label htmlFor="sortie-cave-prix">Prix unitaire (€)</Label><ChampDecimal id="sortie-cave-prix" name="prixUnitaire" placeholder="par pièce ou par kg" value={form.prixUnitaire} onValeur={(v) => setForm((f) => ({ ...f, prixUnitaire: v }))} /></div>
+                  <div><Label htmlFor="sortie-cave-prix">Prix unitaire ({symbole})</Label><ChampDecimal id="sortie-cave-prix" name="prixUnitaire" placeholder="par pièce ou par kg" value={form.prixUnitaire} onValeur={(v) => setForm((f) => ({ ...f, prixUnitaire: v }))} /></div>
                   <div><Label>Client (optionnel)</Label><Input value={form.client} onChange={(e) => setForm((f) => ({ ...f, client: e.target.value }))} /></div>
                 </div>
                 {/* Revue du 2026-12-19 : ressaisir ici une commande en ligne déjà
@@ -347,12 +354,12 @@ export function AffinageSubTab() {
                 />
                 {(lireNombreSaisi(form.prixUnitaire) || 0) > 0 && (Number(form.nbPieces) > 0 || (lireNombreSaisi(form.poidsKg) || 0) > 0) && (
                   <p className="text-xs text-emerald-700">
-                    Recette : {arrondiEuros(((lireNombreSaisi(form.poidsKg) || 0) > 0 ? lireNombreSaisi(form.poidsKg)! : Number(form.nbPieces)) * (lireNombreSaisi(form.prixUnitaire) || 0)).toLocaleString("fr-FR", { maximumFractionDigits: 2 })} € — enregistrée en comptabilité et déduite du stock de cave.
+                    Recette : {montant(arrondiEuros(((lireNombreSaisi(form.poidsKg) || 0) > 0 ? lireNombreSaisi(form.poidsKg)! : Number(form.nbPieces)) * (lireNombreSaisi(form.prixUnitaire) || 0)))}, enregistrée en comptabilité et déduite du stock de cave.
                   </p>
                 )}
               </>
             ) : (
-              <div><Label>Notes</Label><Input value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} /></div>
+              <div><Label>Notes</Label><Textarea rows={2} value={form.notes} onChange={(e) => setForm((f) => ({ ...f, notes: e.target.value }))} /></div>
             )}
           </div>
           <div className="flex justify-end gap-2 mt-2">

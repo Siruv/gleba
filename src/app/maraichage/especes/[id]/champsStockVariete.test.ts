@@ -176,6 +176,7 @@ describe("nombre de graines relu après un changement des lots (dialogue d'histo
       stockGraines: "12",
       stockNbGraines: "100",
       stockPlants: "9",
+      unitePrixGraine: "",
     })
   })
   it("une valeur relue à zéro s'affiche 0, une valeur absente vide le champ", () => {

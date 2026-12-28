@@ -14,7 +14,7 @@
 
 ## Résumé
 
-189 modèles Prisma classés : 72 à effacer, 96 à conserver, 0 à anonymiser, 21 hors périmètre. 45 modèles portent un point à valider par Guillaume.
+197 modèles Prisma classés : 79 à effacer, 97 à conserver, 0 à anonymiser, 21 hors périmètre. 45 modèles portent un point à valider par Guillaume.
 
 Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la reprise des référentiels partagés par « Communauté Gleba » et la signature « Ancien membre » des versions publiées s’appliquent à la suppression du compte (`reprendreReferentielCommunaute`, `src/lib/account-lifecycle.ts`).
 
@@ -44,6 +44,7 @@ Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la r
 | `MembreExploitation` | Conserver | proprietaire | Accès des membres invités à l’exploitation. | Tant que le compte existe ; effacé à la suppression du compte. | [Règlement (UE) 2016/679 (RGPD), art. 6, 1, b](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | Oui |
 | `PushSubscription` | Conserver | proprietaire | Abonnement aux notifications du navigateur. | Tant que le compte existe ; effacé à la suppression du compte. | [Règlement (UE) 2016/679 (RGPD), art. 6, 1, b](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | — |
 | `ConnexionApplication` | Conserver | proprietaire | Accord donné par la personne à une application extérieure (Claude, ChatGPT…) et sa preuve, sans aucun secret. | Tant que l’application est connectée, puis douze mois au plus après son retrait ; effacé à la suppression du compte. | [Règlement (UE) 2016/679 (RGPD), art. 7, 1](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | — |
+| `DoubleAuthentification` | Conserver | proprietaire | Double authentification de la connexion (clé chiffrée, empreintes des codes de secours). | Tant que la protection est active ; effacé à son retrait ou à la suppression du compte. | [Règlement (UE) 2016/679 (RGPD), art. 6, 1, f](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | — |
 | `CookieConsent` | Conserver | proprietaire | Preuve du consentement aux cookies. | Trois ans au plus (politique de confidentialité, § 6). | [Règlement (UE) 2016/679 (RGPD), art. 7, 1](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | — |
 | `LoginLog` | Conserver | proprietaire | Journal de connexion (sécurité). | Douze mois (politique de confidentialité, § 6). | [Règlement (UE) 2016/679 (RGPD), art. 6, 1, f](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | Oui |
 | `ImpersonationGrant` | Conserver | proprietaire | Audit des accès administrateur au compte (`targetId`, sans clé étrangère). | Proposée : tant que l’accès est en cours, puis douze mois après sa fin, comme le journal de connexion (même finalité de sécurité, intérêt légitime) ; effacé à la suppression du compte. | [Règlement (UE) 2016/679 (RGPD), art. 6, 1, f](https://eur-lex.europa.eu/eli/reg/2016/679/oj?locale=fr) | — | Oui |
@@ -115,12 +116,17 @@ Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la r
 | Modèle | Catégorie | Rattachement | Motif et condition | Durée | Base légale | Fichiers | À valider |
 |---|---|---|---|---|---|---|---|
 | `Arbre` | Effacer | proprietaire | Arbres et arbustes. `OperationArbre` et `ObservationSante` partent en CASCADE avec l’arbre : un arbre portant un traitement conservé doit rester. | — | — | — | — |
-| `LotArbres` | Effacer | proprietaire | Groupes d’arbres suivis par effectif. | — | — | — | — |
+| `LotArbres` | Effacer | proprietaire | Groupes d’arbres suivis par effectif. Ses récoltes, ses opérations, ses observations et son bois le référencent sans cascade : les effacer ou les détacher d’abord. Un lot portant un traitement conservé doit rester, comme un arbre. | — | — | — | — |
 | `RecolteArbre` | Effacer | proprietaire | Récoltes du verger. Une ligne référencée par un mouvement de livraison (`MouvementStockCommercial`, clé NO ACTION) ne peut pas partir tant que la pièce est conservée : la route actuelle refuse alors tout l’effacement (409). | — | — | — | Oui |
 | `ProductionBois` | Effacer | proprietaire | Production de bois. Une ligne référencée par un mouvement de livraison (`MouvementStockCommercial`, clé NO ACTION) ne peut pas partir tant que la pièce est conservée : la route actuelle refuse alors tout l’effacement (409). | — | — | — | — |
 | `ZoneVerger` | Effacer | proprietaire | Zones de verger. | — | — | — | — |
 | `PollinisationArbre` | Effacer | parent : `Arbre` | Compatibilités de pollinisation entre arbres du compte. | — | — | — | — |
 | `CampagnePlantation` | Effacer | proprietaire | Campagnes de plantation. | — | — | — | — |
+| `LigneCampagne` | Effacer | proprietaire | Rangs d’une campagne : variété, provenance, porte-greffe, nombre de plants. Part en CASCADE avec sa campagne. | — | — | — | — |
+| `MouvementLotArbres` | Effacer | proprietaire | Pertes, ajouts et passages en fiches d’un lot d’arbres. Part en CASCADE avec son lot. | — | — | — | — |
+| `MaterielVegetal` | Effacer | proprietaire | Boutures, greffons et porte-greffes en pépinière ou en réserve. | — | — | — | — |
+| `MouvementMateriel` | Effacer | proprietaire | Comptages, pertes et utilisations de ce matériel. Part en CASCADE avec son lot de matériel. | — | — | — | — |
+| `Greffe` | Effacer | proprietaire | Greffes d’un arbre et leur reprise. Part en CASCADE avec l’arbre. | — | — | — | — |
 | `EtapeCampagne` | Effacer | proprietaire | Étapes de campagne. | — | — | — | — |
 | `ObservationCampagne` | Effacer | proprietaire | Observations de campagne. | — | — | — | — |
 | `SequenceLotVerger` | Effacer | proprietaire | Compteur de numéros de lots du verger. Garder le compteur tant qu’un lot numéroté est conservé (numéro non réutilisable). | — | — | — | — |
@@ -204,6 +210,8 @@ Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la r
 
 | Modèle | Catégorie | Rattachement | Motif et condition | Durée | Base légale | Fichiers | À valider |
 |---|---|---|---|---|---|---|---|
+| `CommandeClient` | Effacer | proprietaire | Commandes de clients à livrer : une promesse, pas une pièce comptable. | — | — | — | — |
+| `LigneCommandeClient` | Effacer | parent : `CommandeClient` | Produits d’une commande. | — | — | — | — |
 | `Client` | Conserver | proprietaire | Acheteurs mentionnés sur les pièces. Seules les fiches liées à une pièce conservée ; les autres sont effacées. Clé SET NULL depuis les pièces, mais ville, pays et courriel de l’acheteur sont encore relus sur la fiche. | Dix ans à compter de la clôture de l’exercice (C. com.) ; six ans au titre du contrôle fiscal (LPF), absorbés par les dix ans. | [Code de commerce, art. L123-22, al. 2](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000006219327) ; [Livre des procédures fiscales, art. L102 B, I](https://www.legifrance.gouv.fr/codes/texte_lc/LEGITEXT000006069583) | — | Oui |
 | `DocumentCommercial` | Conserver | proprietaire | Bons de livraison et devis acceptés. Devis brouillons, refusés ou expirés : proposés à l’effacement. | Dix ans à compter de la clôture de l’exercice (C. com.) ; six ans au titre du contrôle fiscal (LPF), absorbés par les dix ans. | [Code de commerce, art. L123-22, al. 2](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000006219327) ; [Livre des procédures fiscales, art. L102 B, I](https://www.legifrance.gouv.fr/codes/texte_lc/LEGITEXT000006069583) | — | Oui |
 | `LigneDocumentCommercial` | Conserver | parent : `DocumentCommercial` | Lignes de devis et de BL. | Dix ans à compter de la clôture de l’exercice (C. com.) ; six ans au titre du contrôle fiscal (LPF), absorbés par les dix ans. | [Code de commerce, art. L123-22, al. 2](https://www.legifrance.gouv.fr/codes/article_lc/LEGIARTI000006219327) ; [Livre des procédures fiscales, art. L102 B, I](https://www.legifrance.gouv.fr/codes/texte_lc/LEGITEXT000006069583) | — | — |
@@ -308,7 +316,7 @@ Aucune anonymisation n’est proposée pour ce geste, qui garde le compte : la r
 | Modèle | Catégorie | Rattachement | Motif et condition | Durée | Base légale | Fichiers | À valider |
 |---|---|---|---|---|---|---|---|
 | `Parametre` | Hors périmètre | instance | Réglages de l’instance. | — | — | — | — |
-| `GenericCache` | Effacer | cle | Cache technique mixte : caches partagés (météo par coordonnées arrondies, Hub’Eau, SoilGrids, alertes du journal d’erreurs) et traces d’envoi des notifications propres au compte. Seules les clés `notif:envoyee:<userId>:…` (traces d’envoi d’alertes, qui peuvent citer une planche ou une culture ; expiration à la fin du jour d’alerte, sinon sept jours) sont propres au compte : la phase 2 les sélectionne par ce préfixe et les efface avec les données. Les autres clés sont partagées entre comptes, hors périmètre, et expirent seules (`purgeExpired`). | — | — | — | — |
+| `GenericCache` | Effacer | cle | Cache technique mixte : caches partagés (météo par coordonnées arrondies, Hub’Eau, SoilGrids, alertes du journal d’erreurs), traces d’envoi des notifications et réponses de création gardées un jour, propres au compte. Seules les clés `notif:envoyee:<userId>:…` (traces d’envoi d’alertes, qui peuvent citer une planche ou une culture ; expiration à la fin du jour d’alerte, sinon sept jours) sont propres au compte : la phase 2 les sélectionne par ce préfixe et les efface avec les données. Les clés `creation:<userId>:…` (réponse d’une création, gardée vingt-quatre heures pour qu’un envoi répété après une coupure ne compte pas deux fois) sont propres à l’exploitation : effacées avec les données et avec le compte (`oublierCreations`). Les autres clés sont partagées entre comptes, hors périmètre, et expirent seules (`purgeExpired`). | — | — | — | — |
 | `MeteoCache` | Hors périmètre | instance | Cache météo par coordonnées. | — | — | — | — |
 | `ClimatMaille` | Hors périmètre | instance | Mailles SAFRAN de Météo-France (8 km), partagées entre exploitations, et état technique de leur import. Seul le centre de la maille est enregistré : aucun identifiant de compte ou de parcelle, aucune coordonnée précise de parcelle. La localisation de l’exploitation reste dans `ParcelleGeo`, classé à effacer. Un effacement individuel ne supprime pas cet historique commun. | — | — | — | — |
 | `ClimatMailleAnnee` | Hors périmètre | instance | Températures quotidiennes publiques SAFRAN, par année et par maille partagée. Rattachées uniquement à `ClimatMaille` par `mailleId` (CASCADE), sans lien vers un compte ou une parcelle. Même périmètre partagé que la maille. | — | — | — | — |
@@ -381,8 +389,10 @@ Relations d’un modèle conservé vers un modèle effacé, lues dans le schéma
 | `MouvementStockCommercial.transformation` | `LotTransforme` | NoAction | l’effacement serait refusé par la base |
 | `NaissanceAnimale.saillie` | `Saillie` | SetNull | la référence serait mise à nul |
 | `ObservationSante.arbre` | `Arbre` | Cascade | la ligne conservée partirait en cascade |
+| `ObservationSante.lotArbres` | `LotArbres` | NoAction | l’effacement serait refusé par la base |
 | `ObservationSante.parcelle` | `ParcelleGeo` | SetNull | la référence serait mise à nul |
 | `OperationArbre.arbre` | `Arbre` | Cascade | la ligne conservée partirait en cascade |
+| `OperationArbre.lotArbres` | `LotArbres` | NoAction | l’effacement serait refusé par la base |
 | `PhotoAvis.temoignage` | `TemoignageRecolte` | Cascade | la ligne conservée partirait en cascade |
 | `StatutSanitaireElevage.maladie` | `MaladieElevage` | Restrict | l’effacement serait refusé par la base |
 

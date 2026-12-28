@@ -14,6 +14,12 @@ import { requireAuthApi } from "@/lib/auth-utils"
 import { contexteEstFige, contexteOperationTraitement } from "@/lib/tracabilite/contexte-registre"
 import { lireDelaiEtNatureDeclares } from "@/lib/phyto/delai-avant-recolte"
 import { MESSAGE_COUT_NEGATIF, lireCoutOperation } from "@/lib/verger/cout-operation"
+import { effectifRealise, lireEffectifConcerne, SELECT_LOT_CIBLE } from "@/lib/verger/cible"
+import { ErreurVerger } from "@/lib/verger/erreur"
+import { lireMesures, MESURES_OPERATION } from "@/lib/verger/mesures"
+import { CODE_FICHE_CHANGEE, etatVuPerime, messageFicheChangee, vueTravail } from "@/lib/api/etat-vu"
+import { exigerLotEnPlace } from "@/lib/verger/lot-clos"
+import { resoudreOperateurExploitation } from "@/lib/tracabilite/operateur-exploitation"
 import { MESSAGE_REALISEE_FUTURE, apresDemain } from "@/lib/interventions/date-realisee"
 import {
   journaliserRectificationPhyto,
@@ -21,6 +27,9 @@ import {
   operationAuRegistre,
 } from "@/lib/tracabilite/historique-phyto"
 import { createDepenseFromOperationArbre, deleteAutoEntry } from "@/lib/auto-compta"
+import { jourCivilStocke } from "@/lib/jour-civil"
+import { reporteApresLaFenetre } from "@/lib/operation-arbre-statut"
+import { porteUneSaisie } from "@/lib/verger/recalcul-calendrier"
 
 interface Params {
   params: Promise<{ id: string }>
@@ -52,6 +61,7 @@ export async function GET(request: NextRequest, { params }: Params) {
             espece: true,
           },
         },
+        lotArbres: { select: SELECT_LOT_CIBLE },
       },
     })
 
@@ -106,6 +116,12 @@ export async function PUT(request: NextRequest, { params }: Params) {
       return NextResponse.json({ error: delai.refus, champ: delai.champ }, { status: 400 })
     }
 
+    // Intervenant corrigé : titulaire ou membre de l'exploitation, comme à la création.
+    const operateur = body.operateurId === undefined ? null : await resoudreOperateurExploitation(session!.user.id, body.operateurId)
+    if (operateur && "refus" in operateur) {
+      return NextResponse.json({ error: operateur.refus, champ: "operateurId" }, { status: 400 })
+    }
+
     // FB-0U5AW9 : un ancien coût négatif renvoyé tel quel reste corrigeable sur
     // le reste, mais une tâche ne devient pas « réalisée » avec un tel coût.
     const coutInchange = body.cout !== undefined && body.cout !== null && Number(body.cout) === apercu.cout
@@ -137,8 +153,25 @@ export async function PUT(request: NextRequest, { params }: Params) {
       // planifiée ; la seconde refigeait le contexte sur la fiche du moment et
       // ne journalisait rien. Le contexte et le journal se décident sur l'état
       // que cette transaction modifie réellement.
-      const existing = await tx.operationArbre.findFirst({ where: { id: operationId, userId: session!.user.id } })
+      const existing = await tx.operationArbre.findFirst({
+        where: { id: operationId, userId: session!.user.id },
+        include: { lotArbres: { select: { nom: true, closLe: true, effectif: true } } },
+      })
       if (!existing) return null
+      const mesures = lireMesures(body, MESURES_OPERATION, existing)
+      // Fait ou redaté après l'arrachage : refusé. Solder, annoter ou décocher reste permis.
+      const decochee = body.fait === false && existing.fait
+      if (!decochee && ((body.fait === true && !existing.fait) || body.date)) exigerLotEnPlace(existing.lotArbres, nouvelleDate ?? existing.date)
+      // Un travail prévu sur un lot prend l'effectif du jour où il est fait.
+      const effectifConcerne = existing.lotArbres && body.effectifConcerne != null
+        // Décoché, il reprend le nombre prévu, même si le lot a perdu des arbres depuis.
+        && !(decochee && Number.isInteger(body.effectifConcerne) && body.effectifConcerne > 0)
+        ? lireEffectifConcerne(body.effectifConcerne, existing.lotArbres.effectif, existing.effectifConcerne)
+        : body.fait === true && !existing.fait && existing.lotArbres
+        ? effectifRealise(existing.effectifConcerne, existing.lotArbres.effectif)
+        // Décoché, le travail redevient prévu pour tout le lot.
+        : decochee && existing.lotArbres && body.effectifConcerne !== undefined ? body.effectifConcerne
+        : existing.effectifConcerne
       // Traitement réalisé : contexte du registre figé quand il le DEVIENT
       // (tâche cochée, type changé en traitement), ou s'il ne l'a jamais été
       // (CR-PHY-03). Un traitement déjà figé le reste : renvoyer « fait », la
@@ -148,28 +181,39 @@ export async function PUT(request: NextRequest, { params }: Params) {
         !contexteEstFige(existing)
       const etaitTraitementRealise = existing.type === 'traitement' && existing.fait
       const contexte =
-        jamaisFige || !etaitTraitementRealise
+        // Le nombre d'arbres traités fait partie de la localisation figée.
+        jamaisFige || !etaitTraitementRealise || effectifConcerne !== existing.effectifConcerne
           ? await contexteOperationTraitement(tx, session!.user.id, {
               type: body.type ?? existing.type,
               fait: body.fait ?? existing.fait,
               arbreId: existing.arbreId,
+              lotArbresId: existing.lotArbresId,
+              effectifConcerne,
               date: body.date ? new Date(body.date) : existing.date,
             })
           : null
+      const datePrevue = body.datePrevue !== undefined ? (body.datePrevue ? new Date(body.datePrevue) : null) : undefined
+      const redatee = !!datePrevue && jourCivilStocke(datePrevue) !== jourCivilStocke(existing.datePrevue)
+      // Une proposition datée, chiffrée, dosée ou confiée à quelqu'un est retenue.
+      // Faite, « fait » l'emporte : décochée, elle redevient ce qu'elle était.
+      const apres = { ...existing, ...Object.fromEntries(Object.entries({ ...body, ...mesures, cout: lectureCout.cout, dar: delai.dar, natureProduit: delai.natureProduit }).filter(([, v]) => v !== undefined)) }
+      const retenue = existing.aConfirmer && !apres.fait && (redatee || porteUneSaisie(apres))
       const operation = await tx.operationArbre.update({
       where: { id: operationId },
       data: {
         ...(contexte ?? {}),
+        effectifConcerne,
         date: body.date ? new Date(body.date) : undefined,
         type: body.type,
         description: body.description,
         produit: body.produit,
         dar: delai.dar,
         natureProduit: delai.natureProduit,
-        quantite: body.quantite,
+        quantite: mesures.quantite,
         unite: body.unite,
         cout: lectureCout.cout,
-        datePrevue: body.datePrevue !== undefined ? (body.datePrevue ? new Date(body.datePrevue) : null) : undefined,
+        datePrevue,
+        dateLimite: redatee && !apres.fait && reporteApresLaFenetre(datePrevue, existing.dateLimite) ? null : undefined,
         // Solde d'une fenêtre fermée sans réalisation, ou réouverture (null).
         // Valider une opération la déssolde : « fait » l'emporte sur « pas fait ».
         abandonneeLe:
@@ -179,18 +223,21 @@ export async function PUT(request: NextRequest, { params }: Params) {
               ? (body.abandonneeLe ? new Date(body.abandonneeLe) : null)
               : undefined,
         fait: body.fait,
+        // « Planifier » lève la proposition.
+        aConfirmer: typeof body.aConfirmer === 'boolean' ? body.aConfirmer : retenue ? false : undefined,
+        operateurId: operateur ? operateur.operateurId : undefined,
         notes: body.notes,
-        dureeMinutes: body.dureeMinutes !== undefined ? (body.dureeMinutes ? parseInt(body.dureeMinutes) : null) : undefined,
-        nbPersonnes: body.nbPersonnes !== undefined ? (body.nbPersonnes ? parseInt(body.nbPersonnes) : null) : undefined,
+        dureeMinutes: mesures.dureeMinutes,
+        nbPersonnes: mesures.nbPersonnes,
         recurrence: body.recurrence !== undefined ? (body.recurrence || null) : undefined,
         saisonRecommandee: body.saisonRecommandee !== undefined ? (body.saisonRecommandee || null) : undefined,
         // DEV3 #6 — champs acceptés par le POST mais absents du PUT jusqu'ici
-        tempsHeures: body.tempsHeures !== undefined ? (body.tempsHeures != null ? parseFloat(body.tempsHeures) : null) : undefined,
-        temperatureC: body.temperatureC !== undefined ? (body.temperatureC != null ? parseFloat(body.temperatureC) : null) : undefined,
-        ventKmh: body.ventKmh !== undefined ? (body.ventKmh != null ? parseFloat(body.ventKmh) : null) : undefined,
-        hygrometriePct: body.hygrometriePct !== undefined ? (body.hygrometriePct != null ? parseInt(body.hygrometriePct) : null) : undefined,
+        tempsHeures: mesures.tempsHeures,
+        temperatureC: mesures.temperatureC,
+        ventKmh: mesures.ventKmh,
+        hygrometriePct: mesures.hygrometriePct,
         pluie24h: body.pluie24h !== undefined ? (body.pluie24h != null ? Boolean(body.pluie24h) : null) : undefined,
-        pluie24hMm: body.pluie24hMm !== undefined ? (body.pluie24hMm != null ? parseFloat(body.pluie24hMm) : null) : undefined,
+        pluie24hMm: mesures.pluie24hMm,
         materiel: Array.isArray(body.materiel) ? body.materiel : undefined,
       },
       include: {
@@ -201,6 +248,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
             type: true,
           },
         },
+        lotArbres: { select: SELECT_LOT_CIBLE },
       },
     })
 
@@ -236,6 +284,7 @@ export async function PUT(request: NextRequest, { params }: Params) {
     invalidateKpi(session!.user.id)
     return NextResponse.json(operation)
   } catch (err) {
+    if (err instanceof ErreurVerger) return NextResponse.json({ error: err.message, champ: err.champ }, { status: err.status })
     if (err instanceof ErreurReglement) return NextResponse.json({ error: err.message }, { status: err.status })
     console.error("PUT /api/arbres/operations/[id] error:", err)
     return NextResponse.json(
@@ -275,6 +324,9 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       // réalisée entre-temps est un traitement du registre, à journaliser.
       const existing = await tx.operationArbre.findFirst({ where: { id: operationId, userId: session!.user.id } })
       if (!existing) return false
+      // La question portait sur ce que l'écran montrait : faite, datée ou
+      // chiffrée depuis, elle emporterait un travail et une dépense jamais vus.
+      if (etatVuPerime(request, vueTravail(existing))) throw new ErreurVerger(messageFicheChangee('Cette opération'), 409, undefined, CODE_FICHE_CHANGEE)
       if (operationAuRegistre(existing)) {
         await journaliserRectificationPhyto(tx, {
           userId: session!.user.id,
@@ -298,6 +350,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     invalidateKpi(session!.user.id)
     return NextResponse.json({ success: true })
   } catch (err) {
+    if (err instanceof ErreurVerger) return NextResponse.json({ error: err.message, code: err.code }, { status: err.status })
     if (err instanceof ErreurReglement) return NextResponse.json({ error: err.message }, { status: err.status })
     console.error("DELETE /api/arbres/operations/[id] error:", err)
     return NextResponse.json(

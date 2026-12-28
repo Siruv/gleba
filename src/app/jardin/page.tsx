@@ -16,10 +16,11 @@ import { PageEntete, ConteneurPage } from "@/components/shell/PageEntete"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { useAnneePlanification } from "@/hooks/use-annee-planification"
+import { useAnnulationPlan } from "@/hooks/use-annulation-plan"
 import { useExploitation } from "@/hooks/use-exploitation"
 import { SelecteurAnneePlanification } from "@/components/maraichage/SelecteurAnneePlanification"
 import { ANNEE_PLAN_MAX, dateDansAnnee, lienVue3D, lireArrosagePlan, lireDatePlan, urlPlanJardin } from "@/lib/jardin/url-plan"
-import { Box, CalendarClock, ChevronDown, Download, Droplets, ExternalLink, Image as ImageIcon, Layers as LayersIcon, Map as MapIcon, Maximize2, Minimize2, Move, RotateCcw, Ruler, Upload, ZoomIn, ZoomOut, Plus, Crosshair, Trash2, X, Copy } from "lucide-react"
+import { Box, CalendarClock, ChevronDown, Download, Droplets, ExternalLink, Image as ImageIcon, Layers as LayersIcon, Map as MapIcon, Maximize2, Minimize2, Move, Redo2, RotateCcw, Ruler, Undo2, Upload, ZoomIn, ZoomOut, Plus, Crosshair, Trash2, X, Copy } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -81,6 +82,7 @@ import {
   confirmerSauvegarde,
   enAttenteHorsVue,
   fusionnerRechargement,
+  oublierEtatSauve,
   type AnnonceSauvegarde,
   type RefusSauvegarde,
 } from "@/lib/jardin/rechargement-plan"
@@ -102,6 +104,7 @@ import {
 // Garde-fou de la duplication en lot, planches et objets : borne de la route.
 import { MAX_COPIES_PLANCHE } from "@/lib/planches/copie"
 import { ZoneSaisie } from "@/components/exploitation/ZoneSaisie"
+import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
 
 // Palier 4 (perf) : dialogs lourds chargés à la demande, hors du bundle
 // initial de l'éditeur (le plus gros écran client de l'app).
@@ -117,15 +120,21 @@ import { Combobox } from "@/components/ui/combobox"
 import { useToast } from "@/hooks/use-toast"
 import { useSettings } from "@/hooks/use-settings"
 import { confirmDialog } from "@/lib/global-dialog"
-import { todayLocalISO, formatNombre } from '@/lib/format-utils'
+import { todayLocalISO, formatNombre, symboleDevise } from '@/lib/format-utils'
+import { useDevise } from "@/hooks/use-devise"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 import { jourCivilStocke, jourLocalISO } from "@/lib/jour-civil"
 import { Textarea } from "@/components/ui/textarea"
 import { parcelleCompatibleVerger } from "@/lib/verger/lot-arbres"
 import { parcelleAutoSelectionnee } from "@/lib/jardin/auto-selection"
 import { CONDUITES_ARBRE, ETATS_ARBRE } from "@/lib/verger/arbre-constants"
 import { TYPES_ARBRE, couleurTypeArbre } from "@/lib/verger/types-arbre"
-import { libelleVarieteOption } from "@/lib/verger/variete-arbre"
+import { varieteAConfirmer, varietesAProposer } from "@/lib/verger/variete-arbre"
+import { VarieteAConfirmer } from "@/components/verger/VarieteAConfirmer"
+import { nomEspeceArbre, type EspeceCandidate } from "@/lib/verger/espece-arbre"
 import { ChampPorteGreffe } from "@/components/verger/ChampPorteGreffe"
+import { ChampsObtention } from "@/components/verger/ChampsObtention"
 import { MenuDuplicationArbre } from "@/components/verger/MenuDuplicationArbre"
 import { rangJourAnnee } from "@/lib/dates/jours-civils"
 import { actionnable } from "@/lib/clavier"
@@ -192,6 +201,8 @@ interface Arbre {
   portGreffe: string | null
   porteGreffeId: string | null
   porteGreffeRef?: { id: string; nom: string } | null
+  modeObtention?: string | null
+  situationPorteGreffe?: string | null
   formeTaille: string | null
   circonferenceCm: number | null
   fournisseur: string | null
@@ -226,17 +237,19 @@ interface Arbre {
  * d'édition — les deux ne peuvent plus diverger.
  */
 function SelectTypeObjet({
+  id,
   value,
   onValueChange,
   className,
 }: {
+  id?: string
   value: string
   onValueChange: (v: string) => void
   className?: string
 }) {
   return (
     <Select value={value} onValueChange={onValueChange}>
-      <SelectTrigger className={className}>
+      <SelectTrigger id={id} className={className}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
@@ -321,6 +334,8 @@ const ARBRE_PERSISTE = champsPersistes<Arbre>([
   "variete",
   "portGreffe",
   "porteGreffeId",
+  "modeObtention",
+  "situationPorteGreffe",
   "formeTaille",
   "circonferenceCm",
   "fournisseur",
@@ -345,6 +360,8 @@ const ARBRE_PERSISTE = champsPersistes<Arbre>([
   "parcelleGeoId",
 ])
 const empreinteArbre = ARBRE_PERSISTE.empreinte
+/** Attendent la réponse à « garder ou retirer ce porte-greffe, cette variété ? ». */
+const CHAMPS_DE_L_ESPECE = ["espece", "variete", "portGreffe", "porteGreffeId"] as const
 
 export default function JardinPage() {
   return (
@@ -370,10 +387,12 @@ function JardinExploitation() {
   }
   // Les données et les éditions en attente ne traversent jamais un changement
   // d'exploitation, même si les deux exploitations ont des identifiants communs.
-  return <JardinContent key={contexte.tenantId} envoiAuDepartRef={envoiAuDepartRef} peutEcrire={contexte.peutEcrire} />
+  return <JardinContent key={contexte.tenantId} tenantId={contexte.tenantId} envoiAuDepartRef={envoiAuDepartRef} peutEcrire={contexte.peutEcrire} />
 }
 
-function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: React.MutableRefObject<EnvoiPlan | null>; peutEcrire: boolean }) {
+function JardinContent({ tenantId, envoiAuDepartRef, peutEcrire }: { tenantId: string; envoiAuDepartRef: React.MutableRefObject<EnvoiPlan | null>; peutEcrire: boolean }) {
+  const devise = useDevise()
+  const symbole = devise === null ? "—" : symboleDevise(devise)
   const { toast } = useToast()
   const racinePlanRef = React.useRef<HTMLDivElement>(null)
   const entetePlanRef = React.useRef<HTMLDivElement>(null)
@@ -559,10 +578,23 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
    * une sauvegarde qui se termine de savoir si elle a bien écrit le dernier
    * état (ticket cmsx6ak15).
    */
-  const marquerChangement = React.useCallback(() => {
+  const armerEnvoi = React.useCallback(() => {
     versionPlanRef.current += 1
     setHasChanges(true)
   }, [])
+  // Annuler / Rétablir (#4) : lit et repose les trois couches affichées.
+  const lirePlan = React.useCallback(() => ({ planches: planchesRef.current, objets: objetsRef.current, arbres: arbresRef.current }), [])
+  const ecrirePlan = React.useCallback((plan: ReturnType<typeof lirePlan>) => {
+    setPlanches(plan.planches)
+    setObjets(plan.objets)
+    setArbres(plan.arbres)
+    armerEnvoi()
+  }, [armerEnvoi])
+  const { noter: noterGeste, annuler, retablir } = useAnnulationPlan({ lire: lirePlan, ecrire: ecrirePlan, actif: peutEcrire, cle: `${selectedParcelleId}|${annee}` })
+  const marquerChangement = React.useCallback(() => {
+    noterGeste()
+    armerEnvoi()
+  }, [noterGeste, armerEnvoi])
 
   // Sélection multi-éléments
   const [selectionDemandee, setSelection] = React.useState<SelectionItem[]>([])
@@ -999,44 +1031,56 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
     }
   }
 
-  const [arbreEspecesRef, setArbreEspecesRef] = React.useState<string[]>([])
-  const [arbreVarietesRef, setArbreVarietesRef] = React.useState<string[]>([])
+  const [arbreEspecesRef, setArbreEspecesRef] = React.useState<EspeceCandidate[]>([])
+  const [arbreVarietesLues, setArbreVarietesLues] = React.useState<{ id: string; nom?: string | null; especeId: string }[]>([])
   const [arbreFournisseursRef, setArbreFournisseursRef] = React.useState<string[]>([])
 
-  React.useEffect(() => {
-    Promise.all([
-      fetch("/api/especes?type=all_arbres&pageSize=500").then(r => r.json()).catch(() => null),
-      fetch("/api/varietes?pageSize=1000").then(r => r.json()).catch(() => null),
-      fetch("/api/comptabilite/fournisseurs?actif=true").then(r => r.json()).catch(() => null),
-    ]).then(([especesRes, varietesRes, fournisseursRes]) => {
-      const especes: string[] = (especesRes?.data || []).map((e: { id: string }) => e.id).filter(Boolean)
-      setArbreEspecesRef(especes)
-      const especesSet = new Set(especes)
-      // QA 2026-10-19 — une variété personnelle se propose sous son nom,
-      // pas sous son id technique (voir src/lib/verger/variete-arbre.ts).
-      const varietes = (varietesRes?.data || [])
-        .filter((v: { especeId: string }) => especesSet.has(v.especeId))
-        .map((v: { id: string; nom?: string | null }) => libelleVarieteOption(v))
-        .filter(Boolean)
-      setArbreVarietesRef(varietes)
-      const fournisseurs: string[] = (fournisseursRes?.data || []).map((f: { id: string }) => f.id).filter(Boolean)
-      setArbreFournisseursRef(fournisseurs)
-    })
-  }, [])
+  const referentielArbres = useListesDeChoix(React.useCallback(() => lireListesDeChoix({
+    "espèces": { url: "/api/especes?type=all_arbres&pageSize=500", recevoir: (json) => setArbreEspecesRef(lignesDe<EspeceCandidate>(json)) },
+    "variétés": { url: "/api/varietes?pageSize=1000", recevoir: (json) => setArbreVarietesLues(lignesDe<{ id: string; nom?: string | null; especeId: string }>(json)) },
+    "fournisseurs": { url: "/api/comptabilite/fournisseurs?actif=true", recevoir: (json) => setArbreFournisseursRef(lignesDe<{ id: string }>(json).map((f) => f.id).filter(Boolean)) },
+  }), []))
+  const arbreVarietesRef = React.useMemo(() => {
+    const especes = new Set(arbreEspecesRef.map((e) => e.id))
+    return arbreVarietesLues.filter((v) => especes.has(v.especeId))
+  }, [arbreVarietesLues, arbreEspecesRef])
 
   const arbreEspeceOptions = React.useMemo(() => {
     const userEspeces = arbres.map(a => a.espece).filter(Boolean) as string[]
-    return [...new Set([...arbreEspecesRef, ...userEspeces])]
+    return [...new Set([...arbreEspecesRef.map(nomEspeceArbre), ...userEspeces])]
       .sort(comparerTexte)
       .map(v => ({ value: v, label: v }))
   }, [arbres, arbreEspecesRef])
 
-  const arbreVarieteOptions = React.useMemo(() => {
-    const userVarietes = arbres.map(a => a.variete).filter(Boolean) as string[]
-    return [...new Set([...arbreVarietesRef, ...userVarietes])]
+  // Variétés de l'espèce en cours seulement, comme la fiche et l'onglet Arbres.
+  const varietesPour = React.useCallback((espece: string | null | undefined) =>
+    varietesAProposer({ espece, referentiel: arbreVarietesRef, arbres, especes: arbreEspecesRef, userId: tenantId })
       .sort(comparerTexte)
-      .map(v => ({ value: v, label: v }))
-  }, [arbres, arbreVarietesRef])
+      .map((v) => ({ value: v, label: v })),
+  [arbreVarietesRef, arbres, arbreEspecesRef, tenantId])
+  const varietesNouvelArbre = React.useMemo(() => showNewArbreDialog ? varietesPour(newArbre.espece) : [], [showNewArbreDialog, varietesPour, newArbre.espece])
+  const especeSelection = selectedArbre === null ? undefined : arbres.find((a) => a.id === selectedArbre)?.espece
+  const varietesSelection = React.useMemo(() => especeSelection === undefined ? [] : varietesPour(especeSelection), [varietesPour, especeSelection])
+  // Espèce affichée quand la variété a été choisie, par arbre ("nouveau" pour le
+  // dialogue) : la changer demande de confirmer la variété.
+  const [varieteChoisiePour, setVarieteChoisiePour] = React.useState<Record<string, string>>({})
+  // « Garder ou retirer M26 ? » : tant que la question est posée, l'espèce changée ne
+  // s'enregistre pas ; la réponse relance l'envoi.
+  const questionsArbresRef = React.useRef<Set<string>>(new Set())
+  const noterQuestion = React.useCallback((cle: string, ouverte: boolean) => {
+    if (ouverte) questionsArbresRef.current.add(cle)
+    else if (questionsArbresRef.current.delete(cle)) marquerChangement()
+  }, [marquerChangement])
+  const varieteIncertaine = (cle: string | number, variete: string | null, espece: string | null, proposees: { value: string }[]) =>
+    varieteAConfirmer({ variete, choisiePour: varieteChoisiePour[cle], espece, proposees: proposees.map((v) => v.value), especes: arbreEspecesRef, userId: tenantId })
+  const arbreEnQuestion = arbres.find(a => a.id === selectedArbre)
+  const varieteEnQuestion = !!arbreEnQuestion && varieteIncertaine(arbreEnQuestion.id, arbreEnQuestion.variete, arbreEnQuestion.espece, varietesSelection)
+  React.useEffect(() => {
+    if (selectedArbre) noterQuestion(`${selectedArbre}:variete`, varieteEnQuestion)
+  }, [selectedArbre, varieteEnQuestion, noterQuestion])
+  const noterQuestionPorteGreffe = React.useCallback((ouverte: boolean) => {
+    if (selectedArbre) noterQuestion(`${selectedArbre}:porteGreffe`, ouverte)
+  }, [selectedArbre, noterQuestion])
 
   const arbreFournisseurOptions = React.useMemo(() => {
     const userFournisseurs = arbres.map(a => a.fournisseur).filter(Boolean) as string[]
@@ -1313,6 +1357,10 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
   const selectedPlancheData = isLoading ? undefined : planches.find(p => p.id === selectedPlanche)
   const selectedObjetData = objets.find(o => o.id === selectedObjet)
   const selectedArbreData = arbres.find(a => a.id === selectedArbre)
+  const especeEnBase = (a: Arbre) => {
+    const lue = ARBRE_PERSISTE.enBase(arbresSauvesRef.current.get(a.id), "espece")
+    return typeof lue === "string" ? lue : null
+  }
   // Pas un vrai `<button>` : en consultation, le panneau est verrouillé, et on
   // doit encore pouvoir le refermer.
   const boutonDeselection = (
@@ -1436,6 +1484,8 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
       return
     }
 
+    // L'arbre est déjà affiché à sa nouvelle place : annuler le ramène à celle d'avant.
+    noterGeste({ ...lirePlan(), arbres: arbresRef.current.map(a => a.id === id ? { ...a, posX: pending.startX, posY: pending.startY } : a) })
     setArbres(prev => prev.map(a =>
       a.id === id
         ? { ...a, posX: x, posY: y, gpsLat: gps.gpsLat, gpsLng: gps.gpsLng }
@@ -1519,6 +1569,9 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
   // Sauvegarder les positions. `depart` : on quitte le plan, rien ne rejouera
   // cet envoi ; à la fermeture de l'onglet, il doit en plus lui survivre.
   const handleSave = async (depart?: "ecran" | "fermeture") => {
+    // Jamais retenu par un champ de l'inspecteur : une planche sans largeur, une fois
+    // sélectionnée, arrêtait l'envoi de tout le plan sans un mot (revue du 2026-12-28).
+    // Une frappe illisible n'arrive pas jusqu'à l'état (`ignorerIllisible`).
     // Témoin d'ordre : incrémenté à chaque changement d'état du plan (effet
     // ci-dessous). Si un déplacement survient pendant l'écriture, le compteur
     // aura bougé et `hasChanges` doit rester armé (ticket cmsx6ak15).
@@ -1534,97 +1587,70 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
     const idsArbresHorsVue = new Set(arbresHorsVue.map(a => a.id))
     const { aEcrire: arbresAEcrire, differes: arbresDifferes } =
       partitionnerArbresPourSauvegarde([...arbres, ...arbresHorsVue], pendingGpsMovesRef.current.keys())
-    const planchesAEcrire = aSauvegarder(
-      planches,
-      planchesSauveesRef.current,
-      planchesHorsVueRef.current,
-      empreintePlanche
-    )
+    const planchesAEcrire = aSauvegarder(planches, planchesSauveesRef.current, planchesHorsVueRef.current, empreintePlanche)
+      .map(entite => ({ entite, champs: PLANCHE_PERSISTEE.changes(entite, planchesSauveesRef.current.get(entite.id)) }))
     const objetsAEcrire = aSauvegarder(objets, objetsSauvesRef.current, objetsHorsVueRef.current, empreinteObjet)
-    const arbresModifies = arbresAEcrire.filter(a =>
-      idsArbresHorsVue.has(a.id) || arbresSauvesRef.current.get(a.id) !== empreinteArbre(a)
-    )
+      .map(entite => ({ entite, champs: OBJET_PERSISTE.changes(entite, objetsSauvesRef.current.get(entite.id)) }))
+    const enQuestion: string[] = []
+    const arbresModifies = arbresAEcrire
+      .filter(a => idsArbresHorsVue.has(a.id) || arbresSauvesRef.current.get(a.id) !== empreinteArbre(a))
+      .map(entite => {
+        const champs = ARBRE_PERSISTE.changes(entite, arbresSauvesRef.current.get(entite.id))
+        if (questionsArbresRef.current.has(`${entite.id}:porteGreffe`) || questionsArbresRef.current.has(`${entite.id}:variete`)) {
+          for (const champ of CHAMPS_DE_L_ESPECE) delete champs[champ]
+          enQuestion.push(entite.nom || "sans nom")
+        }
+        return { entite, champs }
+      })
+      .filter(({ champs }) => Object.keys(champs).length > 0)
     const annoncerEchec = (annonce: AnnonceSauvegarde, refus: boolean) => {
       setEchecEnvoi({ ...annonce, refus, vue: [planches, objets, arbres] })
       // Le bandeau part avec le plan : le message suit sur l'écran suivant.
       if (depart) toast({ ...annonce, duration: Number.POSITIVE_INFINITY })
     }
+    // On quitte le plan sans avoir répondu : l'espèce n'est pas enregistrée, le dire.
+    if (depart && enQuestion.length > 0) {
+      toast({
+        variant: "destructive",
+        title: "Changement d’espèce non enregistré",
+        description: `Arbre « ${enQuestion[0]} » : il restait à garder ou retirer son porte-greffe ou sa variété. À refaire sur le plan.`,
+        duration: Number.POSITIVE_INFINITY,
+      })
+    }
     setSaving(true)
     try {
-      const planchePromises = planchesAEcrire.map(p =>
-        fetch(`/api/planches/${encodeURIComponent(p.id)}`, {
+      const planchePromises = planchesAEcrire.map(({ entite, champs }) =>
+        fetch(`/api/planches/${encodeURIComponent(entite.id)}`, {
           method: "PUT",
           keepalive: depart === "fermeture",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            posX: p.posX,
-            posY: p.posY,
-            rotation2D: p.rotation2D,
-            largeur: p.largeur,
-            longueur: p.longueur
-          })
+          body: JSON.stringify(champs)
         })
       )
 
-      const objetPromises = objetsAEcrire.map(o =>
-        fetch(`/api/objets-jardin/${o.id}`, {
+      const objetPromises = objetsAEcrire.map(({ entite, champs }) =>
+        fetch(`/api/objets-jardin/${entite.id}`, {
           method: "PUT",
           keepalive: depart === "fermeture",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            nom: o.nom,
-            type: o.type,
-            largeur: o.largeur,
-            longueur: o.longueur,
-            posX: o.posX,
-            posY: o.posY,
-            rotation2D: o.rotation2D,
-            couleur: o.couleur,
-            parcelleGeoId: o.parcelleGeoId
-          })
+          body: JSON.stringify(champs)
         })
       )
 
-      const arbrePromises = arbresModifies.map(a =>
-        fetch(`/api/arbres/${a.id}`, {
+      const arbrePromises = arbresModifies.map(({ entite, champs }) =>
+        fetch(`/api/arbres/${entite.id}`, {
           method: "PUT",
           keepalive: depart === "fermeture",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            nom: a.nom,
-            type: a.type,
-            espece: a.espece,
-            variete: a.variete,
-            portGreffe: a.portGreffe,
-            porteGreffeId: a.porteGreffeId,
-            formeTaille: a.formeTaille,
-            circonferenceCm: a.circonferenceCm,
-            fournisseur: a.fournisseur,
-            datePlantation: a.datePlantation,
-            age: a.age,
-            dateAchat: a.dateAchat,
-            prixAchat: a.prixAchat,
-            posX: a.posX,
-            posY: a.posY,
-            envergure: a.envergure,
-            envergureAdulte: a.envergureAdulte,
-            hauteur: a.hauteur,
-            etat: a.etat,
-            productif: a.productif,
-            anneeProduction: a.anneeProduction,
-            rendementMoyen: a.rendementMoyen,
-            pollinisateur: a.pollinisateur,
-            couleur: a.couleur,
-            notes: a.notes,
-            gpsLat: a.gpsLat,
-            gpsLng: a.gpsLng,
-            // Envoyé explicitement : la sauvegarde du plan ne doit jamais
-            // déclencher l'auto-rattachement parcellaire côté API.
-            parcelleGeoId: a.parcelleGeoId
-          })
+          body: JSON.stringify(champs)
         })
       )
 
+      // Envoi en vol : la base n'a plus forcément l'état de référence. Un geste
+      // annulé entre-temps, puis le plan quitté, y laissait la place annulée.
+      oublierEtatSauve(planchesSauveesRef.current, planchesAEcrire, PLANCHE_PERSISTEE.avancer)
+      oublierEtatSauve(objetsSauvesRef.current, objetsAEcrire, OBJET_PERSISTE.avancer)
+      oublierEtatSauve(arbresSauvesRef.current, arbresModifies, ARBRE_PERSISTE.avancer)
       const results = await Promise.all([...planchePromises, ...objetPromises, ...arbrePromises])
       const reussi = results.every(r => r.ok)
 
@@ -1632,9 +1658,9 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
       const accepte = (debut: number) => (_: unknown, i: number) => results[debut + i].ok
       const debutObjets = planchesAEcrire.length
       const debutArbres = debutObjets + objetsAEcrire.length
-      confirmerSauvegarde(planchesSauveesRef.current, planchesHorsVueRef.current, planchesAEcrire.filter(accepte(0)), empreintePlanche)
-      confirmerSauvegarde(objetsSauvesRef.current, objetsHorsVueRef.current, objetsAEcrire.filter(accepte(debutObjets)), empreinteObjet)
-      confirmerSauvegarde(arbresSauvesRef.current, arbresHorsVueRef.current, arbresModifies.filter(accepte(debutArbres)), empreinteArbre)
+      confirmerSauvegarde(planchesSauveesRef.current, planchesHorsVueRef.current, planchesAEcrire.filter(accepte(0)), PLANCHE_PERSISTEE.avancer)
+      confirmerSauvegarde(objetsSauvesRef.current, objetsHorsVueRef.current, objetsAEcrire.filter(accepte(debutObjets)), OBJET_PERSISTE.avancer)
+      confirmerSauvegarde(arbresSauvesRef.current, arbresHorsVueRef.current, arbresModifies.filter(accepte(debutArbres)), ARBRE_PERSISTE.avancer)
       let refus: RefusSauvegarde | undefined
       // Session expirée ou trop d'envois : cela passe, comme une panne.
       let aCorriger = results.every(r => r.status < 500 && r.status !== 401 && r.status !== 429)
@@ -1643,9 +1669,9 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
         if (versionPlanRef.current === versionAuDepart) setHasChanges(false)
       } else {
         const premier = results.findIndex(r => !r.ok)
-        const planche = planchesAEcrire[premier]
-        const objet = objetsAEcrire[premier - debutObjets]
-        const arbre = arbresModifies[premier - debutArbres]
+        const planche = planchesAEcrire[premier]?.entite
+        const objet = objetsAEcrire[premier - debutObjets]?.entite
+        const arbre = arbresModifies[premier - debutArbres]?.entite
         const corps = await results[premier].json().catch(() => null)
         refus = {
           element: planche ? `planche « ${planche.nom || planche.id} »`
@@ -1662,9 +1688,9 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
         // ailleurs) ne peut plus être écrit : le garder ferait échouer
         // toutes les sauvegardes suivantes. Le reste repart sans lui.
         const files = [
-          ...planchesAEcrire.map(p => [planchesHorsVueRef.current, p.id] as const),
-          ...objetsAEcrire.map(o => [objetsHorsVueRef.current, o.id] as const),
-          ...arbresModifies.map(a => [arbresHorsVueRef.current, a.id] as const),
+          ...planchesAEcrire.map(({ entite }) => [planchesHorsVueRef.current, entite.id] as const),
+          ...objetsAEcrire.map(({ entite }) => [objetsHorsVueRef.current, entite.id] as const),
+          ...arbresModifies.map(({ entite }) => [arbresHorsVueRef.current, entite.id] as const),
         ]
         results.forEach((r, i) => { if (r.status === 404 && files[i][0].delete(files[i][1])) aCorriger = false })
       }
@@ -1686,7 +1712,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
   }
   // Le minuteur s'arrête avec la page : un geste suivi aussitôt d'un clic vers
   // un autre écran, ou de la fermeture de l'onglet, était perdu sans un mot.
-  envoiAuDepartRef.current = hasChanges ? handleSave : null
+  envoiAuDepartRef.current = hasChanges || questionsArbresRef.current.size > 0 ? handleSave : null
   React.useEffect(() => {
     const fermer = () => { void envoiAuDepartRef.current?.("fermeture") }
     window.addEventListener("pagehide", fermer)
@@ -1738,7 +1764,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
     // Pendant un chargement ou après un échec, `planches` est la vue précédente.
     if (isLoading || planches.length === 0) return
     if (!(await confirmDialog(
-      `Réorganiser le plan ?\n\nLes ${planches.length} planche(s) seront replacées en grille et leur emplacement actuel sera perdu. Les objets et les arbres ne bougent pas.`
+      `Réorganiser le plan ?\n\nLes ${planches.length} planche(s) seront replacées en grille. Les objets et les arbres ne bougent pas. Vous pourrez annuler tant que vous restez sur ce plan.`
     ))) return
     // La grille entière est contrôlée avant d'être appliquée : une planche hors
     // du plan (100 m) serait refusée à l'enregistrement, les autres écrites (D258).
@@ -1783,12 +1809,13 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
       return planches.filter(p => (p.parcelleGeoId ?? null) === parcelleGeoId)
     }
     const response = await fetch(urlPlanJardin(annee, parcelleGeoId ?? "none"))
-    if (!response.ok) return []
-    const data: PlancheWithCulture[] = await response.json()
-    return data
+    // Lue comme vide, la parcelle posait la nouvelle planche sur la première des siennes.
+    if (!response.ok) throw new Error("Les planches de cette parcelle n'ont pas pu être lues, et la nouvelle pourrait en recouvrir une. Réessayez.")
+    return await response.json() as PlancheWithCulture[]
   }
 
   const handleCreatePlanche = async () => {
+    if (saisieInvalide()) return
     if (!newPlanche.nom.trim()) {
       toast({ variant: "destructive", title: "Nom requis" })
       return
@@ -2028,6 +2055,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
     setShowNewObjetDialog(true)
   }
   const handleCreateObjet = async () => {
+    if (saisieInvalide()) return
     // Audit #35 : refuser les dimensions nulles (un champ vidé donnait 0 via
     // `parseFloat("")||0`) → objet créé mais invisible sur le plan.
     if (!newObjet.largeur || newObjet.largeur <= 0 || !newObjet.longueur || newObjet.longueur <= 0) {
@@ -2189,6 +2217,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
 
   // Créer un nouvel arbre
   const handleCreateArbre = async () => {
+    if (saisieInvalide()) return
     if (!newArbre.nom.trim()) {
       toast({ variant: "destructive", title: "Nom requis" })
       return
@@ -2290,8 +2319,15 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
   // 2026-10-29 : une dépense d'achat par copie naissait sans prévenir).
   const handleDuplicateArbre = async (nombre = 1, recopierAchat = false) => {
     if (!selectedArbre) return
+    const source = arbres.find(a => a.id === selectedArbre)
     try {
-      if (hasChanges) await handleSave()
+      if (hasChanges) {
+        await handleSave()
+        // La route part de la fiche EN BASE : pas de copie d'un arbre qui n'a pas pu y être écrit.
+        if (source && entitesModifiees([source], arbresSauvesRef.current, empreinteArbre).length > 0) {
+          throw new Error("Les dernières modifications de cet arbre ne sont pas enregistrées : duplication annulée.")
+        }
+      }
       const response = await fetch(`/api/arbres/${selectedArbre}/dupliquer`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2937,6 +2973,18 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                   </div>
                 </>
               )}
+              {(annuler || retablir) && !isLoading && (
+                // Au-dessus de la frise de dates (deux lignes au téléphone) ; en
+                // plein écran, au-dessus de l'astuce des doigts et de l'outil en cours.
+                <div className={`absolute left-3 z-20 flex rounded-xl border bg-white/95 p-1 shadow-lg ${isPlanFullscreen ? "bottom-24" : "bottom-[7.5rem] sm:bottom-20"}`}>
+                  <Button variant="ghost" size="icon" className="h-11 w-11" disabled={!annuler} onClick={() => annuler?.()} aria-label="Annuler le dernier déplacement" title="Annuler (Ctrl+Z)">
+                    <Undo2 className="h-5 w-5" />
+                  </Button>
+                  <Button variant="ghost" size="icon" className="h-11 w-11" disabled={!retablir} onClick={() => retablir?.()} aria-label="Rétablir le déplacement annulé" title="Rétablir (Ctrl+Maj+Z)">
+                    <Redo2 className="h-5 w-5" />
+                  </Button>
+                </div>
+              )}
               {selection.length > 0 && (!detailsMobilesOuverts || isPlanFullscreen) && !(arrosageVisible && arrosageOuvert) && <Button ref={boutonDetailsRef} type="button" variant="secondary" className={`absolute right-3 z-30 min-h-11 max-w-[calc(100%_-_1.5rem)] lg:hidden ${isPlanFullscreen && arrosageVisible ? "top-[7.75rem]" : "top-16"}`} aria-controls="details-selection-plan" aria-expanded={false} onClick={() => { setIsPlanFullscreen(false); setDetailsMobilesOuverts(true) }}>Détails de {nomSelection}</Button>}
               {tool !== 'select' && (
                 // En plein écran, le haut porte la barre de zoom : l'indication la
@@ -3255,14 +3303,16 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                   <div className="grid grid-cols-2 gap-2 text-sm">
                     <div>
                       <label htmlFor="selection-planche-largeur" className="text-muted-foreground block text-xs">Largeur (m)</label>
-                      <ChampNombre brut
+                      <ChampNombre brut ignorerIllisible
                         step="any"
-                        min="0.1"
+                        min="0.01"
                         className="w-full border rounded px-2 py-1 text-sm font-medium"
                         id="selection-planche-largeur"
-                        value={selectedPlancheData.largeur || 0}
+                        value={selectedPlancheData.largeur || ""}
                         onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0
+                          // « 0,8 » passe par un champ vide puis « 0 » : ni l'un ni l'autre n'est une cote.
+                          const val = parseFloat(e.target.value)
+                          if (!(val > 0)) return
                           setPlanches(prev => prev.map(p =>
                             p.id === selectedPlancheData.id ? { ...p, largeur: val } : p
                           ))
@@ -3272,14 +3322,16 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                     </div>
                     <div>
                       <label htmlFor="selection-planche-longueur" className="text-muted-foreground block text-xs">Longueur (m)</label>
-                      <ChampNombre brut
+                      <ChampNombre brut ignorerIllisible
                         step="any"
-                        min="0.1"
+                        min="0.01"
                         className="w-full border rounded px-2 py-1 text-sm font-medium"
                         id="selection-planche-longueur"
-                        value={selectedPlancheData.longueur || 0}
+                        value={selectedPlancheData.longueur || ""}
                         onChange={(e) => {
-                          const val = parseFloat(e.target.value) || 0
+                          // « 0,8 » passe par un champ vide puis « 0 » : ni l'un ni l'autre n'est une cote.
+                          const val = parseFloat(e.target.value)
+                          if (!(val > 0)) return
                           setPlanches(prev => prev.map(p =>
                             p.id === selectedPlancheData.id ? { ...p, longueur: val } : p
                           ))
@@ -3446,13 +3498,14 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <Label className="text-xs text-muted-foreground">Largeur (m)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
-                            min="0.1"
+                            min="0.01"
                             value={selectedObjetData.largeur}
                             onChange={(e) => {
-                              const val = parseFloat(e.target.value) || 0.1
+                              const val = parseFloat(e.target.value)
+                              if (!(val > 0)) return
                               setObjets(prev => prev.map(o =>
                                 o.id === selectedObjet ? { ...o, largeur: val } : o
                               ))
@@ -3462,13 +3515,14 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                         </div>
                         <div>
                           <Label className="text-xs text-muted-foreground">Longueur (m)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
-                            min="0.1"
+                            min="0.01"
                             value={selectedObjetData.longueur}
                             onChange={(e) => {
-                              const val = parseFloat(e.target.value) || 0.1
+                              const val = parseFloat(e.target.value)
+                              if (!(val > 0)) return
                               setObjets(prev => prev.map(o =>
                                 o.id === selectedObjet ? { ...o, longueur: val } : o
                               ))
@@ -3609,6 +3663,8 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                           <Combobox
                             value={selectedArbreData.espece || ""}
                             onValueChange={(v) => {
+                              const avant = selectedArbreData.espece ?? ""
+                              setVarieteChoisiePour((m) => ({ [selectedArbreData.id]: avant, ...m }))
                               setArbres(prev => prev.map(a =>
                                 a.id === selectedArbre ? { ...a, espece: v || null } : a
                               ))
@@ -3624,15 +3680,28 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                           <Combobox
                             value={selectedArbreData.variete || ""}
                             onValueChange={(v) => {
+                              setVarieteChoisiePour((m) => ({ ...m, [selectedArbreData.id]: selectedArbreData.espece ?? "" }))
                               setArbres(prev => prev.map(a =>
                                 a.id === selectedArbre ? { ...a, variete: v || null } : a
                               ))
                               marquerChangement()
                             }}
-                            options={arbreVarieteOptions}
+                            options={varietesSelection}
                             placeholder="Ex: Golden"
                             className="h-8 text-sm"
                           />
+                          {varieteIncertaine(selectedArbreData.id, selectedArbreData.variete, selectedArbreData.espece, varietesSelection) && (
+                            <VarieteAConfirmer
+                              variete={selectedArbreData.variete ?? ""}
+                              choisiePour={varieteChoisiePour[selectedArbreData.id]}
+                              espece={selectedArbreData.espece ?? ""}
+                              onGarder={() => setVarieteChoisiePour((m) => ({ ...m, [selectedArbreData.id]: selectedArbreData.espece ?? "" }))}
+                              onRetirer={() => {
+                                setArbres(prev => prev.map(a => a.id === selectedArbre ? { ...a, variete: null } : a))
+                                marquerChangement()
+                              }}
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -3646,6 +3715,8 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                               effacé par une simple réouverture. */}
                           <ChampPorteGreffe
                             key={selectedArbreData.id}
+                            choisiPourInitial={especeEnBase(selectedArbreData)}
+                            onAConfirmer={noterQuestionPorteGreffe}
                             id="inspecteur-porte-greffe"
                             espece={selectedArbreData.espece}
                             porteGreffeId={selectedArbreData.porteGreffeId}
@@ -3691,6 +3762,15 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                         </div>
                       </div>
 
+                      <ChampsObtention
+                        id="inspecteur"
+                        arbre={selectedArbreData}
+                        onChange={(valeurs) => {
+                          setArbres(prev => prev.map(a => a.id === selectedArbre ? { ...a, ...valeurs } : a))
+                          marquerChangement()
+                        }}
+                      />
+
                       {/* Parcelle du verger */}
                       <div>
                         <Label className="text-xs text-muted-foreground">Parcelle du verger</Label>
@@ -3735,6 +3815,8 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                             type="date"
                             value={jourCivilStocke(selectedArbreData.datePlantation) ?? ""}
                             onChange={(e) => {
+                              // À moitié écrite, la date rend « vide » : l'enregistrée reste.
+                              if (e.target.validity.badInput) return
                               setArbres(prev => prev.map(a =>
                                 a.id === selectedArbre ? { ...a, datePlantation: e.target.value || null } : a
                               ))
@@ -3744,7 +3826,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                         </div>
                         <div>
                           <Label className="text-xs text-muted-foreground">Âge plantation (ans)</Label>
-                          <ChampNombre entier
+                          <ChampNombre entier ignorerIllisible
                             className="h-8 text-sm"
                             min="0"
                             value={selectedArbreData.age ?? ""}
@@ -3785,6 +3867,8 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                             type="date"
                             value={jourCivilStocke(selectedArbreData.dateAchat) ?? ""}
                             onChange={(e) => {
+                              // À moitié écrite, la date rend « vide » : l'enregistrée reste.
+                              if (e.target.validity.badInput) return
                               setArbres(prev => prev.map(a =>
                                 a.id === selectedArbre ? { ...a, dateAchat: e.target.value || null } : a
                               ))
@@ -3793,8 +3877,8 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                           />
                         </div>
                         <div>
-                          <Label className="text-xs text-muted-foreground">Prix d&apos;achat (€)</Label>
-                          <ChampNombre
+                          <Label className="text-xs text-muted-foreground">Prix d&apos;achat ({symbole})</Label>
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="0.01"
                             min="0"
@@ -3814,13 +3898,15 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <Label className="text-xs text-muted-foreground">Envergure (m)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
-                            min="0.5"
+                            min="0"
                             value={selectedArbreData.envergure}
                             onChange={(e) => {
-                              const val = parseFloat(e.target.value) || 1
+                              // « 0,5 » passe par « 0 » : un repli sur 1 en cours de frappe donnait 1,5 m.
+                              const val = parseFloat(e.target.value)
+                              if (!(val > 0)) return
                               setArbres(prev => prev.map(a =>
                                 a.id === selectedArbre ? { ...a, envergure: val } : a
                               ))
@@ -3830,10 +3916,10 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                         </div>
                         <div>
                           <Label className="text-xs text-muted-foreground">Adulte (m)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
-                            min="0.5"
+                            min="0"
                             value={selectedArbreData.envergureAdulte ?? ""}
                             placeholder={selectedArbreData.especeEtalement ? String(selectedArbreData.especeEtalement) : "—"}
                             onChange={(e) => {
@@ -3855,7 +3941,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <Label className="text-xs text-muted-foreground">Hauteur (m)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
                             min="0"
@@ -3871,7 +3957,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                         </div>
                         <div>
                           <Label className="text-xs text-muted-foreground">Circonf. tronc (cm)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
                             min="0"
@@ -3937,7 +4023,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                       <div className="grid grid-cols-2 gap-2">
                         <div>
                           <Label className="text-xs text-muted-foreground">1re année de prod.</Label>
-                          <ChampNombre entier
+                          <ChampNombre entier ignorerIllisible
                             className="h-8 text-sm"
                             min="1900"
                             max="2100"
@@ -3953,7 +4039,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                         </div>
                         <div>
                           <Label className="text-xs text-muted-foreground">Rendement (kg/an)</Label>
-                          <ChampNombre
+                          <ChampNombre ignorerIllisible
                             className="h-8 text-sm"
                             step="any"
                             min="0"
@@ -3980,7 +4066,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                             ))
                             marquerChangement()
                           }}
-                          options={arbreVarieteOptions}
+                          options={varietesSelection}
                           placeholder="Ex: Granny Smith"
                           className="h-8 text-sm"
                         />
@@ -4310,6 +4396,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                   crédible, on recrée un modèle par dimension au lieu d'en
                   redimensionner un. Les champs restent libres. */}
               <SelectTypeObjet
+                id="objet-type"
                 value={newObjet.type}
                 onValueChange={v => setNewObjet(o => ({ ...o, type: v, ...gabaritObjet(v) }))}
               />
@@ -4377,6 +4464,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
             <DialogTitle>Nouvel arbre / arbuste</DialogTitle>
           </DialogHeader>
           <div className="space-y-4 py-4">
+            <ListesNonLues listes={referentielArbres} suite="Vous pouvez toujours écrire le nom vous-même." />
             <div>
               <Label htmlFor="arbre-nom">Nom *</Label>
               <Input
@@ -4389,7 +4477,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
             <div>
               <Label htmlFor="arbre-type">Type</Label>
               <Select value={newArbre.type} onValueChange={v => setNewArbre(a => ({ ...a, type: v }))}>
-                <SelectTrigger>
+                <SelectTrigger id="arbre-type">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -4408,6 +4496,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
               <div>
                 <Label htmlFor="arbre-espece">Espèce *</Label>
                 <Combobox
+                  id="arbre-espece"
                   value={newArbre.espece}
                   onValueChange={v => setNewArbre(a => ({ ...a, espece: v }))}
                   options={arbreEspeceOptions}
@@ -4418,16 +4507,30 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
               <div>
                 <Label htmlFor="arbre-variete">Variété</Label>
                 <Combobox
+                  id="arbre-variete"
                   value={newArbre.variete}
-                  onValueChange={v => setNewArbre(a => ({ ...a, variete: v }))}
-                  options={arbreVarieteOptions}
+                  onValueChange={v => {
+                    setNewArbre(a => ({ ...a, variete: v }))
+                    setVarieteChoisiePour((m) => ({ ...m, nouveau: newArbre.espece }))
+                  }}
+                  options={varietesNouvelArbre}
                   placeholder="Ex: Golden"
                 />
+                {varieteIncertaine("nouveau", newArbre.variete, newArbre.espece, varietesNouvelArbre) && (
+                  <VarieteAConfirmer
+                    variete={newArbre.variete}
+                    choisiePour={varieteChoisiePour.nouveau}
+                    espece={newArbre.espece}
+                    onGarder={() => setVarieteChoisiePour((m) => ({ ...m, nouveau: newArbre.espece }))}
+                    onRetirer={() => setNewArbre(a => ({ ...a, variete: "" }))}
+                  />
+                )}
               </div>
             </div>
             <div>
               <Label htmlFor="arbre-fournisseur">Fournisseur / Lieu d&apos;achat</Label>
               <Combobox
+                id="arbre-fournisseur"
                 value={newArbre.fournisseur}
                 onValueChange={v => setNewArbre(a => ({ ...a, fournisseur: v }))}
                 options={arbreFournisseurOptions}
@@ -4442,7 +4545,10 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                   step="any"
                   min="0.5"
                   value={newArbre.envergure}
-                  onChange={e => setNewArbre(a => ({ ...a, envergure: parseFloat(e.target.value) || 2 }))}
+                  onChange={e => {
+                    const lue = parseFloat(e.target.value)
+                    if (Number.isFinite(lue)) setNewArbre(a => ({ ...a, envergure: lue }))
+                  }}
                 />
                 <p className="text-xs text-muted-foreground mt-1">Diamètre actuel de la couronne</p>
               </div>
@@ -4511,7 +4617,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                   <div className="flex items-center gap-1">
                     <span className="text-xs text-muted-foreground">X</span>
                     <ChampNombre
-                      inputMode="decimal"
+                      negatif
                       step="any"
                       className="h-8 w-24 px-2 text-sm"
                       value={Math.round(fond.offsetX * 100) / 100}
@@ -4529,7 +4635,7 @@ function JardinContent({ envoiAuDepartRef, peutEcrire }: { envoiAuDepartRef: Rea
                   <div className="flex items-center gap-1">
                     <span className="text-xs text-muted-foreground">Y</span>
                     <ChampNombre
-                      inputMode="decimal"
+                      negatif
                       step="0.1"
                       className="h-8 w-24 px-2 text-sm"
                       value={Math.round(fond.offsetY * 100) / 100}

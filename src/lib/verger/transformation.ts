@@ -2,6 +2,8 @@ import { z } from 'zod'
 import type { RecolteArbre } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { verrouillerStockCommercial } from '@/lib/stocks/verrou-commercial'
+import { indisponibiliteLotVerger } from './disponibilite-lot'
+import { chargerVerdictsDarTransformes } from './dar'
 import { normaliserStock, quantiteCanonique, retirerDuStock, stockCouvre } from '@/lib/stocks/milliemes'
 import { controlerPromessesBoutique, lirePromessesBoutique } from '@/lib/boutique/stock-promis'
 import { stockEstDenombrable } from '@/lib/commercial/stock-types'
@@ -9,7 +11,9 @@ import { dateIsoFacture } from '@/lib/facture-regles'
 import { invalidateKpi } from '@/lib/kpi/cache'
 import { STATUTS_BIO, type StatutBio } from '@/lib/statut-bio'
 import { dateRecolteApi } from './creation-recolte'
+import { SELECT_LOT_CIBLE } from './cible'
 import { ErreurVerger } from './erreur'
+import { messageFruitsPerimes } from './saisie-transformation'
 import { prochainNumeroLotVerger } from './numero-lot'
 import { NATURE_TRANSFORMATION, restituerSortieVerger, verrouillerLotVerger } from './sortie-stock'
 import { TAUX_TVA_PRODUIT_TRANSFORME, UNITES_PRODUIT_TRANSFORME } from './transformation-options'
@@ -97,6 +101,10 @@ export async function creerLotTransforme(userId: string, brut: unknown) {
         throw new ErreurVerger(`Le lot ${nom} n’a plus que ${formatNombre(disponible, 3)} kg en stock.`, 409, 'sources')
       }
       if (dateIsoFacture(jour) < dateIsoFacture(fruit.date)) throw new ErreurVerger(`La transformation ne peut pas précéder la récolte du lot ${nom}.`, 400, 'date')
+      // Même règle que la vente du fruit, jugée au jour de la fabrication : une saisie tardive reste possible.
+      if (indisponibiliteLotVerger(fruit, jour) === 'perime') {
+        throw new ErreurVerger(messageFruitsPerimes(nom, fruit.datePeremption!, jour), 409, 'sources')
+      }
       // Même quantité pour le débit et la trace que l'annulation rendra (au plus le reliquat).
       fruits.push({ fruit, disponible, quantite: stockCouvre(disponible, source.quantite) ? quantiteCanonique(source.quantite) : normaliserStock(disponible) })
     }
@@ -122,7 +130,8 @@ export async function creerLotTransforme(userId: string, brut: unknown) {
     return cree
   })
   invalidateKpi(userId)
-  return lot
+  const warnings = (await chargerVerdictsDarTransformes(prisma, userId, [lot.id])).get(lot.id)?.avertissements ?? []
+  return warnings.length ? { ...lot, warnings } : lot
 }
 
 /** Liste de l'écran : sources tracées, part vendue, annulation possible tant que rien n'est sorti. */
@@ -131,11 +140,12 @@ export async function listerLotsTransformes(userId: string) {
     where: { userId },
     orderBy: [{ date: 'desc' }, { id: 'desc' }],
     include: {
-      sources: { select: { id: true, quantite: true, unite: true, sourceNom: true, fruit: { select: { id: true, numLot: true, date: true, arbre: { select: { nom: true, espece: true } } } } } },
+      sources: { select: { id: true, quantite: true, unite: true, sourceNom: true, fruit: { select: { id: true, numLot: true, date: true, effectifConcerne: true, arbre: { select: { id: true, nom: true, espece: true } }, lotArbres: { select: SELECT_LOT_CIBLE } } } } },
       _count: { select: { mouvements: true } },
     },
   })
-  return lots.map(({ _count, ...lot }) => ({ ...lot, annulable: _count.mouvements === 0 }))
+  const verdicts = await chargerVerdictsDarTransformes(prisma, userId, lots.map(l => l.id))
+  return lots.map(({ _count, ...lot }) => ({ ...lot, annulable: _count.mouvements === 0, warnings: verdicts.get(lot.id)?.avertissements ?? [] }))
 }
 
 /**

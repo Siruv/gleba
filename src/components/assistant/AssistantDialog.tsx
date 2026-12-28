@@ -31,6 +31,9 @@ import { AssistantStepPlante } from "./AssistantStepPlante"
 import { AssistantStepDates } from "./AssistantStepDates"
 import { AssistantStepRecap } from "./AssistantStepRecap"
 import { AssistantStepSuccess } from "./AssistantStepSuccess"
+import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 
 // ---- Types pour l'état de l'assistant ----
 
@@ -249,20 +252,12 @@ export function AssistantDialog({ open, onOpenChange, onCreation }: AssistantDia
 
   // ---- Data fetching ----
 
-  React.useEffect(() => {
-    if (!open) return
-
-    // Fetch especes and planches in parallel
-    fetch('/api/especes?pageSize=500')
-      .then(res => res.ok ? res.json() : { data: [] })
-      .then(data => setEspeces(data.data || []))
-      .catch(() => setEspeces([]))
-
-    fetch('/api/planches?pageSize=200')
-      .then(res => res.ok ? res.json() : { data: [] })
-      .then(data => setPlanches(data.data || []))
-      .catch(() => setPlanches([]))
-  }, [open])
+  const listes = useListesDeChoix(React.useCallback(async (encoreUtile) => open
+    ? lireListesDeChoix({
+        "espèces": { url: '/api/especes?pageSize=500', recevoir: (json) => setEspeces(lignesDe<EspeceData>(json)) },
+        "planches": { url: '/api/planches?pageSize=500', recevoir: (json) => setPlanches(lignesDe<PlancheOption>(json)) },
+      }, encoreUtile)
+    : [], [open]))
 
   // ---- localStorage Persistence ----
 
@@ -577,6 +572,7 @@ export function AssistantDialog({ open, onOpenChange, onCreation }: AssistantDia
         {/* Content area with scrolling */}
         <div className="flex-1 min-h-0 overflow-y-auto">
           <div className="py-4 pr-4">
+            <ListesNonLues listes={listes} suite="" />
             {/* Step 1: Emplacement */}
             {state.step === 1 && (
               <AssistantStepEmplacement
@@ -678,7 +674,7 @@ export function AssistantDialog({ open, onOpenChange, onCreation }: AssistantDia
                 Annuler
               </Button>
               {state.step < 4 && (
-                <Button onClick={nextStep} disabled={!canContinue(state.step)}>
+                <Button onClick={() => { if (!saisieInvalide()) nextStep() }} disabled={!canContinue(state.step)}>
                   Suivant
                   <ChevronRight className="h-4 w-4 ml-1" />
                 </Button>

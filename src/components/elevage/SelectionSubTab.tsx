@@ -9,6 +9,7 @@
  * Le pedigree complet reste accessible depuis la fiche de l'animal.
  */
 
+import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
 import type { ReponseConsanguinite } from "@/lib/reproduction"
 import * as React from "react"
 import { ouvrirApercu } from "@/lib/apercu-document"
@@ -28,9 +29,13 @@ import { useFiliereSelection, filiereMatch } from "@/lib/elevage/filiere-context
 import { type Filiere } from "@/lib/elevage/filiere"
 import { peuventSeReproduire } from "@/lib/elevage/espece-base"
 import { choixValable } from "@/lib/saisie/choix-valable"
+import { lireJson } from "@/hooks/use-chargement"
+import { EchecChargement } from "@/components/verger/EchecChargement"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
 import type { TypeTestSante } from "@/lib/elevage/tests-sante"
 import { usePeutEcrire, ZoneSaisie } from "@/components/exploitation/ZoneSaisie"
-import { jourCivilStocke } from "@/lib/jour-civil"
+import { jourCivilStocke, jourAffiche } from "@/lib/jour-civil"
 
 type Animal = { id: number; nom: string | null; identifiant: string | null; sexe: string | null; race: string | null; especeAnimale?: { id: string; nom?: string | null; filiere: string | null } | null }
 type TestSante = { id: string; animalId: number; type: string; resultat: string | null; laboratoire: string | null; reference: string | null; date: string | null; notes: string | null }
@@ -132,6 +137,7 @@ export function SelectionSubTab() {
   const [animalVu, setTestAnimalId] = React.useState("")
   const testAnimalId = choixValable(animauxF, animalVu)
   const [tests, setTests] = React.useState<TestSante[]>([])
+  const [testsNonLus, setTestsNonLus] = React.useState(false)
   const [form, setForm] = React.useState(EMPTY_TEST)
   const animalTest = choixValable(animauxF, form.animalId)
   const [isSubmittingTest, setIsSubmittingTest] = React.useState(false)
@@ -143,10 +149,9 @@ export function SelectionSubTab() {
   const [isSavingPed, setIsSavingPed] = React.useState(false)
   const versionPed = useVersionFiche()
 
-  React.useEffect(() => {
-    fetch("/api/elevage/animaux?statut=actif", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { data: [] })).then((j) => setAnimaux(j.data ?? [])).catch(() => {})
-  }, [])
+  const listes = useListesDeChoix(React.useCallback(() => lireListesDeChoix({
+    "animaux": { url: "/api/elevage/animaux?statut=actif", recevoir: (json) => setAnimaux(lignesDe<Animal>(json)) },
+  }), []))
 
   // Numéro de la dernière demande de tests : une réponse plus ancienne (animal
   // précédent) ne remplace pas la liste de l'animal affiché.
@@ -155,10 +160,10 @@ export function SelectionSubTab() {
     const n = ++demandeTests.current
     if (!animalId) { setTests([]); return }
     setTests([])
-    fetch(`/api/elevage/tests-sante?animalId=${animalId}`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : { data: [] }))
+    setTestsNonLus(false)
+    lireJson<{ data?: TestSante[] }>(`/api/elevage/tests-sante?animalId=${animalId}`)
       .then((j) => { if (n === demandeTests.current) setTests(j.data ?? []) })
-      .catch(() => {})
+      .catch(() => { if (n === demandeTests.current) setTestsNonLus(true) })
   }, [])
   React.useEffect(() => { chargerTests(testAnimalId) }, [testAnimalId, chargerTests])
   // Le type de test par défaut dépend de la filière (dysplasie pour un chien,
@@ -240,7 +245,7 @@ export function SelectionSubTab() {
   }
 
   const savePed = async () => {
-    if (isSavingPed || !pedPour || pedPour !== testAnimalId) return
+    if (isSavingPed || !pedPour || pedPour !== testAnimalId || saisieInvalide()) return
     setIsSavingPed(true)
     try {
       const res = await fetch("/api/elevage/pedigree", {
@@ -269,6 +274,7 @@ export function SelectionSubTab() {
 
   return (
     <div className="space-y-4">
+      <ListesNonLues listes={listes} suite="" />
       {/* COI / compatibilité d'accouplement */}
       <Card>
         <CardHeader>
@@ -325,7 +331,9 @@ export function SelectionSubTab() {
               {testAnimalId && <Link href={`/elevage/animaux/${testAnimalId}`} className="text-xs text-blue-600 inline-flex items-center gap-1 hover:underline"><ExternalLink className="h-3 w-3" />Pedigree / fiche</Link>}
             </div>
             {testAnimalId && (
-              tests.length === 0 ? (
+              testsNonLus ? (
+                <EchecChargement message="Les tests de cet animal n’ont pas pu être chargés." onReessayer={() => chargerTests(testAnimalId)} />
+              ) : tests.length === 0 ? (
                 <p className="text-xs text-muted-foreground">Aucun test enregistré pour cet animal.</p>
               ) : (
                 <div className="divide-y border rounded-lg">
@@ -335,7 +343,7 @@ export function SelectionSubTab() {
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                         <Badge variant="outline" className="text-xs">{typeLabel(t.type)}</Badge>
                         <span className="font-medium break-words">{t.resultat || "—"}</span>
-                        <span className="min-w-0 break-words text-xs text-muted-foreground">{[t.laboratoire, t.reference, t.date ? new Date(t.date).toLocaleDateString("fr-FR") : null].filter(Boolean).join(" · ")}</span>
+                        <span className="min-w-0 break-words text-xs text-muted-foreground">{[t.laboratoire, t.reference, t.date ? jourAffiche(t.date) : null].filter(Boolean).join(" · ")}</span>
                       </div>
                       {peutEcrire && <Button variant="ghost" size="sm" className="shrink-0 text-red-600" onClick={() => supprimerTest(t)} aria-label={`Supprimer le test ${typeLabel(t.type)}`}><Trash2 className="h-4 w-4" /></Button>}
                     </div>

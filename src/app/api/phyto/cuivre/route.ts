@@ -10,6 +10,8 @@
  *     partiel et hypothèses de calcul : `src/lib/phyto/cuivre.ts`
  */
 
+import { contexteEstFige } from "@/lib/tracabilite/contexte-registre"
+import { parcelleDuTraitement } from "@/lib/tracabilite/filtres-registre"
 import { NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { requireAuthApi } from "@/lib/auth-utils"
@@ -58,6 +60,7 @@ export async function GET() {
         userId,
         date: { gte: dateMin7ans },
       },
+      include: { lotArbres: { select: { parcelleGeoId: true } } },
     }),
     // QA cmsogea5w — les traitements saisis via Verger > Opérations
     // (operations_arbres) figuraient au registre phyto mais restaient
@@ -74,6 +77,11 @@ export async function GET() {
         id: true,
         date: true,
         arbreId: true,
+        // Un lot d'arbres porte lui-même sa parcelle.
+        lotArbres: { select: { parcelleGeoId: true } },
+        cultureRegistre: true,
+        localisationRegistre: true,
+        conduiteBio: true,
         produit: true,
         description: true,
         quantite: true,
@@ -143,11 +151,18 @@ export async function GET() {
   }
 
   const traitements: TraitementCuivreInput[] = []
+  // Le registre garde le lieu du jour du traitement : le cumul suit le sol, pas l'arbre déplacé.
+  const lieuDuJour = (
+    ligne: { cultureRegistre: string | null; localisationRegistre: string | null; conduiteBio: boolean | null },
+    choisie: string | null | undefined,
+    actuelle: string | null | undefined,
+  ) => parcelleDuTraitement(
+    { parcelleId: choisie, localisation: ligne.localisationRegistre, contexteFige: contexteEstFige(ligne), parcelleActuelleId: actuelle }, parcelles,
+  ) ?? "__sans_parcelle__"
 
   for (const i of interventions) {
     const parcelleIdFromArbre = i.arbreId ? arbresMap.get(i.arbreId) ?? null : null
-    const parcelleId =
-      i.parcelleId ?? parcelleIdFromArbre ?? parcelleViaPlanche(i) ?? "__sans_parcelle__"
+    const parcelleId = lieuDuJour(i, i.parcelleId, parcelleIdFromArbre ?? parcelleViaPlanche(i))
     traitements.push({
       date: i.date,
       parcelleId,
@@ -186,7 +201,7 @@ export async function GET() {
     const parcelleViaArbre = o.arbreId ? obsArbresMap.get(o.arbreId) ?? null : null
     traitements.push({
       date: o.date,
-      parcelleId: o.parcelleId ?? parcelleViaArbre ?? "__sans_parcelle__",
+      parcelleId: lieuDuJour(o, o.parcelleId, o.lotArbres?.parcelleGeoId ?? parcelleViaArbre),
       surfaceHa: o.surfaceTraiteeHa,
       doseAppliquee: o.doseAppliquee,
       uniteDose: o.uniteDose,
@@ -207,7 +222,7 @@ export async function GET() {
     if (!isProduitCuivre(produit)) continue
     traitements.push({
       date: op.date,
-      parcelleId: arbresMap.get(op.arbreId) ?? "__sans_parcelle__",
+      parcelleId: lieuDuJour(op, null, op.lotArbres?.parcelleGeoId ?? (op.arbreId != null ? arbresMap.get(op.arbreId) : null)),
       surfaceHa: null,
       doseAppliquee: op.quantite,
       uniteDose: op.unite,

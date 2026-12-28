@@ -1,4 +1,7 @@
-import { filtreArbresVivants } from "@/lib/verger/arbres-vivants"
+import { filtreArbresVivants, filtreCiblesVivantes } from "@/lib/verger/arbres-vivants"
+import { SELECT_LOT_CIBLE } from "@/lib/verger/cible"
+import { controlesVerger } from "@/lib/verger/greffes.server"
+import { jourCivilStocke } from "@/lib/jour-civil"
 /**
  * Composition serveur de l'accueil v2 (« La ferme d'abord », bento) : la
  * liste Aujourd'hui classée par urgence, l'état du jour des planches pour la
@@ -38,6 +41,7 @@ import { ventilerRevenusParDevise } from "@/lib/comptabilite/ventilation-revenus
 import { chargerCheptelEnStock } from "@/lib/elevage/stock-cheptel"
 import { deviseCouranteExploitation, monnaieFacture } from "@/lib/comptabilite/devise-reglement"
 import { monnaieVente, SELECT_CONTEXTE_FISCAL_VENTE } from "@/lib/comptabilite/devise-vente"
+import { avecDeviseVersee, SELECT_IDENTITE_DEPENSE } from "@/lib/comptabilite/devise-ecritures"
 import { monnaieImpayee } from "@/lib/comptabilite/ventilation-impayees"
 import { sommerParDevise, totalSiUneDevise, type TotalDevise } from "@/lib/comptabilite/totaux-devise"
 
@@ -241,6 +245,9 @@ export async function composerAujourdhui(
       // 500 € affichaient encore 500 € (revue du 2026-11-04).
       comptaActif ? lire("factures", () => chargerEncoursCompta(userId, null, finJour, devise), null) : null,
     ])
+  const controles = modules.includes("verger") && accesService.ateliers.includes("verger")
+    ? await lire("verger", () => controlesVerger(userId, finJour, maintenant), [])
+    : []
   const resteDuParFacture = new Map(
     (encours?.creances.items ?? []).filter((i) => i.source === "Facture").map((i) => [i.id, i.montant]),
   )
@@ -395,6 +402,22 @@ export async function composerAujourdhui(
         plancheIds: [],
       })
     }
+  }
+
+  // ── Verger : greffes et lots en pépinière à contrôler ─────────────────
+  for (const c of controles) {
+    const retard = joursDepuis(jourCivilStocke(c.date) ?? "")
+    elements.push({
+      id: `controle-${c.genre}:${c.id}`,
+      source: "verger",
+      module: "verger",
+      etat: etatPourRetard(retard, { critiqueApres: 30 }),
+      titre: c.titre,
+      meta: [c.detail ?? "", retard > 0 ? `attendu depuis ${retard} j` : ""].filter(Boolean),
+      action: { libelle: "Ouvrir", href: c.href },
+      retardJours: retard,
+      plancheIds: [],
+    })
   }
 
   // ── Déclarations réglementaires sous délai ────────────────────────────
@@ -594,7 +617,7 @@ export async function composerAujourdhui(
           async () =>
             regrouperLotsVerger(
               await prisma.operationArbre.findMany({
-                where: { userId, arbre: filtreArbresVivants(userId), fait: false, abandonneeLe: null },
+                where: { userId, AND: [filtreCiblesVivantes(userId)], fait: false, abandonneeLe: null, aConfirmer: false },
                 select: {
                   id: true,
                   type: true,
@@ -604,7 +627,9 @@ export async function composerAujourdhui(
                   dateLimite: true,
                   abandonneeLe: true,
                   fait: true,
+                  effectifConcerne: true,
                   arbre: { select: { id: true, nom: true } },
+                  lotArbres: { select: SELECT_LOT_CIBLE },
                 },
                 orderBy: { datePrevue: "asc" },
                 take: 500,
@@ -648,7 +673,7 @@ export async function composerAujourdhui(
             const [dernieres, dernieresFactures, ventesMois, facturesMois] = await Promise.all([
               prisma.venteManuelle.findMany({
                 where: { userId },
-                select: { id: true, date: true, description: true, montant: true, clientNom: true, paye: true, client: { select: { nom: true } }, ...SELECT_CONTEXTE_FISCAL_VENTE },
+                select: { ...SELECT_IDENTITE_DEPENSE, date: true, description: true, montant: true, clientNom: true, paye: true, client: { select: { nom: true } }, ...SELECT_CONTEXTE_FISCAL_VENTE },
                 orderBy: { date: "desc" },
                 take: LIGNES_TUILE,
               }),
@@ -662,7 +687,7 @@ export async function composerAujourdhui(
               chargerFacturesRevenus(userId, debutMois, finJour),
             ])
             const lignes = [
-              ...lignesAuCentime(dernieres, "montant").map((v) => ({
+              ...lignesAuCentime(await avecDeviseVersee(userId, dernieres, devise), "montant").map((v) => ({
                 id: `vente-${v.id}`,
                 date: v.date,
                 description: v.description,
@@ -686,7 +711,7 @@ export async function composerAujourdhui(
             // Total du mois devise par devise (pièce : devise figée ; vente sans
             // contexte figé : devise courante), jamais additionnées.
             const totalMoisParDevise = ventilerRevenusParDevise(
-              lignesAuCentime(ventesMois, "montant"), facturesMois,
+              lignesAuCentime(await avecDeviseVersee(userId, ventesMois, devise), "montant"), facturesMois,
               (v) => monnaieVente(v, devise),
               (f) => monnaieFacture(f.emetteurSnapshot, f.date),
               devise,

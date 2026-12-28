@@ -14,7 +14,7 @@ import { stockEstDenombrable, type ArticleStockCommercial } from '@/lib/commerci
 import { uniteVenteFromage } from '@/lib/elevage/cave-fromage'
 import { verrouillerStockCommercial } from '@/lib/stocks/verrou-commercial'
 import { PRODUITS_RUCHE, PRODUITS_RUCHE_LABELS, tauxTvaProduitRucheParDefaut, uniteProduitRucheParDefaut, type ProduitRuche } from '@/lib/elevage/produits-ruche'
-import { champsStockLie, cleFruits, cleStockLie, commandableStockLie, ErreurStockLie, libelleFruits, lireModeStockLie, lireStockLie, quantiteStockLie, refStockLie, stockLieRetenu, TYPES_A_PRODUIRE, validerModeStockLie, validerStockLie, type ChampsStockLie, type ModeStockLie, type StockLie } from './stock-lie'
+import { champsStockLie, cleFruits, cleStockLie, commandableStockLie, ErreurStockLie, libelleFruits, lireModeStockLie, lireStockLie, pasStockLie, quantiteStockLie, refStockLie, respectePasStockLie, stockLieRetenu, TYPES_A_PRODUIRE, validerModeStockLie, validerStockLie, type ChampsStockLie, type ModeStockLie, type StockLie } from './stock-lie'
 
 /** `lots` : lots qui composent le stock, du plus ancien au plus récent (fromage, fruits). */
 export interface EtatStockLie { type: string; ref: string; nom: string; unite: string; disponible: number; retenu: number; tauxTVA: number; lots?: Array<{ id: string; disponible: number }> }
@@ -72,6 +72,22 @@ export function commandableProduitLie(etats: Map<string, EtatStockLie>, lie: Sto
   return etat ? commandableStockLie(etat.disponible, etat.retenu, lie.conditionnement, uniteEntiereBoutique(uniteVente) || stockEstDenombrable(etat.unite)) : 0
 }
 
+/** Pas de quantité que la vitrine propose pour un produit relié : ce que son stock sait sortir. */
+export function pasProduitLie(etats: Map<string, EtatStockLie>, lie: StockLie): number {
+  const unite = etats.get(cleStockLie(lie))?.unite
+  return pasStockLie(lie.conditionnement, unite ? stockEstDenombrable(unite) : lie.type === 'oeufs' || lie.type === 'fromage')
+}
+
+/** Lignes dont la quantité ne correspond à aucune sortie possible du stock lié, avec le pas à respecter. */
+export function lignesHorsPasStockLie<L extends { quantite: number } & ChampsStockLie>(etats: Map<string, EtatStockLie>, lignes: L[]): Array<{ ligne: L; pas: number }> {
+  return lignes.flatMap((ligne) => {
+    const lie = lireStockLie(ligne)
+    if (!lie) return []
+    const pas = pasProduitLie(etats, lie)
+    return respectePasStockLie(ligne.quantite, pas) ? [] : [{ ligne, pas }]
+  })
+}
+
 /**
  * Lignes d'un panier que le stock lié ne couvre pas, ou qui demanderaient une
  * fraction d'un stock compté à la pièce. Plusieurs produits peuvent
@@ -104,12 +120,13 @@ export interface StockLiable { type: string; ref: string; nom: string; unite: st
  * ou qui n'ont encore rien produit (seul « à produire » s'y relie alors).
  */
 export async function listerStocksLiables(db: Prisma.TransactionClient, userId: string, date = new Date()): Promise<StockLiable[]> {
-  const [etats, ruches, pontes, fromages, arbres] = await Promise.all([
+  const [etats, ruches, pontes, fromages, arbres, lotsArbres] = await Promise.all([
     chargerStocksLies(db, userId, date),
     db.productionRuche.findMany({ where: { userId }, distinct: ['produit'], select: { produit: true } }),
     db.productionOeuf.count({ where: { userId } }),
     db.lotFromage.findMany({ where: { userId }, distinct: ['typeFromage'], select: { typeFromage: true }, orderBy: { typeFromage: 'asc' } }),
     db.arbre.findMany({ where: { userId, recoltesArbres: { some: {} } }, select: { nom: true, espece: true, variete: true }, orderBy: [{ espece: 'asc' }, { variete: 'asc' }, { id: 'asc' }] }),
+    db.lotArbres.findMany({ where: { userId, recoltesArbres: { some: {} } }, select: { nom: true, espece: true, variete: true }, orderBy: [{ espece: 'asc' }, { variete: 'asc' }, { id: 'asc' }] }),
   ])
   const liste: StockLiable[] = []
   const ajouter = (type: string, ref: string, nom: string, unite: string, tauxTVA: number) => {
@@ -135,7 +152,7 @@ export async function listerStocksLiables(db: Prisma.TransactionClient, userId: 
   // Une ligne par espèce et variété déjà récoltée au verger : son disponible
   // est la somme de ses récoltes en stock, ni futures ni périmées.
   const fruits = new Map<string, string>()
-  for (const libelle of arbres.map(libelleFruits)) if (!fruits.has(cleFruits(libelle))) fruits.set(cleFruits(libelle), libelle)
+  for (const libelle of [...arbres, ...lotsArbres].map(libelleFruits)) if (!fruits.has(cleFruits(libelle))) fruits.set(cleFruits(libelle), libelle)
   for (const [ref, libelle] of fruits) {
     const etat = etats.get(`fruit:${ref}`)
     liste.push({ type: 'fruit', ref, nom: etat?.nom ?? nomStockFruits(libelle), unite: 'kg', disponible: etat?.disponible ?? 0, retenu: etat?.retenu ?? 0, tauxTVA: etat?.tauxTVA ?? 5.5, produit: true })

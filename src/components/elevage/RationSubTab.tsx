@@ -1,5 +1,6 @@
 "use client"
 
+import { convientAuProfilRation } from "@/lib/elevage/ration-lot"
 import { useDevise } from "@/hooks/use-devise"
 
 /**
@@ -34,6 +35,12 @@ import {
 } from "@/lib/elevage/ration"
 import { symboleDevise, formatMontantDevise, formatNombre } from "@/lib/format-utils"
 import { ChampNombre } from "@/components/ui/champ-decimal"
+import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
+import { lignesDe, lireListesDeChoix, useListesDeChoix } from "@/hooks/use-listes-de-choix"
+import { ListesNonLues } from "@/components/ui/listes-non-lues"
+
+/** Nom de la liste des aliments dans « Listes non chargées ». */
+const ALIMENTS = "aliments"
 
 type Aliment = {
   id: string
@@ -47,7 +54,7 @@ type Aliment = {
   proteines: number | null
 }
 
-type LotOption = { id: number; nom: string | null; especeAnimale?: { nom?: string } }
+type LotOption = { id: number; nom: string | null; especeAnimale?: { id?: string; nom?: string } }
 type CompositionLigne = { alimentId: string; quantiteKg: number }
 type RationEnregistree = {
   id: string
@@ -128,15 +135,12 @@ export function RationSubTab() {
       .catch(() => {})
   }, [])
 
-  React.useEffect(() => {
-    Promise.all([
-      fetch("/api/elevage/aliments").then((r) => (r.ok ? r.json() : { data: [] })),
-      fetch("/api/elevage/lots?statut=actif").then((r) => (r.ok ? r.json() : { data: [] })),
-    ])
-      .then(([a, l]) => { setAliments(a.data || []); setLots(l.data || []) })
-      .finally(() => setLoading(false))
-    reloadRations()
-  }, [reloadRations])
+  // « Aucun aliment », « aucun plan enregistré » : seulement d'une liste lue.
+  const listes = useListesDeChoix(React.useCallback(() => lireListesDeChoix({
+    [ALIMENTS]: { url: "/api/elevage/aliments", recevoir: (json) => setAliments(lignesDe<Aliment>(json)) },
+    "lots": { url: "/api/elevage/lots?statut=actif", recevoir: (json) => setLots(lignesDe<LotOption>(json)) },
+    "plans de ration": { url: "/api/elevage/rations", recevoir: (json) => setRations(lignesDe<RationEnregistree>(json)) },
+  }).finally(() => setLoading(false)), []))
 
   const chargerRation = (r: RationEnregistree) => {
     setEditingId(r.id)
@@ -162,10 +166,13 @@ export function RationSubTab() {
     if (profil === profilEspece) return
     setProfilEspece(profil)
     setPoids(null)
+    // Le lot de chèvres ne suit pas une ration devenue celle des volailles.
+    setLotId((id) => { const lot = lots.find((l) => String(l.id) === id); return lot && !convientAuProfilRation(lot, profil) ? "" : id })
     if (estProfilRuminant(profil)) setTb(tauxButyreuxReference(profil))
   }
 
   const enregistrerRation = async () => {
+    if (saisieInvalide()) return
     if (!nom.trim()) { toast({ variant: "destructive", title: "Nom requis", description: "Donnez un nom au plan (ex. « Laitières en production »)." }); return }
     if (!(poids !== null && poids > 0)) {
       toast({ variant: "destructive", title: "Poids vif requis", description: "Indiquez le poids vif d'un animal : les besoins en dépendent." })
@@ -276,6 +283,7 @@ export function RationSubTab() {
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">
+        <ListesNonLues listes={listes} suite="" />
         {/* Plans de ration enregistrés */}
         {rations.length > 0 && (
           <div className="rounded-lg border p-3">
@@ -381,7 +389,7 @@ export function RationSubTab() {
         {/* Composition de la ration */}
         {loading ? (
           <div className="text-sm text-slate-500">Chargement des aliments…</div>
-        ) : alimentsRenseignes.length === 0 ? (
+        ) : listes.nonLues.includes(ALIMENTS) ? null : alimentsRenseignes.length === 0 ? (
           <div className="text-sm text-slate-500 bg-amber-50 border border-amber-200 p-3 rounded flex gap-2">
             <Info className="h-4 w-4 flex-shrink-0 mt-0.5" />
             {estRuminant
@@ -466,7 +474,9 @@ export function RationSubTab() {
               <Input placeholder="Nom (ex. Laitières en prod.)" aria-label="Nom du plan" value={nom} onChange={(e) => setNom(e.target.value)} className="sm:col-span-2" />
               <select aria-label="Lot" className="h-10 rounded-md border border-slate-300 px-2 bg-white text-sm" value={lotId} onChange={(e) => setLotId(e.target.value)}>
                 <option value="">Sans lot</option>
-                {lots.map((l) => <option key={l.id} value={l.id}>{l.nom || `Lot #${l.id}`}</option>)}
+                {lots.filter((l) => convientAuProfilRation(l, profilEspece)).map((l) => <option key={l.id} value={l.id}>{l.nom || `Lot #${l.id}`}</option>)}
+                {/* Plan ancien : son lot reste nommé, même s'il n'est plus proposable. */}
+                {lots.filter((l) => String(l.id) === lotId && !convientAuProfilRation(l, profilEspece)).map((l) => <option key={l.id} value={l.id}>{l.nom || `Lot #${l.id}`} (autre espèce que ce profil)</option>)}
               </select>
               <select aria-label="Stade" className="h-10 rounded-md border border-slate-300 px-2 bg-white text-sm" value={stade} onChange={(e) => setStade(e.target.value)}>
                 {STADES.map((s) => <option key={s.v} value={s.v}>{s.l}</option>)}

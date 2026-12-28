@@ -7,6 +7,7 @@
 import { FOURNISSEUR_TYPES } from "@/lib/iban"
 import { LIBELLES_TYPE_FOURNISSEUR, typeFournisseurCanonique } from "@/lib/comptabilite/type-fournisseur"
 import * as React from "react"
+import { useDerniereDemande } from "@/hooks/use-derniere-demande"
 import Link from "next/link"
 import { ArrowLeft, Truck, RefreshCw, Plus, Search, Edit, Trash2, ExternalLink } from "lucide-react"
 
@@ -24,6 +25,8 @@ import { useToast } from "@/hooks/use-toast"
 import { TITRE_FICHE_MODIFIEE, avecVersionLigne, conflitDansDialogue } from "@/hooks/use-version-fiche"
 import { useSession } from "next-auth/react"
 import { confirmDialog } from "@/lib/global-dialog"
+import { EchecChargement } from "@/components/verger/EchecChargement"
+import { exigerReponse } from "@/lib/elevage/liste-non-chargee"
 
 interface Fournisseur {
   /** Version de fiche, renvoyée à la modification. */
@@ -63,6 +66,7 @@ export default function FournisseursPage() {
   // référentiel de rotations (cmsp5fzf8) : on n'expose plus ce qui sera refusé.
   const peutModifier = session?.user?.role === "ADMIN"
   const [isLoading, setIsLoading] = React.useState(true)
+  const [nonCharge, setNonCharge] = React.useState(false)
   const [fournisseurs, setFournisseurs] = React.useState<Fournisseur[]>([])
   const [stats, setStats] = React.useState<FournisseursStats | null>(null)
   const [search, setSearch] = React.useState("")
@@ -86,7 +90,9 @@ export default function FournisseursPage() {
     notes: "",
   })
 
+  const derniereDemande = useDerniereDemande()
   const fetchData = React.useCallback(async () => {
+    const actuelle = derniereDemande()
     setIsLoading(true)
     try {
       const params = new URLSearchParams()
@@ -94,17 +100,18 @@ export default function FournisseursPage() {
       if (!showInactifs) params.set('actif', 'true')
 
       const response = await fetch(`/api/comptabilite/fournisseurs?${params}`)
-      if (response.ok) {
-        const result = await response.json()
-        setFournisseurs(result.data)
-        setStats(result.stats)
-      }
+      exigerReponse(response)
+      const result = await response.json()
+      if (!actuelle()) return
+      setFournisseurs(result.data)
+      setStats(result.stats)
+      setNonCharge(false)
     } catch {
-      toast({ variant: "destructive", title: "Erreur", description: "Impossible de charger les fournisseurs" })
+      if (actuelle()) setNonCharge(true)
     } finally {
-      setIsLoading(false)
+      if (actuelle()) setIsLoading(false)
     }
-  }, [search, showInactifs, toast])
+  }, [search, showInactifs, derniereDemande])
 
   React.useEffect(() => { fetchData() }, [fetchData])
 
@@ -433,6 +440,8 @@ export default function FournisseursPage() {
           <CardContent className="p-0">
             {isLoading ? (
               <div className="p-8 space-y-4">{[...Array(5)].map((_, i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
+            ) : nonCharge ? (
+              <EchecChargement message="Les fournisseurs n’ont pas pu être chargés." onReessayer={() => void fetchData()} />
             ) : (
               <Table>
                 <TableHeader>
