@@ -14,7 +14,7 @@ import { displayReferentielName, normalizeVarieteName } from '@/lib/normalize'
 import { sansChamps } from '@/lib/sans-champs'
 import { statsAvisPourRefs } from '@/lib/avis/stats-liste'
 import { visibiliteReferentiel, attributionCreation, masquerEntree } from '@/lib/referentiel-communaute'
-import { compterLotsParVariete, compterMouvementsParVariete } from '@/lib/semences/nb-lots'
+import { compterGrainesDepassees, compterLotsParVariete, compterMouvementsParVariete } from '@/lib/semences/nb-lots'
 import { enregistrerStockVariete, separerStockVariete, serialiserVariete } from '@/lib/stocks/stock-variete'
 import { SELECT_FOURNISSEUR_SANS_BANQUE } from '@/lib/comptabilite/fournisseur-public'
 
@@ -135,6 +135,7 @@ export async function GET(request: NextRequest) {
     // Mouvements du compte par variété (lots supprimés compris), aussi en UNE requête groupée :
     // sans lot, « Voir l'historique » reste affiché tant qu'il en reste.
     const nbMouvements = await compterMouvementsParVariete(userId, idsPage)
+    const grainesDepassees = await compterGrainesDepassees(userId, idsPage)
 
     // Enrichir les varietes avec le stock per-user (+ stats communautaires si demandé).
     // Les colonnes historiques `stockGraines`/`stockPlants`/`dateStock` de la
@@ -148,7 +149,12 @@ export async function GET(request: NextRequest) {
         { ...masquerEntree(rest, userId), espece: masquerEntree(rest.espece, userId) },
         userStocks[0],
       )
-      const avecLots = { ...base, nbLots: nbLots.get(v.id) ?? 0, nbMouvements: nbMouvements.get(v.id) ?? 0 }
+      const avecLots = {
+        ...base,
+        nbLots: nbLots.get(v.id) ?? 0,
+        nbMouvements: nbMouvements.get(v.id) ?? 0,
+        userStockNbGrainesDepassees: grainesDepassees.get(v.id) ?? 0,
+      }
       if (!statsMap) return avecLots
       return { ...avecLots, avisStats: statsMap.get(v.id) }
     })

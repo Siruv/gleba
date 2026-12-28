@@ -187,3 +187,15 @@ describe("nombre de graines relu après un changement des lots (dialogue d'histo
     expect(avecStockNbGrainesRelu(ouvert, undefined)).toBe(ouvert)
   })
 })
+
+describe("graines à date dépassée sous le nombre de graines", () => {
+  const html = (grainesDepassees?: number) =>
+    renderToStaticMarkup(createElement(ChampsStockVariete, {
+      valeurs: { ...vide, stockNbGraines: "100" }, onChange: () => {}, catalogueVerrouille: false, nbLots: 2, varieteId: "v1", grainesDepassees,
+    }))
+  it("mention quand il y en a, rien sinon", () => {
+    expect(html(30)).toContain("dont 30 à date dépassée")
+    expect(html(0)).not.toContain("à date dépassée")
+    expect(html()).not.toContain("à date dépassée")
+  })
+})

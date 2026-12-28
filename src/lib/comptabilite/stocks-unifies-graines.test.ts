@@ -4,10 +4,11 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const etat = vi.hoisted(() => ({ varietes: [] as unknown[] }))
+const etat = vi.hoisted(() => ({ varietes: [] as unknown[], depassees: [] as unknown[] }))
 vi.mock('@/lib/prisma', () => {
   const vide = new Proxy({}, { get: () => vi.fn(async () => []) })
-  return { default: new Proxy({}, { get: (_cible, modele) => (modele === 'userStockVariete' ? { findMany: vi.fn(async () => etat.varietes) } : vide) }) }
+  return { default: new Proxy({}, { get: (_cible, modele) => (modele === 'userStockVariete' ? { findMany: vi.fn(async () => etat.varietes) }
+    : modele === 'lotSemences' ? { groupBy: vi.fn(async () => etat.depassees) } : vide) }) }
 })
 vi.mock('@/lib/elevage/stock-cheptel', () => ({ chargerCheptelEnStock: vi.fn(async () => ({ individuels: [], lots: [] })) }))
 vi.mock('@/lib/stocks-helpers', async (importOriginal) => ({
@@ -24,7 +25,7 @@ async function ligneGraines(variete: { prixGraine: number | null; unitePrixGrain
   return { valeur: ligne.valeur, valeurMethode: ligne.valeurMethode, total: stats.valeurTotale }
 }
 
-beforeEach(() => { vi.clearAllMocks() })
+beforeEach(() => { vi.clearAllMocks(); etat.depassees = [] })
 
 describe('valeur du stock de graines, dans l’unité du prix', () => {
   it.each([
@@ -55,5 +56,10 @@ describe('graines comptées à l’unité', () => {
     expect((await lignes({ stockNbGraines: 40, stockMinNbGraines: 40 })).nombre).toMatchObject({ alerteBas: false })
     expect((await lignes({ stockNbGraines: 0, stockMinNbGraines: 40 })).nombre).toMatchObject({ stock: 0, alerteBas: true })
     expect((await lignes({ stockNbGraines: 0 })).nombre).toBeUndefined()
+  })
+  it('à date dépassée : le total et sa valeur restent, le seuil ne compte que le disponible', async () => {
+    etat.depassees = [{ varieteId: 'v1', _sum: { quantiteRestante: 30 } }]
+    expect(await lignes({ stockNbGraines: 50, stockMinNbGraines: 40 })).toMatchObject({ nombre: { stock: 50, grainesDepassees: 30, alerteBas: true }, total: 1 })
+    expect((await lignes({ stockNbGraines: 70, stockMinNbGraines: 40 })).nombre).toMatchObject({ alerteBas: false })
   })
 })

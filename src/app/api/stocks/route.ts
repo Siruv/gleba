@@ -9,7 +9,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { requireAuthApi } from '@/lib/auth-utils'
 import prisma from '@/lib/prisma'
 import { calculerStocksNet } from '@/lib/stocks-helpers'
-import { compterLotsParVariete, compterMouvementsParVariete } from '@/lib/semences/nb-lots'
+import { compterGrainesDepassees, compterLotsParVariete, compterMouvementsParVariete } from '@/lib/semences/nb-lots'
 import { estVisibleReferentiel, visibiliteReferentiel } from '@/lib/referentiel-communaute'
 import { enregistrerSeuilGraines, enregistrerStockVariete, seuilGrainesSchema, StockNbGrainesDesLots, stockVarieteSchema } from '@/lib/stocks/stock-variete'
 import { enregistrerInventaireEspece, inventaireEspeceSchema, messageAjustementLots } from '@/lib/stocks/inventaire-espece'
@@ -219,6 +219,7 @@ export async function GET(request: NextRequest) {
     const getVarieteStocks = async () => {
       const nbLots = await compterLotsParVariete(userId)
       const nbMouvements = await compterMouvementsParVariete(userId)
+      const grainesDepassees = await compterGrainesDepassees(userId)
       const userStocks = await prisma.userStockVariete.findMany({
         where: { userId, ...(especeTypeFilter ? { variete: { espece: { type: especeTypeFilter } } } : {}) },
         include: { variete: { select: CHAMPS_VARIETE } },
@@ -233,6 +234,7 @@ export async function GET(request: NextRequest) {
         stockPlants: us.stockPlants,
         dateStock: us.dateStock,
         nbLots: nbLots.get(us.variete.id) ?? 0,
+        grainesDepassees: grainesDepassees.get(us.variete.id) ?? 0,
         nbMouvements: nbMouvements.get(us.variete.id) ?? 0,
       }))
     }
@@ -241,6 +243,7 @@ export async function GET(request: NextRequest) {
     const getAllVarietes = async () => {
       const nbLots = await compterLotsParVariete(userId)
       const nbMouvements = await compterMouvementsParVariete(userId)
+      const grainesDepassees = await compterGrainesDepassees(userId)
       const varietes = await prisma.variete.findMany({
         where: {
           AND: [
@@ -274,6 +277,7 @@ export async function GET(request: NextRequest) {
         stockPlants: v.userStocks[0]?.stockPlants ?? null,
         dateStock: v.userStocks[0]?.dateStock ?? null,
         nbLots: nbLots.get(v.id) ?? 0,
+        grainesDepassees: grainesDepassees.get(v.id) ?? 0,
         nbMouvements: nbMouvements.get(v.id) ?? 0,
       }))
     }

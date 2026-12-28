@@ -109,6 +109,7 @@ export interface VarieteData {
   userStockPlants?: number | null
   /** Nombre de graines comptées, indépendant du poids. */
   userStockNbGraines?: number | null
+  userStockNbGrainesDepassees?: number
   /** Graines par gramme : sans elle, un nombre de graines n'est pas convertible en grammes. */
   nbGrainesG?: number | null
   bio?: boolean

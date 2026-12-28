@@ -43,3 +43,14 @@ describe("cellule « Mon stock graines » de la fiche espèce", () => {
     expect(rendre(null, 1, 300)).toContain("1 graine<")
   })
 })
+
+describe("graines à date dépassée", () => {
+  const html = (grainesDepassees?: number) =>
+    renderToStaticMarkup(createElement(CelluleStockGraines, { poidsG: null, nbGraines: 100, nbGrainesG: null, grainesDepassees }))
+  it("le total reste, avec la mention", () => {
+    expect(html(30)).toContain("100 graines")
+    expect(html(30)).toContain("dont 30 à date dépassée")
+    expect(html(0)).not.toContain("dépassée")
+    expect(html()).not.toContain("dépassée")
+  })
+})

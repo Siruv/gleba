@@ -17,6 +17,8 @@ import { finJourLivraison } from '@/lib/commercial/dates-stock'
 import { chargerCaveEnStock } from '@/lib/elevage/stock-cave'
 import { arrondiEuros } from './arrondi'
 import prisma from '@/lib/prisma'
+import { compterGrainesDepassees } from '@/lib/semences/nb-lots'
+import { grainesDisponibles } from '@/lib/semences/disponible'
 import { disponibleCommercial, quantiteBois } from '@/lib/commercial/stock-types'
 import { concilierRecoltes } from './conciliation-recoltes'
 import { atelierProduitBoutique } from './ventes-en-ligne'
@@ -72,6 +74,8 @@ export interface StockUnifieItem {
   unite: string
   stockMin: number | null
   alerteBas: boolean
+  /** Graines comptées seulement : part de `stock` à date limite dépassée. */
+  grainesDepassees?: number
   valeur: number | null
   /**
    * Méthode de la valeur, en quelques mots (« au prix de vente moyen
@@ -356,6 +360,8 @@ export async function computeStocksUnifies(userId: string, maintenant: Date = ne
 
   // === POTAGER ===
 
+  const grainesDepassees = await compterGrainesDepassees(userId, userVarietes.map((uv) => uv.varieteId), maintenant)
+
   // Variétés -> stocks graines (per-user)
   userVarietes.forEach(uv => {
     // Le prix se lit dans son unité, comme dans les coûts de production (FB-X7RLIX).
@@ -378,6 +384,7 @@ export async function computeStocksUnifies(userId: string, maintenant: Date = ne
     // Épuisée, la variété reste listée tant qu'un seuil la surveille.
     const seuilGraines = uv.stockMinNbGraines || null
     if (uv.stockNbGraines !== null && (uv.stockNbGraines > 0 || seuilGraines !== null)) {
+      const depassees = grainesDepassees.get(uv.varieteId) ?? 0
       stocks.push({
         id: `variete-nbgraines-${uv.varieteId}`,
         module: 'potager',
@@ -386,7 +393,8 @@ export async function computeStocksUnifies(userId: string, maintenant: Date = ne
         stock: uv.stockNbGraines,
         unite: accorderGraines(uv.stockNbGraines),
         stockMin: seuilGraines,
-        alerteBas: seuilGraines !== null && uv.stockNbGraines < seuilGraines,
+        grainesDepassees: depassees,
+        alerteBas: seuilGraines !== null && grainesDisponibles(uv.stockNbGraines, depassees)! < seuilGraines,
         valeur: valeurs.nombre.valeur,
         valeurMethode: valeurs.nombre.methode,
       })

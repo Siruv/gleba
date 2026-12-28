@@ -23,6 +23,7 @@ vi.mock('@/lib/prisma', () => ({
     espece: { findMany: vi.fn() },
     variete: { findMany: vi.fn() },
     userStockVariete: { findMany: vi.fn() },
+    lotSemences: { groupBy: vi.fn(async () => []) },
     // Surcharges de rendement par ferme (2026-08-20) : vides par défaut, donc
     // le catalogue fait foi et les attentes historiques ne bougent pas.
     userStockEspece: { findMany: vi.fn().mockResolvedValue([]) },

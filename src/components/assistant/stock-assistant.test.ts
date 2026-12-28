@@ -60,3 +60,15 @@ describe("vérification du stock au récapitulatif, sans poids", () => {
     ).toEqual({ suffisant: true, stockActuel: 1, besoin: 0.5, unite: "g" })
   })
 })
+
+describe("graines à date dépassée : « Stock insuffisant » sur le seul disponible", () => {
+  const base = { grainesParPlant: 2, besoinDirectG: null, quantitePlants: 50 }
+  it("les graines dépassées ne comptent pas", () => {
+    expect(verifierStock({ ...base, variete: variete({ userStockNbGraines: 120, userStockNbGrainesDepassees: 40 }) })).toEqual({
+      suffisant: false, stockActuel: 80, besoin: 100, unite: "graines",
+    })
+  })
+  it("tout dépassé : stock nul, donc insuffisant", () => {
+    expect(verifierStock({ ...base, variete: variete({ userStockNbGraines: 120, userStockNbGrainesDepassees: 120 }) })).toMatchObject({ suffisant: false, stockActuel: 0 })
+  })
+})

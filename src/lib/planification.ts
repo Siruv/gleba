@@ -5,6 +5,8 @@
 
 import { chargerOccupantsPlanches, chargerRealisesParCulture, dateDuReste, resteARecolter, surfacePrevisionCulture, type OccupantPlanche } from '@/lib/recolte/prevision-culture'
 import prisma from '@/lib/prisma'
+import { compterGrainesDepassees } from './semences/nb-lots'
+import { grainesDisponibles } from './semences/disponible'
 import type { Prisma } from '@prisma/client'
 import { getISOWeek, getISOWeekYear, getISOWeeksInYear } from 'date-fns'
 import { whereItpUtilisable } from './itp-acces'
@@ -1356,7 +1358,12 @@ export async function getBesoinsSemences(
   ])
   const especeMap = new Map(especes.map(e => [e.id, e]))
   const varieteMap = new Map(varietes.map(v => [v.id, v]))
-  const userStockMap = new Map(userStocks.map(us => [us.varieteId, us]))
+  const grainesDepassees = await compterGrainesDepassees(userId, varieteIdsPrevues)
+  // Seules les graines à date non dépassée couvrent un besoin.
+  const userStockMap = new Map(userStocks.map(us => [
+    us.varieteId,
+    { ...us, stockNbGraines: grainesDisponibles(us.stockNbGraines, grainesDepassees.get(us.varieteId)) },
+  ]))
 
   const itpDoseMap = new Map(itpsRattaches.map(i => [i.id, i]))
   // Un seul mode par espèce et variété : dès qu'une de leurs cultures se plante,

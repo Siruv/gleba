@@ -66,6 +66,7 @@ import { useDevise } from "@/hooks/use-devise"
 import { formatQuantiteParUnite, type QuantiteParUnite } from "@/lib/recolte/quantites"
 import { AideAjoutLot, MentionTotalLots } from "@/components/stocks/MentionsLots"
 import { historiqueAccessible } from "@/lib/semences/liens-lots"
+import { mentionDateDepassee } from "@/lib/semences/disponible"
 import { BoutonsAjoutSemences } from "./boutonsAjoutSemences"
 import { AideGrainesParGramme, EquivalentGrammes } from "./equivalentGrammes"
 import { ChoixSegmente } from "./lots/nouveau/choixSegmente"
@@ -86,6 +87,8 @@ interface VarieteStock {
   fournisseurId: string | null
   /** Lots de semences du compte : avec lots, le nombre de graines est leur somme (lecture seule). */
   nbLots?: number
+  /** Part du nombre de graines dont la date limite est dépassée. */
+  grainesDepassees?: number
   /** Mouvements de semences de la variété (lots supprimés compris) : l'historique reste lisible sans lot. */
   nbMouvements?: number
 }
@@ -970,6 +973,7 @@ function StocksPageContent() {
                             // Avec lots, le nombre de graines est la somme des lots : lecture seule.
                             <div className="min-w-[60px] px-2 py-1">
                               <p>{v.stockNbGraines ?? 0} {accorderGraines(v.stockNbGraines ?? 0)}</p>
+                              {!!v.grainesDepassees && <p className="text-xs text-muted-foreground">{mentionDateDepassee(v.grainesDepassees)}</p>}
                               <EquivalentGrammes graines={v.stockNbGraines} nbGrainesG={v.nbGrainesG} />
                               <MentionTotalLots varieteId={v.id} nomVariete={v.varieteNom ?? v.id} nbLots={v.nbLots ?? 0} onHistoriqueChange={() => void fetchData()} />
                             </div>

@@ -72,6 +72,7 @@ beforeEach(() => {
     espece: { findMany: vi.fn(async () => especesRef) },
     variete: { findMany: vi.fn(async () => []) },
     userStockVariete: { findMany: vi.fn(async () => []) },
+    lotSemences: { groupBy: vi.fn(async () => []) },
     userStockEspece: { findMany: vi.fn(async () => []) },
     iTP: { findMany: vi.fn(async () => []) },
   })

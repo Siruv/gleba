@@ -16,6 +16,7 @@ beforeEach(() => {
     espece: { findMany: vi.fn(async () => [espece]) },
     variete: { findMany: vi.fn(async () => [{ id: 'radis-var', especeId: 'Radis', nbGrainesG: 100 }]) },
     userStockVariete: { findMany: vi.fn(async () => []) },
+    lotSemences: { groupBy: vi.fn(async () => []) },
     userStockEspece: { findMany: vi.fn(async () => []) },
     iTP: { findMany: vi.fn(async () => itps) },
   })
@@ -188,5 +189,26 @@ describe('plants à repiquer : les graines en stock, pas les plants (#167)', () 
 
   it('un besoin réellement en plants garde le stock de plants', async () => {
     expect(await lire({ stockNbGraines: 500, stockPlants: 30 }, { modeSemis: 'graine_directe', uniteDose: 'pieces_m2' })).toMatchObject({ stockUnites: 30, besoinGraines: null })
+  })
+})
+
+describe('graines à date dépassée : exclues du stock disponible', () => {
+  const lire = async (depassees: number, plus: object = {}) => {
+    m.db.espece.findMany.mockResolvedValue([{ ...espece, nom: 'Radis', ...plus }])
+    m.db.variete.findMany.mockResolvedValue([{ id: 'radis-var', especeId: 'Radis', nbGrainesG: 100 }])
+    m.db.userStockVariete.findMany.mockResolvedValue([{ varieteId: 'radis-var', stockGraines: null, stockNbGraines: 500, stockPlants: 0, dateStock: null }])
+    ;(m.db.lotSemences as unknown as { groupBy: ReturnType<typeof vi.fn> }).groupBy.mockResolvedValue(
+      depassees ? [{ varieteId: 'radis-var', _sum: { quantiteRestante: depassees } }] : [])
+    return (await getBesoinsSemences('moi', 2026))[0]
+  }
+
+  it('semis direct : seul le disponible est converti et déduit', async () => {
+    expect(await lire(300)).toMatchObject({ stockSource: 'estime', stockActuel: 2, stockNbGraines: 200 })
+    expect(await lire(500)).toMatchObject({ stockSource: 'aucune', stockActuel: 0, stockNbGraines: 0 })
+    expect(await lire(0)).toMatchObject({ stockActuel: 5, stockNbGraines: 500 })
+  })
+
+  it('plants à repiquer : les graines dépassées ne couvrent pas le besoin', async () => {
+    expect(await lire(500, { modeSemis: 'plant_repique', uniteDose: 'graines_plant', doseSemis: 1 })).toMatchObject({ stockUnites: 0 })
   })
 })

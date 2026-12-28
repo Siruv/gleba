@@ -72,8 +72,11 @@ export function libelleNumeroLot(numeroLot: string | null): string {
   return numero ? `#${numero}` : '-'
 }
 
-/** Jour local de l'utilisateur, ramené à minuit UTC pour se comparer aux dates d'un lot. */
-const jourLocalEnUtc = (date: Date) => new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
+/**
+ * Jour local, ramené à minuit UTC pour se comparer aux dates d'un lot : une date
+ * limite strictement antérieure est dépassée (badge et stock disponible).
+ */
+export const debutJourDateLimite = (date: Date) => new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()))
 
 /**
  * « Dépassée » quand la date limite est passée, « Bientôt » quand elle tombe
@@ -82,7 +85,7 @@ const jourLocalEnUtc = (date: Date) => new Date(Date.UTC(date.getFullYear(), dat
 export function statutDateLimite(dateLimite: string | null, aujourdhui: Date = new Date()): StatutDateLimite | null {
   if (!dateLimite) return null
   const limite = new Date(`${dateLimite.slice(0, 10)}T00:00:00.000Z`)
-  const jour = jourLocalEnUtc(aujourdhui)
+  const jour = debutJourDateLimite(aujourdhui)
   if (limite < jour) return 'depassee'
   const seuil = calculerDateLimite(jour, MOIS_AVANT_LIMITE) as Date
   return limite <= seuil ? 'bientot' : null
