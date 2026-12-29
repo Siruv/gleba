@@ -1,3 +1,4 @@
+// Exercice clos : vérification de la connexion au modèle, rien n'est écrit en comptabilité.
 import { NextResponse } from "next/server"
 import { requireAdminApi } from "@/lib/auth-utils"
 import { demarrerConnexionCodex } from "@/lib/chat-codex"

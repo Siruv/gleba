@@ -1,3 +1,4 @@
+// Exercice clos : les outils écrivent par les routes métier, qui disent ce refus ; rien ici.
 import { NextRequest, NextResponse } from "next/server"
 import { requireAuthApi } from "@/lib/auth-utils"
 import { envoyerMessageChat, type ChatMessage } from "@/lib/chat"

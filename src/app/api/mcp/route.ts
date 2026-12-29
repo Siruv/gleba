@@ -1,3 +1,4 @@
+// Exercice clos : outils de lecture seulement, rien n'est écrit en comptabilité.
 /**
  * Route MCP (Model Context Protocol) - point d'entrée par jeton porteur.
  *
