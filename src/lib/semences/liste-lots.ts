@@ -7,6 +7,7 @@
  */
 import { calculerDateLimite, type OrigineLot } from './lots'
 import { formaterDateFrancaise } from './saisie-lots'
+import { formatGrammes } from './grammes'
 import { stockSemencesEffectifG } from './stock-effectif'
 
 /** Un lot tel que `GET /api/semences/lots` le rend (dates en texte ISO). */
@@ -101,7 +102,7 @@ export function formaterReste(graines: number): { nombre: string; unite: string 
 export function resteEnGrammes(graines: number, nbGrainesG: number | null | undefined): string | null {
   const { grammes, source } = stockSemencesEffectifG({ stockNbGraines: graines, nbGrainesG })
   if (source !== 'estime') return null
-  return `≈ ${grammes.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} g`
+  return `≈ ${formatGrammes(grammes, 'proche')}`
 }
 
 /** Date d'entrée décroissante, puis lot créé le plus récemment. Ne modifie pas la liste reçue. */
