@@ -21,6 +21,7 @@ vi.mock("@/lib/prisma", () => {
       return {
         findMany: (args: unknown) => mocks.findMany(name, args),
         findFirst: (args: unknown) => mocks.findFirst(name, args),
+        findUnique: async () => null,
         count: (args: unknown) => mocks.count(name, args),
         create: (args: { data: Record<string, unknown> }) => mocks.create(name, args),
         createMany: (args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }) => mocks.createMany(name, args),
@@ -666,5 +667,36 @@ describe("journal de semences restauré avec une variété personnelle recréée
     expect(copie).not.toBe("cmvarietesource")
     expect(creee("lotSemences")).toMatchObject({ userId: "importateur", varieteId: copie })
     expect(creee("mouvementSemences")).toMatchObject({ userId: "importateur", lotId: "lot-1", varieteId: copie })
+  })
+
+  const sauvegardeDeLots = (quantiteRestante: number) => ({
+    format: "2.0", exportDate: "2026-12-25", appVersion: "test", sourceUserId: "source", stats: {},
+    data: {
+      Variete: [{ id: "cmvarietesource", nom: "Tomate de la ferme", nomNormalise: "tomate de la ferme", userId: "source", partageCommunaute: false }],
+      LotSemences: [{ id: "lot-1", userId: "source", varieteId: "cmvarietesource", origine: "achat", dateEntree: "2026-12-01", quantiteInitiale: 50, quantiteRestante }],
+      MouvementSemences: [{ id: "mvt-1", userId: "source", lotId: "lot-1", varieteId: "cmvarietesource", type: "entree", variation: 50, resteApres: 50, cle: "entree:lot-1" }],
+    },
+  })
+
+  it("la clé de l'entrée suit un lot qui reçoit un nouvel identifiant", async () => {
+    mocks.findMany.mockImplementation(async (name: string, args?: { where?: { id?: unknown } }) =>
+      (name === "lotSemences" && args?.where?.id ? [{ id: "lot-1" }] : []))
+    await importAccount("importateur", sauvegardeDeLots(50) as never)
+    const creee = (modele: string) => mocks.create.mock.calls.find(([name]) => name === modele)?.[1].data
+    const lot = creee("lotSemences").id
+    expect(lot).not.toBe("lot-1")
+    expect(creee("mouvementSemences")).toMatchObject({ lotId: lot, cle: `entree:${lot}` })
+  })
+
+  it("le nombre de graines redevient la somme des lots, quoi que disait le fichier", async () => {
+    mocks.findMany.mockImplementation(async (name: string, args?: { where?: { userId?: string }; select?: Record<string, unknown> }) => {
+      if (name === "lotSemences" && args?.select?.quantiteRestante && args.where?.userId === "importateur") {
+        return [{ varieteId: "v-compte", quantiteRestante: 30 }, { varieteId: "v-compte", quantiteRestante: 12 }]
+      }
+      return []
+    })
+    await importAccount("importateur", sauvegardeDeLots(50) as never)
+    expect(mocks.create.mock.calls.filter(([name]) => name === "userStockVariete").map(([, { data }]) => data))
+      .toEqual([expect.objectContaining({ userId: "importateur", varieteId: "v-compte", stockNbGraines: 42 })])
   })
 })

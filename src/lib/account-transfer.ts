@@ -48,6 +48,8 @@ import { FUSEAU_PAR_DEFAUT, FUSEAUX_PROPOSES, RETENTION_MESURES_JOURS, SEUIL_MES
 import { marquerAgregatsSansBrut } from "@/lib/capteurs/agregats"
 import { marquerEcartementsManuels } from "@/lib/elevage/attente-lait"
 import { numeroSansPiece, pieceDuDossier } from "@/lib/comptabilite/cle-reglement"
+import { resynchroniserStocksDesLots } from "@/lib/semences/journal"
+import { cleEntree } from "@/lib/semences/type-entree"
 import { facturesNeesDUneVente } from "@/lib/comptabilite/facture-nee-d-une-vente"
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1182,6 +1184,11 @@ export async function importAccount(
           if (nonResolus) warnings.push(`Ration « ${String(row.nom ?? "").slice(0, 80)} » : ${nonResolus} aliment(s) indisponible(s) sur ce compte, à choisir de nouveau.`)
         }
 
+        // La clé de l'entrée d'un lot de semences porte l'identifiant du lot (`type-entree.ts`).
+        if (meta.name === 'MouvementSemences' && typeof createData.lotId === 'string' && createData.cle === cleEntree(String(row.lotId))) {
+          createData.cle = cleEntree(createData.lotId)
+        }
+
         // La sortie d'un lot par une consommation porte l'identifiant de cette
         // consommation dans sa clé (`sortie-lots.ts`). Renumérotée ici, l'ancienne
         // clé désignerait une autre sortie : annuler l'une rendrait le stock de l'autre.
@@ -1392,6 +1399,8 @@ export async function importAccount(
     // le bon ignore sa commande. Détaché, il laissait tout à livrer une seconde fois.
     await tx.$executeRaw`UPDATE documents_commerciaux d SET commande_id = c.id FROM commandes_clients c
       WHERE c.bon_id = d.id AND d.commande_id IS NULL AND c.user_id = ${userId} AND d.user_id = ${userId}`
+
+    await resynchroniserStocksDesLots(tx, userId)
 
     // Les exercices clos se verrouillent sur les écritures reprises ; une clôture prise en route ne se reprend pas.
     await tx.$executeRaw`DELETE FROM clotures_exercices WHERE user_id = ${userId} AND statut = 'en_cours'`
