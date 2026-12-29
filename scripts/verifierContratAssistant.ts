@@ -571,12 +571,10 @@ function controlerAncresMiddleware(ctx: Contexte): Resultat {
     const entete = lire("src/lib/exploitation/entete-mutation.ts")
     if (!entete) echecs.push(`entete-mutation.ts illisible (${nom})`)
     else {
-      for (const chemin of ["/api/chat", "/api/user/api-token"]) {
-        if (!entete.includes(`"${chemin}"`)) echecs.push(`entete-mutation (${nom}) : ${chemin} n'est plus dans CHEMINS_HORS_EXPLOITATION`)
-      }
+      if (!entete.includes(`"/api/chat"`)) echecs.push(`entete-mutation (${nom}) : /api/chat n'est plus dans CHEMINS_HORS_EXPLOITATION`)
     }
   }
-  return resultat("C11", "Ancres middleware : /api/mcp public, /api/chat et api-token hors exploitation", echecs)
+  return resultat("C11", "Ancres middleware : /api/mcp public, /api/chat hors exploitation", echecs)
 }
 
 function controlerReglages(ctx: Contexte): Resultat {

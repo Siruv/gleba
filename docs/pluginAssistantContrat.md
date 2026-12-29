@@ -147,7 +147,7 @@ Autres imports upstream vers les zones privées : `src/lib/verger/creation-arbre
 | `/api/chat/status` | GET | `requireAuthApi()` | via préfixe `/api/chat` |
 | `/api/chat/test` | POST | `requireAdminApi()` | via préfixe `/api/chat` |
 | `/api/mcp` | GET, POST | jeton porteur `glb_`, pas de session | `middleware.ts:85` et `:120` (exempté de la session) ; documenté dans `api/public/elevage-openapi/route.ts:77` |
-| `/api/user/api-token` | GET, POST, DELETE | `requireAuthApi()`, jeton rattaché à l'acteur (`getActeurId`) | `entete-mutation.ts:50` ; consommé par `parametres/page.tsx:248,261,283` |
+| `/api/user/api-token` | GET, POST, DELETE | `requireAuthApi()`, jeton rattaché à l'acteur (`getActeurId`) | POST et DELETE refusés en lecture seule ; consommé par `parametres/page.tsx:248,261,283` |
 | `/api/admin/chat/models`, `codex-models`, `mistral-models` | GET | `requireAdminApi()` | `/api/admin` est une surface d'administration (`impersonation-policy.ts:27`) |
 | `/api/admin/chat/codex-login`, `codex-login/poll`, `codex-logout` | POST | `requireAdminApi()` | idem |
 
@@ -215,7 +215,7 @@ Sources : `docs/integrations-elevage.md` (section Authentification) et `src/app/
 - Le contrat public ne dit pas le format de la liste des outils ni le contenu des erreurs : notés ici plutôt qu'inventés.
 
 **Sécurité : jeton MCP.**
-1. Le jeton appartient à la PERSONNE (`getActeurId`), pas au tenant : `/api/user/api-token` est hors du refus par méthode (`entete-mutation.ts:50`), un membre en consultation ne doit donc jamais obtenir un jeton posé sur le compte du propriétaire.
+1. Le jeton appartient à la PERSONNE (`getActeurId`), pas au tenant : un membre ne doit donc jamais obtenir un jeton posé sur le compte du propriétaire. `/api/user/api-token` n'est pas hors du refus par méthode : un membre en consultation ne peut ni générer ni révoquer un jeton (POST, DELETE).
 2. L'authentification résout ensuite le contexte avec `resoudreContexteExploitation(acteur)` : les outils reçoivent le tenant, comme dans le chat.
 3. Jeton comparé en temps constant (empreintes SHA-256), 401 unique et générique, aucun message d'exception renvoyé, jeton jamais journalisé ni utilisé en clair dans une clé.
 4. MCP en lecture seule : un outil dont le nom ne commence pas par `get_` répond 403, y compris pour un propriétaire, car l'écriture par la logique d'upstream (phase 2c, 2.11) exige une session et un cookie, que le chemin par jeton n'a pas.
