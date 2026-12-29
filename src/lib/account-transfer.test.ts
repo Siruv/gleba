@@ -21,10 +21,12 @@ vi.mock("@/lib/prisma", () => {
       return {
         findMany: (args: unknown) => mocks.findMany(name, args),
         findFirst: (args: unknown) => mocks.findFirst(name, args),
+        findUnique: async () => null,
         count: (args: unknown) => mocks.count(name, args),
         create: (args: { data: Record<string, unknown> }) => mocks.create(name, args),
         createMany: (args: { data: Array<Record<string, unknown>>; skipDuplicates?: boolean }) => mocks.createMany(name, args),
         update: async (args: unknown) => { mocks.update(name, args); return {} },
+        deleteMany: async () => ({ count: 0 }),
         updateMany: async (args: unknown) => { mocks.updateMany(name, args); return { count: 0 } },
       }
     },
@@ -85,7 +87,10 @@ describe("transfert des identifiants BigInt des capteurs", () => {
     expect(resultat.skipped.MesureCapteur).toBeUndefined()
     const [creation] = mocks.createMany.mock.calls.find(([name]) => name === "mesureCapteur")![1].data
     expect(creation).not.toHaveProperty("id")
-    expect(creation).toMatchObject({ capteurId: "cap-1", valeur: 12, mesureeA: new Date("2026-10-20T12:00:00Z") })
+    // Le compte source est encore là : le capteur prend un nouvel identifiant, sa mesure le suit.
+    const capteur = mocks.create.mock.calls.find(([name]) => name === "capteur")![1].data
+    expect(capteur.id).not.toBe("cap-1")
+    expect(creation).toMatchObject({ capteurId: capteur.id, valeur: 12, mesureeA: new Date("2026-10-20T12:00:00Z") })
     expect(mocks.create.mock.calls.find(([name]) => name === "capteur")![1].data.userId).toBe("cible")
     expect(mocks.create.mock.calls.find(([name]) => name === "capteur")![1].data.clesRecues).toEqual(["TempC"])
   })
@@ -150,7 +155,8 @@ describe("sauvegarde restaurable des capteurs (revue du 2026-10-30)", () => {
     expect(lots.map((l) => l.data.length)).toEqual([1000, 1000, 500])
     expect(lots.every((l) => l.skipDuplicates === true)).toBe(true)
     expect(lots[0].data[0]).not.toHaveProperty("id")
-    expect(lots[0].data[0]).toMatchObject({ capteurId: "cap-1", mesureeA: new Date(Date.UTC(2026, 9, 1)) })
+    const capteur = mocks.create.mock.calls.find(([name]) => name === "capteur")![1].data
+    expect(lots[0].data[0]).toMatchObject({ capteurId: capteur.id, mesureeA: new Date(Date.UTC(2026, 9, 1)) })
     expect(mocks.create).not.toHaveBeenCalledWith("mesureCapteur", expect.anything())
     expect(resultat.imported.MesureCapteur).toBe(2499)
     expect(resultat.skipped.MesureCapteur).toBe(1)
@@ -204,7 +210,8 @@ describe("connexion Stripe transférée (revue du 2026-10-30)", () => {
       actif: false, jetonChiffre: "", verrouSynchroJusqua: null, dernierTransactionId: "txn_qa1",
     })
     const compte = mocks.create.mock.calls.find(([name]) => name === "compteBancaire")![1].data
-    expect(compte).toMatchObject({ id: "cb-source", userId: "cible", connexionStripeId: "cx-nouvelle" })
+    expect(compte).toMatchObject({ userId: "cible", connexionStripeId: "cx-nouvelle" })
+    expect(compte.id).not.toBe("cb-source")
   })
 
   it("neutralise aussi un fichier forgé qui porterait un jeton actif", async () => {
@@ -531,6 +538,25 @@ describe("sorties de lots liées à une consommation", () => {
   })
 })
 
+// Une décision de l'Économie de l'élevage désigne sa vente par son numéro : gardé
+// tel quel, il aurait rattaché une autre vente du compte restauré.
+describe("recettes d'élevage rattachées à une espèce", () => {
+  it("la décision suit le nouveau numéro de sa vente, et disparaît avec une vente supprimée", async () => {
+    vi.clearAllMocks()
+    const decision = (id: string, cle: string) => ({ id, userId: "source", cle, rang: 0, especeId: null, lotId: null, part: 100 })
+    const lignes: Record<string, Array<Record<string, unknown>>> = {
+      venteManuelle: [{ id: 5, userId: "source", date: new Date("2026-12-01T10:00:00Z"), categorie: "oeufs", description: "Œufs", montant: 6 }],
+      affectationElevage: [decision("a1", "vente:5:1"), decision("a2", "vente:4"), decision("a3", "commande_boutique:7:0")],
+    }
+    mocks.findMany.mockImplementation(async (name: string, args?: { where?: { userId?: string } }) => (args?.where?.userId === "cible" ? [] : lignes[name] ?? []))
+    mocks.count.mockResolvedValue(0)
+    mocks.create.mockImplementation(async (name: string, { data }: { data: Record<string, unknown> }) => ({ ...data, id: name === "venteManuelle" ? 40 : data.id ?? "nouveau" }))
+    await importAccount("cible", JSON.parse(JSON.stringify(await exportAccount("source"))))
+    const ecrites = [mocks.create, mocks.update].flatMap((m) => m.mock.calls).filter(([name]) => name === "affectationElevage").map(([, args]) => (args as { data: { cle: string } }).data.cle)
+    expect(ecrites.filter((cle) => !cle.startsWith("transfert:"))).toEqual(["vente:40:1", "commande_boutique:7:0"])
+  })
+})
+
 // Revue du 2026-12-19 : une ancienne sauvegarde ne dit pas si une traite a été
 // écartée par un soin ou à la main ; sans reprise, le premier soin voisin la
 // remettait dans le lait utilisable.
@@ -641,5 +667,36 @@ describe("journal de semences restauré avec une variété personnelle recréée
     expect(copie).not.toBe("cmvarietesource")
     expect(creee("lotSemences")).toMatchObject({ userId: "importateur", varieteId: copie })
     expect(creee("mouvementSemences")).toMatchObject({ userId: "importateur", lotId: "lot-1", varieteId: copie })
+  })
+
+  const sauvegardeDeLots = (quantiteRestante: number) => ({
+    format: "2.0", exportDate: "2026-12-25", appVersion: "test", sourceUserId: "source", stats: {},
+    data: {
+      Variete: [{ id: "cmvarietesource", nom: "Tomate de la ferme", nomNormalise: "tomate de la ferme", userId: "source", partageCommunaute: false }],
+      LotSemences: [{ id: "lot-1", userId: "source", varieteId: "cmvarietesource", origine: "achat", dateEntree: "2026-12-01", quantiteInitiale: 50, quantiteRestante }],
+      MouvementSemences: [{ id: "mvt-1", userId: "source", lotId: "lot-1", varieteId: "cmvarietesource", type: "entree", variation: 50, resteApres: 50, cle: "entree:lot-1" }],
+    },
+  })
+
+  it("la clé de l'entrée suit un lot qui reçoit un nouvel identifiant", async () => {
+    mocks.findMany.mockImplementation(async (name: string, args?: { where?: { id?: unknown } }) =>
+      (name === "lotSemences" && args?.where?.id ? [{ id: "lot-1" }] : []))
+    await importAccount("importateur", sauvegardeDeLots(50) as never)
+    const creee = (modele: string) => mocks.create.mock.calls.find(([name]) => name === modele)?.[1].data
+    const lot = creee("lotSemences").id
+    expect(lot).not.toBe("lot-1")
+    expect(creee("mouvementSemences")).toMatchObject({ lotId: lot, cle: `entree:${lot}` })
+  })
+
+  it("le nombre de graines redevient la somme des lots, quoi que disait le fichier", async () => {
+    mocks.findMany.mockImplementation(async (name: string, args?: { where?: { userId?: string }; select?: Record<string, unknown> }) => {
+      if (name === "lotSemences" && args?.select?.quantiteRestante && args.where?.userId === "importateur") {
+        return [{ varieteId: "v-compte", quantiteRestante: 30 }, { varieteId: "v-compte", quantiteRestante: 12 }]
+      }
+      return []
+    })
+    await importAccount("importateur", sauvegardeDeLots(50) as never)
+    expect(mocks.create.mock.calls.filter(([name]) => name === "userStockVariete").map(([, { data }]) => data))
+      .toEqual([expect.objectContaining({ userId: "importateur", varieteId: "v-compte", stockNbGraines: 42 })])
   })
 })

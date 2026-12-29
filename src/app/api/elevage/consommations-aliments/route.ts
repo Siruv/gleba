@@ -22,6 +22,7 @@ import { jourChange } from '@/lib/elevage/chronologie'
 import { apresDemain, MESSAGE_CONSOMMATION_ALIMENT_FUTURE } from '@/lib/interventions/date-realisee'
 import { formatNombre } from '@/lib/format-utils'
 import { bornesPeriode, refusDatesFiltre } from '@/lib/api/dates-filtre'
+import { refusExerciceClos } from '@/lib/comptabilite/exercice-clos'
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -249,6 +250,8 @@ async function creer(request: NextRequest) {
 
     return NextResponse.json({ data: consommation }, { status: 201 })
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     if (error instanceof ErreurReglement) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error('POST /api/elevage/consommations-aliments error:', error)
     return NextResponse.json(
@@ -326,7 +329,7 @@ export async function PATCH(request: NextRequest) {
       // appliquaient chacune l'écart avec la valeur d'origine au stock.
       const existing = await tx.consommationAliment.findFirst({
         where: { id, userId },
-        select: { alimentId: true, quantite: true },
+        select: { alimentId: true, quantite: true, prixUnitaire: true },
       }) ?? avant
       // Même garde qu'à la création : corriger une distribution ne fait pas
       // passer le stock en négatif sans confirmation (équipe debug, D153).
@@ -400,13 +403,15 @@ export async function PATCH(request: NextRequest) {
         alimentId: result.alimentId,
         quantite: result.quantite,
         date: result.date,
-      }, tx, { alimentId: existing.alimentId, quantite: existing.quantite })
+      }, tx, { alimentId: existing.alimentId, quantite: existing.quantite, prixUnitaire: existing.prixUnitaire })
       return result
     })
     invalidateKpi(userId)
 
     return NextResponse.json({ data: updated })
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     if (error instanceof FicheModifieeAilleurs) return error.reponse()
     if (error instanceof RefusStockAliment) return NextResponse.json(error.corps, { status: 422 })
     if (error instanceof ErreurReglement) return NextResponse.json({ error: error.message }, { status: error.status })
@@ -468,6 +473,8 @@ export async function DELETE(request: NextRequest) {
 
     return NextResponse.json({ success: true })
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     if (error instanceof ErreurReglement) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error('DELETE /api/elevage/consommations-aliments error:', error)
     return NextResponse.json(

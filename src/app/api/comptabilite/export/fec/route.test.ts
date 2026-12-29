@@ -47,6 +47,10 @@ vi.mock("@/lib/prisma", () => ({
     },
     venteManuelle: { findMany: mocks.venteManuelleFindMany },
     depenseManuelle: { findMany: vi.fn().mockResolvedValue([]) },
+    immobilisation: { findMany: vi.fn().mockResolvedValue([]) },
+    emprunt: { findMany: vi.fn().mockResolvedValue([]) },
+    inventaireStock: { findMany: vi.fn().mockResolvedValue([]) },
+    clotureExercice: { findMany: vi.fn().mockResolvedValue([]) },
     facture: { findMany: vi.fn().mockResolvedValue([]) },
     productionBois: {
       // Avec `where.id` : lots relus pour classer une ligne de facture liée.

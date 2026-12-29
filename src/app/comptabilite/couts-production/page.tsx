@@ -8,6 +8,7 @@
 import { comparerTexte } from "@/lib/recherche/texte"
 import * as React from "react"
 import { useDevise } from "@/hooks/use-devise"
+import { AnalyseAtelier, ValeurDuTemps, type MargeAtelier } from "@/components/comptabilite/AnalyseAtelier"
 import { anneeAMemoriser, lireAnneeMemorisee } from "@/lib/annee-memorisee"
 import { formatMontantDevise } from "@/lib/format-utils"
 import Link from "next/link"
@@ -47,6 +48,7 @@ import {
   Clock,
   Leaf,
   X,
+  Wrench,
 } from "lucide-react"
 import { libelleUniteQuantite, type UniteQuantite } from "@/lib/recolte/projection"
 import { formatQuantite, formatQuantiteParUnite, quantitesNonNulles, type QuantiteParUnite } from "@/lib/recolte/quantites"
@@ -134,6 +136,7 @@ interface Totaux extends Partial<CoutsParPoste> {
   // Dépenses du tableau de bord (cmsoez28o) : le coût total les compte toutes.
   // Optionnel pour tolérer une réponse d'une version antérieure de l'API.
   depensesComptables?: number
+  biens?: { achats: number; usure: number; sorties: number }
   margeBrute: number
   margePercent: number | null
   /** Part en kilos seulement : afficher `productionParUnite` (QA cmvge3bqj). */
@@ -147,10 +150,9 @@ interface Totaux extends Partial<CoutsParPoste> {
   nbCultures: number
 }
 
-interface ModuleData {
+interface ModuleData extends MargeAtelier {
   revenus: number
   couts: number
-  marge: number
   production?: number
   productionParUnite?: QuantiteParUnite
   heures?: number
@@ -168,8 +170,9 @@ interface CoutsData {
     potager: ModuleData
     verger: ModuleData
     elevage: ModuleData
-    general: { couts: number }
+    general: { revenus: number; couts: number; marge: number }
   }
+  tauxHoraireFamilial?: number | null
   totaux: Totaux
   // Sous-total des lignes espèces affichées (QA cmsno0ixf) — optionnel pour
   // tolérer une réponse d'une version antérieure de l'API pendant une bascule.
@@ -291,6 +294,8 @@ export default function CoutsProductionPage() {
   const availableYears = getAvailableYears()
 
   const [erreur, setErreur] = React.useState("")
+  const [relecture, setRelecture] = React.useState(0)
+  const relire = React.useCallback(() => setRelecture((n) => n + 1), [])
 
   // Fetch data
   React.useEffect(() => {
@@ -320,7 +325,7 @@ export default function CoutsProductionPage() {
       fetchData()
     }
     return () => { actif = false }
-  }, [selectedYear, session?.user, yearHydrated])
+  }, [selectedYear, session?.user, yearHydrated, relecture])
 
   // Sorting
   const handleSort = (key: SortKey) => {
@@ -391,7 +396,10 @@ export default function CoutsProductionPage() {
   const semencesAPreciser = resumeSemences(data?.parCulture ?? [])
 
   /** Part du coût total qui n'est dans aucune dépense : ce qui a été semé, épandu, mangé ou soigné sans achat. */
-  const sansAchat = arrondiEuros((data?.totaux.coutTotal ?? 0) - (data?.totaux.depensesComptables ?? 0))
+  const biens = data?.totaux.biens ?? { achats: 0, usure: 0, sorties: 0 }, poidsDesBiens = arrondiEuros(biens.usure + biens.sorties)
+  // Sans lui, les ateliers affichés ne faisaient pas les totaux du haut (2026-12-29).
+  const horsAtelier = data?.parModule && (data.parModule.general.revenus || data.parModule.general.couts) ? data.parModule.general : null
+  const sansAchat = arrondiEuros((data?.totaux.coutTotal ?? 0) - (data?.totaux.depensesComptables ?? 0) + biens.achats - poidsDesBiens)
 
   /** Prix moyen d'une unité de vente : les ventes d'une autre unité n'y entrent pas (FB-YBJ1JF). */
   const textePrix = (v: VentesUnite) => v.prixMoyen === null
@@ -523,9 +531,11 @@ export default function CoutsProductionPage() {
           ) : null}
         </div>
 
+        {data?.parModule && <ValeurDuTemps taux={data.tauxHoraireFamilial ?? null} onChange={relire} />}
+
         {/* Résumé par module */}
         {data?.parModule && (
-          <div className="grid gap-4 md:grid-cols-3 mb-6">
+          <div className={`grid gap-4 mb-6 ${horsAtelier ? "md:grid-cols-2 xl:grid-cols-4" : "md:grid-cols-3"}`}>
             <Card className="border-green-200">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm flex items-center gap-2 text-green-700">
@@ -536,6 +546,7 @@ export default function CoutsProductionPage() {
                 <div className="flex justify-between"><span className="text-muted-foreground">Revenus</span><span className="font-medium text-green-700">{formatMontant(data.parModule.potager.revenus)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Coûts</span><span className="font-medium text-red-600">{formatMontant(data.parModule.potager.couts)}</span></div>
                 <div className="flex justify-between border-t pt-1"><span className="font-medium">Marge</span><span className={`font-bold ${data.parModule.potager.marge >= 0 ? 'text-green-700' : 'text-red-600'}`}>{formatMontant(data.parModule.potager.marge)}</span></div>
+                <AnalyseAtelier atelier="potager" nom="Maraîchage" annee={selectedYear} donnees={data.parModule.potager} formatMontant={formatMontant} />
                 {data.parModule.potager.productionParUnite || data.parModule.potager.production ? <div className="flex justify-between text-muted-foreground"><span>Production</span><span>{data.parModule.potager.productionParUnite ? formatQuantiteParUnite(data.parModule.potager.productionParUnite) : `${formatNumber(data.parModule.potager.production ?? 0)} kg`}</span></div> : null}
               </CardContent>
             </Card>
@@ -549,6 +560,7 @@ export default function CoutsProductionPage() {
                 <div className="flex justify-between"><span className="text-muted-foreground">Revenus</span><span className="font-medium text-green-700">{formatMontant(data.parModule.verger.revenus)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Coûts</span><span className="font-medium text-red-600">{formatMontant(data.parModule.verger.couts)}</span></div>
                 <div className="flex justify-between border-t pt-1"><span className="font-medium">Marge</span><span className={`font-bold ${data.parModule.verger.marge >= 0 ? 'text-green-700' : 'text-red-600'}`}>{formatMontant(data.parModule.verger.marge)}</span></div>
+                <AnalyseAtelier atelier="verger" nom="Verger" annee={selectedYear} donnees={data.parModule.verger} formatMontant={formatMontant} />
                 {data.parModule.verger.production ? <div className="flex justify-between text-muted-foreground"><span>Production</span><span>{formatNumber(data.parModule.verger.production)} kg</span></div> : null}
               </CardContent>
             </Card>
@@ -562,6 +574,7 @@ export default function CoutsProductionPage() {
                 <div className="flex justify-between"><span className="text-muted-foreground">Revenus</span><span className="font-medium text-green-700">{formatMontant(data.parModule.elevage.revenus)}</span></div>
                 <div className="flex justify-between"><span className="text-muted-foreground">Coûts</span><span className="font-medium text-red-600">{formatMontant(data.parModule.elevage.couts)}</span></div>
                 <div className="flex justify-between border-t pt-1"><span className="font-medium">Marge</span><span className={`font-bold ${data.parModule.elevage.marge >= 0 ? 'text-green-700' : 'text-red-600'}`}>{formatMontant(data.parModule.elevage.marge)}</span></div>
+                <AnalyseAtelier atelier="elevage" nom="Élevage" annee={selectedYear} donnees={data.parModule.elevage} formatMontant={formatMontant} />
                 {data.parModule.elevage.detailCouts && (
                   <div className="text-xs text-muted-foreground pt-1 border-t space-y-0.5">
                     <div className="flex justify-between"><span>Alimentation</span><span>{formatMontant(data.parModule.elevage.detailCouts.alimentation)}</span></div>
@@ -571,6 +584,22 @@ export default function CoutsProductionPage() {
                 )}
               </CardContent>
             </Card>
+            {horsAtelier && (
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <Wrench className="h-4 w-4" /> Hors atelier
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="text-sm space-y-1">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Revenus</span><span className="font-medium text-green-700">{formatMontant(horsAtelier.revenus)}</span></div>
+                  <div className="flex justify-between"><span className="text-muted-foreground">Frais généraux</span><span className="font-medium text-red-600">{formatMontant(horsAtelier.couts)}</span></div>
+                  <div className="flex justify-between border-t pt-1"><span className="font-medium">Marge</span><span className={`font-bold ${horsAtelier.marge >= 0 ? 'text-green-700' : 'text-red-600'}`}>{formatMontant(horsAtelier.marge)}</span></div>
+                  <AnalyseAtelier atelier="autre" nom="hors atelier" annee={selectedYear} donnees={{ marge: horsAtelier.marge }} formatMontant={formatMontant} />
+                  <p className="pt-1 text-xs text-muted-foreground">Ventes et dépenses sans atelier. Avec les autres, elles font la marge de la ferme.</p>
+                </CardContent>
+              </Card>
+            )}
           </div>
         )}
 
@@ -913,6 +942,8 @@ export default function CoutsProductionPage() {
                       <TableCell />
                       <TableCell colSpan={11} className="py-2 text-xs font-normal text-muted-foreground">
                         Les coûts comptent chaque dépense du tableau de bord une fois, soit {formatMontant(data.totaux.depensesComptables)}
+                        {biens.achats > 0 && <>, moins {formatMontant(biens.achats)} de biens durables achetés cette année</>}
+                        {poidsDesBiens > 0 && <>, plus {formatMontant(poidsDesBiens)} d’usure de vos biens durables</>}
                         {sansAchat > 0 && <>, et {formatMontant(sansAchat)} de semences, engrais, aliments, soins ou travaux saisis dans les ateliers sans achat enregistré</>}.
                       </TableCell>
                     </TableRow>

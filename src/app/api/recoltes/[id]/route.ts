@@ -3,7 +3,7 @@ import { refusSortieBloquee } from '@/lib/blocage/blocage.server'
 import { CHAMPS_HORS_FICHE, FicheModifieeAilleurs, INCREMENT_VERSION, avecVersionSiFiche, lireVersionLue, versionFichePerimee } from '@/lib/api/version-fiche'
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { ErreurReglement } from '@/lib/comptabilite/monnaie'
-import { arrondiCentimes, arrondiEuros } from '@/lib/comptabilite/arrondi'
+import { arrondiCentimes, arrondiEuros, prixUnitaireDuMontant } from '@/lib/comptabilite/arrondi'
 import { ventilerTTC } from '@/lib/comptabilite/ventilation-ttc'
 import { apresDemain, MESSAGE_RECOLTE_FUTURE } from '@/lib/interventions/date-realisee'
 import { verrouillerRecolteLibre } from '@/lib/commercial/verrou-lot'
@@ -45,6 +45,7 @@ import { etatVu, etatVuPerime, messageFicheChangee, vueRecolte } from '@/lib/api
 import { libelleUniteQuantite, type UniteQuantite } from '@/lib/recolte/projection'
 import { masquerReferentielsEmbarques } from '@/lib/referentiel-embarque'
 import { snapshotStatutBio } from '@/lib/statut-bio'
+import { refusExerciceClos } from '@/lib/comptabilite/exercice-clos'
 
 type RouteParams = { params: Promise<{ id: string }> }
 
@@ -296,6 +297,8 @@ export async function PUT(request: NextRequest, { params }: RouteParams) {
     invalidateKpi(userId)
     return NextResponse.json(masquerReferentielsEmbarques(resultat.recolte, userId))
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     const conflitStock = messageConflitStockCaisse(error)
     if (conflitStock) return NextResponse.json({ error: conflitStock }, { status: 409 })
     if (error instanceof ErreurReglement) return NextResponse.json({ error: error.message }, { status: error.status })
@@ -441,7 +444,7 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
           body.prixKg != null || existing.prixTotal == null || reliquat > 0
             ? quantiteVendue * (donnees.prixKg ?? 0) : existing.prixTotal)
         prixKg = body.prixKg != null ? donnees.prixKg! : body.prixTotal != null
-          ? prixTotal / quantiteVendue : existing.prixKg ?? prixTotal / quantiteVendue
+          ? prixUnitaireDuMontant(quantiteVendue, prixTotal, existing.prixKg) : existing.prixKg ?? prixTotal / quantiteVendue
         if (!(Number.isFinite(prixTotal) && prixTotal > 0 && Number.isFinite(prixKg) && prixKg > 0)) {
           return refuser('Indiquez un montant de vente strictement positif.', 400, { champ: 'prixTotal' })
         }
@@ -528,6 +531,8 @@ export async function PATCH(request: NextRequest, { params }: RouteParams) {
     invalidateKpi(userId)
     return NextResponse.json({ ...masquerReferentielsEmbarques(resultat.recolte, userId), ...(resultat.avertissementsDar ? { avertissementsDar: resultat.avertissementsDar } : {}) })
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     const conflitStock = messageConflitStockCaisse(error)
     if (conflitStock) return NextResponse.json({ error: conflitStock }, { status: 409 })
     if (error instanceof ErreurReglement) return NextResponse.json({ error: error.message }, { status: error.status })
@@ -601,6 +606,8 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
     invalidateKpi(userId)
     return NextResponse.json({ success: true, deleted: recolteId })
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     const conflitStock = messageConflitStockCaisse(error)
     if (conflitStock) return NextResponse.json({ error: conflitStock }, { status: 409 })
     if (error instanceof ErreurReglement) return NextResponse.json({ error: error.message }, { status: error.status })

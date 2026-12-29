@@ -170,6 +170,19 @@ export async function synchroniserStockVariete(
   return { varieteId, stockNbGraines: ligne?.stockNbGraines ?? total, nbLots: lots.length, sansLot: false, message: null }
 }
 
+/** Après une restauration : le total du fichier ne vaut pas, seule la somme des lots compte. */
+export async function resynchroniserStocksDesLots(tx: Db, userId: string): Promise<void> {
+  const lots = await tx.lotSemences.findMany({ where: { userId }, select: { varieteId: true, quantiteRestante: true } })
+  if (lots.length === 0) return
+  const stocks = await tx.userStockVariete.findMany({ where: { userId }, select: { varieteId: true, stockNbGraines: true } })
+  const ecrits = new Map(stocks.map((s) => [s.varieteId, s.stockNbGraines]))
+  for (const varieteId of new Set(lots.map((l) => l.varieteId))) {
+    // Un total déjà juste n'est pas réécrit : sa date de comptage resterait fausse.
+    if (ecrits.get(varieteId) === sommeRestes(lots.filter((l) => l.varieteId === varieteId))) continue
+    await synchroniserStockVariete(tx, userId, varieteId)
+  }
+}
+
 /**
  * Crée les lots d'une saisie groupée en UNE transaction : toutes les lignes sont
  * contrôlées avant la première écriture, et une panne d'écriture annule tout.

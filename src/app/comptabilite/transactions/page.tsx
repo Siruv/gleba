@@ -11,6 +11,7 @@ import { useAffichageProgressif } from "@/hooks/use-affichage-progressif"
 import { AfficherPlus } from "@/components/ui/afficher-plus"
 import { cibleReglementLigne } from "@/lib/comptabilite/cle-reglement"
 import { ReglementsDialog } from "@/components/comptabilite/ReglementsDialog"
+import { RepartirCharge } from "@/components/comptabilite/RepartirCharge"
 
 /**
  * Page Transactions unifiée
@@ -205,7 +206,7 @@ const VENTES_A_POINTER = { VenteProduit: 1, Abattage: 1, Recolte: 1, RecolteArbr
 const CATEGORIES_VENTE = [
   ["legumes", "Légumes"], ["fruits", "Fruits"], ["oeufs", "Œufs"], ["viande", "Viande"],
   ["transformation", "Transformation"], ["service", "Service / prestation"],
-  ["bois", "Bois et produits forestiers"], ["autre", "Autre"],
+  ["bois", "Bois et produits forestiers"], ["cession_materiel", "Vente d’un matériel"], ["autre", "Autre"],
 ] as const
 
 const CATEGORIES_DEPENSE = [
@@ -214,7 +215,7 @@ const CATEGORIES_DEPENSE = [
   ["energie", "Énergie (eau, élec, gaz)"], ["materiel", "Matériel agricole"],
   ["petit_outillage", "Petit outillage"], ["prestation", "Prestation / sous-traitance"],
   ["veterinaire", "Vétérinaire"], ["msa", "Cotisations MSA"],
-  ["main_oeuvre", "Main d'œuvre"], ["abonnement", "Abonnement / services"], ["autre", "Autre"],
+  ["main_oeuvre", "Main d'œuvre"], ["abonnement", "Abonnement / services"], ["assurance", "Assurance"], ["autre", "Autre"],
 ] as const
 
 const MODULE_ICONS: Record<string, React.ReactNode> = {
@@ -738,6 +739,7 @@ function TransactionsPageInner() {
         </a>
       )}
       {cible && t.montant > 0 && <ReglementsDialog type={cible.type} id={cible.id} onChange={relireApresReglement} />}
+      {nature === 'depense' && t.corrigeable && t.comptable !== false && t.montant > 0 && <RepartirCharge depenseId={t.sourceId} partagee={!!t.ateliers} onChange={relireApresReglement} />}
       {anciennesActions(t)}
     </div>
   }
@@ -1378,16 +1380,22 @@ function TransactionsPageInner() {
                           <TableRow key={d.id}>
                             <TableCell className="whitespace-nowrap">{formatJourPiece(d.date)}</TableCell>
                             <TableCell>
-                              <div className="flex items-center gap-1">
-                                {MODULE_ICONS[d.module]}
-                                <span className="capitalize text-sm">{moduleLabel(d.module)}</span>
-                              </div>
+                              {(d.ateliers ?? [{ module: d.module, montant: d.montant }]).map((a) => (
+                                <div key={a.module} className="flex items-center gap-1">
+                                  {MODULE_ICONS[a.module]}
+                                  <span className="capitalize text-sm">{moduleLabel(a.module)}</span>
+                                  {d.ateliers && <span className="whitespace-nowrap text-xs text-muted-foreground">{formatTransaction(a.montant, d)}</span>}
+                                </div>
+                              ))}
                             </TableCell>
                             <TableCell className="max-w-[250px]">
                               <div className="truncate">{d.description}</div>
                               {d.tauxSuppose !== undefined && <div className="text-xs text-amber-800">TVA {formatNombre(d.tauxSuppose, 1)} % supposée</div>}
                             </TableCell>
-                            <TableCell className="text-right font-bold text-red-600">{formatTransaction(d.montant, d)}</TableCell>
+                            <TableCell className="text-right font-bold text-red-600">
+                              {formatTransaction(d.montantAtelier ?? d.montant, d)}
+                              {d.montantAtelier != null && <p className="whitespace-nowrap text-xs font-normal text-muted-foreground">sur {formatTransaction(d.montant, d)}</p>}
+                            </TableCell>
                             <TableCell>{d.fournisseur || '-'}</TableCell>
                             <TableCell className="whitespace-nowrap">{d.comptable === false ? 'Coût interne' : d.modeReglement || d.ecriture?.suivi.modeReglement || 'Non renseigné'}</TableCell>
                             <TableCell>

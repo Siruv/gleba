@@ -113,7 +113,7 @@ describe('formaterReste et resteEnGrammes', () => {
     expect(formaterReste(0)).toEqual({ nombre: '0', unite: 'graine' })
   })
   it('équivalent en g avec le calcul de la planification : 35 graines à 325 graines/g', () => {
-    expect(resteEnGrammes(35, 325)).toBe('≈ 0,11 g')
+    expect(resteEnGrammes(35, 325)).toBe('≈ 0,108 g')
     expect(resteEnGrammes(1000, 2.5)).toBe('≈ 400 g')
   })
   it('sans graines par gramme connues, ou reste à zéro : rien', () => {

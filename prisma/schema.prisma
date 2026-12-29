@@ -188,6 +188,7 @@ model User {
   mouvementsEffectifLots MouvementEffectifLot[]
   inventairesCheptel InventaireCheptel[]
   blocagesLots BlocageLot[]
+  repartitionsCharges RepartitionCharge[]
 
   // Relations module comptabilité
   ventesManuelles   VenteManuelle[]
@@ -319,6 +320,16 @@ model User {
   mouvementsStockCommerciaux MouvementStockCommercial[]
   lotsTransformes       LotTransforme[]
 
+  affectationsElevage AffectationElevage[]
+  immobilisations Immobilisation[]
+  emprunts Emprunt[]
+  echeancesEmprunt EcheanceEmprunt[]
+  soldesTresorerie SoldeTresorerie[]
+  previsionsTresorerie PrevisionTresorerie[]
+  occurrencesPrevision OccurrencePrevision[]
+  datesAttendues DateAttendue[]
+  inventairesStocks InventaireStock[]
+  cloturesExercices ClotureExercice[]
 }
 
 /// Adhésion d'un compte à l'exploitation d'un AUTRE compte (chantier P1
@@ -2588,6 +2599,7 @@ model EspeceAnimale {
   @@index([userId])
   @@index([filiere])
   @@map("especes_animales")
+  affectationsEconomiques AffectationElevage[]
 }
 
 /// Races animales (référentiel communautaire) — rattachées à une espèce animale.
@@ -2798,6 +2810,7 @@ model LotAnimaux {
   @@index([especeAnimaleId])
   @@index([statut])
   @@map("lots_animaux")
+  affectationsEconomiques AffectationElevage[]
 }
 
 /// Production d'œufs (quotidienne)
@@ -3007,6 +3020,8 @@ model ConsommationAliment {
   animal    Animal?     @relation(fields: [animalId], references: [id], onDelete: SetNull)
   date      DateTime    @default(now()) @map("date")
   quantite  Float       @map("quantite") // kg
+  /// €/kg le jour où la distribution a été notée. Nul : aucun prix connu, ou note antérieure au 2026-12-28.
+  prixUnitaire Float?   @map("prix_unitaire")
   notes     String?     @map("notes")
   createdAt DateTime    @default(now()) @map("created_at")
 
@@ -4445,6 +4460,7 @@ model VenteManuelle {
 
   commandesBoutique CommandeBoutique[] @relation("CommandeVente")
   lignes            LigneVenteManuelle[]
+  biensCedes        Immobilisation[]
 
   @@unique([userId, sourceType, sourceId])
   @@unique([userId, sourceType, sourceRef])
@@ -4518,6 +4534,9 @@ model DepenseManuelle {
   notes          String?   @map("notes")
   createdAt      DateTime  @default(now()) @map("created_at")
 
+  repartitions RepartitionCharge[]
+  immobilisations Immobilisation[]
+
   @@unique([userId, sourceType, sourceId])
   @@unique([userId, sourceType, sourceRef])
   @@index([userId])
@@ -4527,6 +4546,58 @@ model DepenseManuelle {
   @@index([sourceType, sourceId])
   @@index([sourceType, sourceRef])
   @@map("depenses_manuelles")
+}
+
+/// À quelle espèce, ou à quel lot, revient une recette ou une charge de l'élevage :
+/// décision prise à l'écran Économie. Une ligne par part ; `cle` désigne la vente
+/// d'origine (`src/lib/elevage/marge-atelier.server.ts`), que suivent sa facture et ses avoirs.
+model AffectationElevage {
+  id        String         @id @default(cuid())
+  userId    String         @map("user_id")
+  user      User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cle       String
+  rang      Int
+  /// Vide : commun à l'élevage.
+  especeId  String?        @map("espece_animale")
+  espece    EspeceAnimale? @relation(fields: [especeId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+  lotId     Int?           @map("lot_id")
+  lot       LotAnimaux?    @relation(fields: [lotId], references: [id], onDelete: SetNull)
+  /// Part en %, la somme d'une clé vaut 100.
+  part      Float
+  auteur    String?
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([userId, cle, rang])
+  @@index([especeId])
+  @@index([lotId])
+  @@map("affectations_elevage")
+}
+
+/// Clé de partage d'une charge entre ateliers. La dépense, sa TVA et son règlement
+/// restent uniques ; une clé corrigée est remplacée, l'ancienne reste lisible.
+model RepartitionCharge {
+  id        String          @id @default(cuid())
+  userId    String          @map("user_id")
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  depenseId Int             @map("depense_id")
+  depense   DepenseManuelle @relation(fields: [depenseId], references: [id], onDelete: Cascade)
+  /// `BASES_REPARTITION` : pourcentage, montant, heures ou surface.
+  base      String
+  /// Parts des ateliers dans cette base : `src/lib/comptabilite/repartition-charges.ts`.
+  parts     Json
+  /// Période d'utilisation que les parts décrivent.
+  du        DateTime        @db.Date
+  au        DateTime        @db.Date
+  auteur    String?
+  createdAt DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Vide : la clé en vigueur, une seule par dépense. Sinon : corrigée ou retirée.
+  remplaceeLe    DateTime? @map("remplacee_le") @db.Timestamptz(3)
+  remplaceePar   String?   @map("remplacee_par")
+  remplaceeMotif String?   @map("remplacee_motif")
+
+  @@index([userId, remplaceeLe])
+  @@index([depenseId])
+  @@map("repartitions_charges")
 }
 
 // ============================================================
@@ -6156,6 +6227,7 @@ model CompteBancaire {
   archive Boolean @default(false)
   createdAt DateTime @default(now()) @map("created_at")
   operations OperationBancaire[]
+  soldes SoldeTresorerie[]
   @@unique([id, userId])
   @@unique([connexionStripeId, devise])
   @@index([userId])
@@ -6339,3 +6411,242 @@ model ActionApplication {
   @@index([userId])
   @@map("actions_applications")
 }
+
+/// Bien durable (évolution E66) : son prix se répartit sur sa durée d'usage. Calcul : `amortissements.ts`.
+model Immobilisation {
+  id              Int              @id @default(autoincrement())
+  userId          String           @map("user_id")
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  libelle         String
+  /// Clé de `NATURES_IMMOBILISATION`.
+  nature          String
+  /// Facture d'achat ; vide pour un bien acquis avant Gleba.
+  depenseId       Int?             @map("depense_id")
+  depense         DepenseManuelle? @relation(fields: [depenseId], references: [id], onDelete: SetNull)
+  montantCentimes BigInt           @map("montant_centimes")
+  devise          String           @default("EUR")
+  dateAcquisition DateTime         @map("date_acquisition") @db.Date
+  miseEnService   DateTime         @map("mise_en_service") @db.Date
+  /// Vide : le bien ne s'amortit pas (un terrain).
+  dureeMois       Int?             @map("duree_mois")
+  /// Bien repris : ce qui était déjà amorti ce jour-là.
+  repriseAu             DateTime? @map("reprise_au") @db.Date
+  repriseAmortiCentimes BigInt?   @map("reprise_amorti_centimes")
+  /// Parts des ateliers, en % : `lirePartsAteliers`.
+  ateliers        Json
+  cedeLe          DateTime?        @map("cede_le") @db.Date
+  /// `MOTIFS_SORTIE`.
+  motifSortie     String?          @map("motif_sortie")
+  venteId         Int?             @map("vente_id")
+  vente           VenteManuelle?   @relation(fields: [venteId], references: [id], onDelete: SetNull)
+  notes           String?
+  /// Valeurs remplacées, avec qui et quand.
+  historique      Json             @default("[]")
+  version         Int              @default(1)
+  auteur          String?
+  createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+  emprunts        Emprunt[]
+
+  @@index([userId])
+  @@index([depenseId])
+  @@index([venteId])
+  @@map("immobilisations")
+}
+
+/// Emprunt et ce qu'il en reste à rendre. Calcul : `emprunts.ts`.
+model Emprunt {
+  id              Int             @id @default(autoincrement())
+  userId          String          @map("user_id")
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  libelle         String
+  preteur         String?
+  capitalCentimes BigInt          @map("capital_centimes")
+  devise          String          @default("EUR")
+  dateDeblocage   DateTime        @map("date_deblocage") @db.Date
+  tauxAnnuel      Float?          @map("taux_annuel")
+  /// Prêt repris : le capital qui restait dû ce jour-là.
+  repriseAu              DateTime? @map("reprise_au") @db.Date
+  repriseRestantCentimes BigInt?   @map("reprise_restant_centimes")
+  immobilisationId Int?            @map("immobilisation_id")
+  immobilisation   Immobilisation? @relation(fields: [immobilisationId], references: [id], onDelete: SetNull)
+  ateliers        Json
+  notes           String?
+  version         Int             @default(1)
+  auteur          String?
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  echeances       EcheanceEmprunt[]
+
+  @@index([userId])
+  @@index([immobilisationId])
+  @@map("emprunts")
+}
+
+/// Échéance : le capital réduit la dette, intérêts et assurance sont des charges. Payée quand ses règlements le disent.
+model EcheanceEmprunt {
+  id                Int      @id @default(autoincrement())
+  userId            String   @map("user_id")
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  empruntId         Int      @map("emprunt_id")
+  emprunt           Emprunt  @relation(fields: [empruntId], references: [id], onDelete: Cascade)
+  date              DateTime @db.Date
+  capitalCentimes   BigInt   @map("capital_centimes")
+  interetsCentimes  BigInt   @map("interets_centimes")
+  assuranceCentimes BigInt   @default(0) @map("assurance_centimes")
+
+  @@index([userId, date])
+  @@index([empruntId, date])
+  @@map("echeances_emprunt")
+}
+
+/// Solde constaté d'un compte ou de la caisse, un jour donné (évolution E61).
+model SoldeTresorerie {
+  id              String          @id @default(cuid())
+  userId          String          @map("user_id")
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Vide : la caisse en espèces.
+  compteId        String?         @map("compte_id")
+  compte          CompteBancaire? @relation(fields: [compteId, userId], references: [id, userId], onDelete: NoAction)
+  jour            DateTime        @db.Date
+  montantCentimes BigInt          @map("montant_centimes")
+  devise          String          @default("EUR")
+  auteur          String?
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  /// Corrigé ou retiré : il ne sert plus au calcul.
+  remplaceLe      DateTime?       @map("remplace_le") @db.Timestamptz(3)
+
+  @@index([userId, compteId, jour])
+  @@map("soldes_tresorerie")
+}
+
+/// Recette ou dépense attendue, une fois ou à intervalle régulier. Calcul : `tresorerie.ts`.
+model PrevisionTresorerie {
+  id              String    @id @default(cuid())
+  userId          String    @map("user_id")
+  user            User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// `entree` ou `sortie`.
+  sens            String
+  libelle         String
+  /// Clé de `NATURES_PREVISION`.
+  nature          String
+  montantCentimes BigInt    @map("montant_centimes")
+  devise          String    @default("EUR")
+  jour            DateTime  @db.Date
+  /// Clé de `RYTHMES`.
+  rythme          String    @default("unique")
+  jusquAu         DateTime? @map("jusqu_au") @db.Date
+  /// Commande passée, contrat signé.
+  engagee         Boolean   @default(false)
+  atelier         String    @default("autre")
+  notes           String?
+  version         Int       @default(1)
+  auteur          String?
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  occurrences     OccurrencePrevision[]
+
+  @@index([userId, jour])
+  @@map("previsions_tresorerie")
+}
+
+/// Ce qu'est devenue une échéance prévue : reliée à sa pièce, déplacée, changée de montant ou abandonnée.
+model OccurrencePrevision {
+  id              String              @id @default(cuid())
+  userId          String              @map("user_id")
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  previsionId     String              @map("prevision_id")
+  prevision       PrevisionTresorerie @relation(fields: [previsionId], references: [id], onDelete: Cascade)
+  /// Date d'origine : elle désigne l'échéance dans la série.
+  jour            DateTime            @db.Date
+  nouveauJour     DateTime?           @map("nouveau_jour") @db.Date
+  montantCentimes BigInt?             @map("montant_centimes")
+  abandonnee      Boolean             @default(false)
+  /// Pièce qui la réalise, sous la clé de `cle-reglement.ts` ; une pièce ne réalise qu'une échéance.
+  cle             String?
+  type            String?
+  reference       String?
+  auteur          String?
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([previsionId, jour])
+  @@unique([userId, cle])
+  @@map("occurrences_prevision")
+}
+
+/// Jour où l'on attend vraiment le règlement d'une pièce due, quand ce n'est pas son échéance.
+model DateAttendue {
+  id        String   @id @default(cuid())
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  cle       String
+  type      String
+  reference String
+  jour      DateTime @db.Date
+  auteur    String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@unique([userId, cle])
+  @@map("dates_attendues")
+}
+
+/// Inventaire des stocks au coût, à une date (évolution E64). Validé, il ne change plus ; une correction crée une édition de plus.
+model InventaireStock {
+  id         Int       @id @default(autoincrement())
+  userId     String    @map("user_id")
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  date       DateTime  @db.Date
+  /// brouillon, valide ou remplace.
+  statut     String    @default("brouillon")
+  edition    Int       @default(1)
+  devise     String    @default("EUR")
+  /// `LigneInventaire[]` (`inventaire-stocks.ts`).
+  lignes     Json
+  notes      String?
+  /// Pourquoi cette édition remplace la précédente.
+  motif      String?
+  releveLe   DateTime  @default(now()) @map("releve_le") @db.Timestamptz(3)
+  version    Int       @default(1)
+  auteur     String?
+  valideLe   DateTime? @map("valide_le") @db.Timestamptz(3)
+  validePar  String?   @map("valide_par")
+  remplaceLe DateTime? @map("remplace_le") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([userId, date, edition])
+  @@index([userId, statut, date])
+  @@map("inventaires_stocks")
+}
+
+/// Clôture d'un exercice (évolution E63) : les comptes remis, figés, et le verrou de leur période (déclencheurs `gleba_exercice_clos`).
+model ClotureExercice {
+  id           Int       @id @default(autoincrement())
+  userId       String    @map("user_id")
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  annee        Int
+  edition      Int       @default(1)
+  /// en_cours (verrouillé, états en calcul), close, ou rouverte : une réouverture garde cette édition et lève le verrou.
+  statut       String    @default("en_cours")
+  /// Premier jour couvert : le 1er janvier, ou vide pour la première clôture, qui couvre aussi tout ce qui la précède.
+  debut        DateTime? @db.Date
+  fin          DateTime  @db.Date
+  /// Bilan, résultat, TVA et contrôles au jour de la clôture (`InstantaneCloture`).
+  instantane   Json      @default("{}")
+  /// Solde de chaque compte du FEC, à-nouveaux compris, en centimes au débit : l'exercice suivant les reprend.
+  soldes       Json      @default("[]")
+  fecNom       String?   @map("fec_nom")
+  fec          String?
+  /// Contenu comptable de la période (`gleba_empreinte_exercice`) : les déclencheurs refusent toute écriture qui le change.
+  empreinte    String    @default("")
+  note         String?
+  auteur       String?
+  closLe       DateTime  @default(now()) @map("clos_le") @db.Timestamptz(3)
+  rouverteLe   DateTime? @map("rouverte_le") @db.Timestamptz(3)
+  rouvertePar  String?   @map("rouverte_par")
+  rouverteMotif String?  @map("rouverte_motif")
+
+  @@unique([userId, annee, edition])
+  @@map("clotures_exercices")
+}
+

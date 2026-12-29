@@ -14,6 +14,7 @@ import { estVisibleReferentiel, visibiliteReferentiel } from '@/lib/referentiel-
 import { enregistrerSeuilGraines, enregistrerStockVariete, seuilGrainesSchema, StockNbGrainesDesLots, stockVarieteSchema } from '@/lib/stocks/stock-variete'
 import { enregistrerInventaireEspece, inventaireEspeceSchema, messageAjustementLots } from '@/lib/stocks/inventaire-espece'
 import { ESPECE_TYPES_MARAICHAGE, ESPECE_TYPES_VERGER } from '@/lib/validations/espece'
+import { refusExerciceClos } from '@/lib/comptabilite/exercice-clos'
 
 // Ticket FB-PMWX8O — le filtre « légumes » énumérait le triplet historique en
 // dur : les semences, plants et récoltes d'une espèce de type `fleur` étaient
@@ -183,6 +184,8 @@ export async function PATCH(request: NextRequest) {
     if (error instanceof StockNbGrainesDesLots) {
       return NextResponse.json({ error: error.message }, { status: error.status })
     }
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     console.error('PATCH /api/stocks error:', error)
     return NextResponse.json(
       { error: 'Erreur lors de la mise à jour du stock', details: "Erreur interne du serveur" },

@@ -13,10 +13,16 @@
 import { chargerHistoriqueRegimeTva, collecteTvaAu } from '@/lib/comptabilite/regime-tva-historique'
 import { NextRequest, NextResponse } from 'next/server'
 import { requireAuthApi } from '@/lib/auth-utils'
+import { avecCloture } from '@/lib/comptabilite/avec-cloture'
 import prisma from '@/lib/prisma'
 import { montantVenteFruit, periodeVenteVerger } from '@/lib/verger/montant-vente'
 import { TAUX_TVA_BOIS_PAR_DEFAUT } from '@/lib/verger/tva-bois'
 import { genererFec, serialiserFec, validerEquilibre, type FecInputVente, type FecInputDepense, ventilationSourceBruteFec } from '@/lib/comptabilite/fec'
+import { ecrituresBiens } from '@/lib/comptabilite/ecritures-biens'
+import { situationBiens } from '@/lib/comptabilite/immobilisations.server'
+import { ecrituresStocks } from '@/lib/comptabilite/inventaire-stocks'
+import { stocksAuxComptes } from '@/lib/comptabilite/inventaire-stocks.server'
+import { jourCivilStocke } from '@/lib/jour-civil'
 import { getTerritoire, collecteTvaFrancaise } from '@/lib/territoires'
 import { categorieFecBois, categorieFecMiroirDepense, categorieFecMiroirVente, categorieFecVenteElevage, lignesFacturePourFec } from '@/lib/comptabilite/categorie-fec'
 import { chargerContexteCategorieFec } from '@/lib/comptabilite/categorie-fec-lecture'
@@ -26,12 +32,13 @@ import { formatMontantFec } from '@/lib/comptabilite/fec-affichage'
 import { chargerSoldesReglements } from '@/lib/comptabilite/reglements'
 import { cleMiroirReglement, cleSourceReglement } from '@/lib/comptabilite/cle-reglement'
 import { chargerFecReglements, verifierDeviseFec } from '@/lib/comptabilite/banque/fec-reglements'
-import { deviseFactureReglement } from '@/lib/comptabilite/devise-reglement'
+import { monnaieFacture } from '@/lib/comptabilite/devise-reglement'
 import { deviseDuTerritoire } from '@/lib/territoires'
 import { ErreurReglement } from '@/lib/comptabilite/monnaie'
 import { chargerAvoirsPrecedents } from '@/lib/comptabilite/avoirs-precedents.server'
 
-export async function GET(request: NextRequest) {
+export const GET = avecCloture('fec', lireFec)
+async function lireFec(request: NextRequest) {
   try { return await exporterFec(request) }
   catch (e) {
     if (e instanceof ErreurReglement) return NextResponse.json({ error: e.message }, { status: e.status })
@@ -201,7 +208,7 @@ async function exporterFec(request: NextRequest) {
    * La référence de la source reste lisible dans le libellé.
    */
   const deviseComptable = exploitation?.devise || deviseDuTerritoire(exploitation?.territoire)
-  for (const f of factures) verifierDeviseFec(deviseFactureReglement(f.emetteurSnapshot, deviseComptable), deviseComptable)
+  for (const f of factures) verifierDeviseFec(monnaieFacture(f.emetteurSnapshot, f.date) ?? 'devise historique inconnue', deviseComptable)
   const [soldesDetail, journalReglements] = await Promise.all([
     chargerSoldesReglements(userId, [
       ...ventes.map((v) => cleMiroirReglement('vente', v)),
@@ -361,6 +368,10 @@ async function exporterFec(request: NextRequest) {
     })
   }
 
+  // Biens durables : le compte de chacun, leur usure et leurs sorties, arrêtés à ce soir pour l'année en cours.
+  const jourBiens = [`${exercice}-12-31`, jourCivilStocke(new Date())!].sort()[0]
+  const biens = await situationBiens(userId, exercice, jourBiens)
+  const stocks = await stocksAuxComptes(userId, `${exercice}-01-01`, jourBiens)
   const depensesIn: FecInputDepense[] = depenses.map((d) => ({
     id: d.id,
     date: d.date,
@@ -375,6 +386,7 @@ async function exporterFec(request: NextRequest) {
     fournisseurNom: d.fournisseurNom,
     paye: d.paye,
     reglementDetaille: soldesDetail.has(cleMiroirReglement('depense', d)),
+    comptesAchat: biens.comptesAchat.get(d.id),
   }))
 
   // Un avoir se classe comme la facture qu'il corrige : ses lignes ventilées
@@ -419,7 +431,7 @@ async function exporterFec(request: NextRequest) {
   // celui d'aujourd'hui : un changement de régime ne réécrit pas l'exercice passé.
   const historiqueTva = await chargerHistoriqueRegimeTva(prisma, userId)
   const sansTvaAu = (date: Date) => !collecteTvaAu(historiqueTva, date, exploitation?.regimeTva)
-  const lignes = genererFec({ ventes: ventesIn, depenses: depensesIn, factures: facturesIn, sansTva, sansTvaAu, exercice, ...journalReglements })
+  const lignes = genererFec({ ventes: ventesIn, depenses: depensesIn, factures: facturesIn, sansTva, sansTvaAu, exercice, ...journalReglements, ecrituresBiens: [...ecrituresBiens(biens, jourBiens), ...ecrituresStocks(stocks.variations)] })
   const validation = validerEquilibre(lignes)
 
   if (check) {
