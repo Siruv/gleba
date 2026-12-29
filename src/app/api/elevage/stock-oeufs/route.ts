@@ -1,3 +1,5 @@
+import { CODE_LOT_BLOQUE } from '@/lib/blocage/blocage'
+import { refusSortieBloquee } from '@/lib/blocage/blocage.server'
 import { NextRequest, NextResponse } from "next/server"
 import { creationRejouable } from "@/lib/api/creation-rejouable"
 import { z } from "zod"
@@ -7,6 +9,7 @@ import { stockRestantLotOeufs } from "@/lib/elevage/stock-oeufs"
 import { computeStockOeufsParLots } from "@/lib/elevage/stock-oeufs-lots"
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { apresDemain, MESSAGE_SORTIE_STOCK_FUTURE } from '@/lib/interventions/date-realisee'
+import { refusExerciceClos } from "@/lib/comptabilite/exercice-clos"
 
 const sortieSchema = z.object({
   productionId: z.coerce.number().int().positive(),
@@ -60,6 +63,8 @@ async function creer(request: NextRequest) {
     include: { mouvementsStock: { select: { quantite: true } } },
   })
   if (!production) return NextResponse.json({ error: "Lot de ponte introuvable" }, { status: 404 })
+  const blocage = ['autoconsommation', 'don'].includes(input.type) ? await refusSortieBloquee(tx, session.user.id, 'oeufs', production.id, input.date ?? new Date()) : null
+  if (blocage) return NextResponse.json({ error: blocage, code: CODE_LOT_BLOQUE }, { status: 409 })
   const dateSortie = input.date ?? new Date()
   if (dateSortie.getTime() < production.date.getTime()) {
     return NextResponse.json(
@@ -92,6 +97,8 @@ async function creer(request: NextRequest) {
   return NextResponse.json({ data }, { status: 201 })
   })
   } catch (erreur) {
+    const clos = refusExerciceClos(erreur)
+    if (clos) return clos
     const conflit = messageConflitStockCaisse(erreur)
     if (conflit) return NextResponse.json({ error: conflit, code: 'CONFLIT_STOCK_CAISSE' }, { status: 409 })
     throw erreur
@@ -115,6 +122,8 @@ export async function DELETE(request: NextRequest) {
   try {
     await prisma.mouvementStockOeuf.delete({ where: { id } })
   } catch (erreur) {
+    const clos = refusExerciceClos(erreur)
+    if (clos) return clos
     const conflit = messageConflitStockCaisse(erreur)
     if (conflit) return NextResponse.json({ error: conflit, code: 'CONFLIT_STOCK_CAISSE' }, { status: 409 })
     throw erreur

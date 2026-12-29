@@ -98,3 +98,37 @@ describe("Nouvelle culture : avertissements de l'enregistrement", () => {
     for (const texte of warnings) expect(description).toContain(texte)
   })
 })
+
+describe("Nouvelle culture : graines manquantes", () => {
+  it("les dit dès la variété choisie, sans bloquer l'enregistrement", async () => {
+    reponses["/api/especes?"] = () => Response.json({ data: [{ id: "radis", nom: "Radis", type: "legume", modeSemis: "graine_directe", doseSemis: 2, uniteDose: "g_m2", margeSecuritePct: 15 }] })
+    reponses["/api/planches?"] = () => Response.json({ data: [{ id: "p1", nom: "Planche 1", longueur: 10, largeur: 1, type: null }] })
+    reponses["/api/varietes?"] = () => Response.json({ data: [{ id: "v1", userStockGraines: 12 }] })
+    window.history.replaceState(null, "", "/?plancheId=p1")
+    render(React.createElement(NewCulturePage))
+    await choisirRadis()
+    await waitFor(() => expect(document.body.textContent).toContain("radis — plein champ"))
+    const variete = [...document.querySelectorAll("select")].find((s) => [...s.options].some((o) => o.value === "v1"))!
+    fireEvent.change(variete, { target: { value: "v1" } })
+
+    expect(await screen.findByText(/Stock insuffisant : il manque ≈ 800 graines \(8 g\)/)).toBeTruthy()
+    expect((screen.getByRole("button", { name: /Enregistrer/ }) as HTMLButtonElement).disabled).toBe(false)
+    window.history.replaceState(null, "", "/")
+  })
+})
+
+describe("Nouvelle culture : fenêtre de l'itinéraire dépassée (QA cmy7nre7s)", () => {
+  // Plantation en semaine 1 : toujours passée, le cycle est décalé à aujourd'hui.
+  const decale = { ...itp, semaineSemis: null, semainePlantation: 1, semaineRecolte: 18 }
+  it.each([["Date plantation", "2027-03-01"], ["Début de récolte", "2027-09-01"]])("le message du décalage part dès que « %s » est corrigée", async (champ, jour) => {
+    reponses["/api/itps?"] = () => Response.json({ data: [decale] })
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2027-02-10T10:00:00") })
+    try {
+      render(React.createElement(NewCulturePage))
+      await choisirRadis()
+      await screen.findByText(/cycle décalé de \d+ j/)
+      fireEvent.change(screen.getByLabelText(new RegExp(`^${champ}`)), { target: { value: jour } })
+      expect(screen.queryByText(/cycle décalé de/)).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+})

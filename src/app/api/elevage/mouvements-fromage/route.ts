@@ -5,6 +5,7 @@
  * n'est pas datée avant la fabrication et ne dépasse pas le stock du lot.
  */
 
+import { refusSortieBloquee } from '@/lib/blocage/blocage.server'
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { NextRequest, NextResponse } from 'next/server'
 import { creationRejouable } from '@/lib/api/creation-rejouable'
@@ -21,6 +22,7 @@ import {
   verrouillerEtVerifierStockFromage,
   verrouillerLotFromage,
 } from '@/lib/elevage/stock-fromage'
+import { refusExerciceClos } from '@/lib/comptabilite/exercice-clos'
 
 const TYPES = ['sortie_vente', 'sortie_perte', 'sortie_don', 'ajustement'] as const
 
@@ -79,6 +81,8 @@ async function creer(request: NextRequest) {
       // en retirer plus qu'il n'en reste (50 pièces sur 3 restantes laissaient un
       // solde de -47, le lot toujours « prêt »).
       const { lot, stock, poidsKg: poidsASortirKg } = await verrouillerEtVerifierStockFromage(tx, session.user.id, d.lotFromageId, d.nbPieces, poidsKg)
+      const blocage = d.type === 'sortie_don' ? await refusSortieBloquee(tx, session.user.id, 'fromage', lot.id, d.date) : null
+      if (blocage) throw new StockFromageError(blocage)
       const refusDate = refusSortieAvantFabrication(lot, d.date)
       if (refusDate) throw new StockFromageError(refusDate)
       // Lot sorti en partie au poids : ses pièces déjà vendues au kilo restent au
@@ -106,6 +110,8 @@ async function creer(request: NextRequest) {
 
     return NextResponse.json({ data: mouvement }, { status: 201 })
   } catch (err) {
+    const clos = refusExerciceClos(err)
+    if (clos) return clos
     const conflitCaisse = messageConflitStockCaisse(err)
     if (conflitCaisse) return NextResponse.json({ error: conflitCaisse, code: 'CONFLIT_STOCK_CAISSE' }, { status: 409 })
     if (err instanceof StockFromageError) {
@@ -144,6 +150,8 @@ export async function DELETE(request: NextRequest) {
     })
     return NextResponse.json({ success: true, ...(etat === 'affinage' ? { info: INFO_FROMAGE_REVENU_EN_AFFINAGE } : {}) })
   } catch (err) {
+    const clos = refusExerciceClos(err)
+    if (clos) return clos
     const conflitCaisse = messageConflitStockCaisse(err)
     if (conflitCaisse) return NextResponse.json({ error: conflitCaisse, code: 'CONFLIT_STOCK_CAISSE' }, { status: 409 })
     if (err instanceof StockFromageError) return NextResponse.json({ error: err.message }, { status: err.status })

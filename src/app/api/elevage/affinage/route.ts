@@ -9,6 +9,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireAuthApi } from '@/lib/auth-utils'
+import { messagesBlocages } from '@/lib/blocage/blocage.server'
 import prisma from '@/lib/prisma'
 import { commandesARevoirDesLots } from '@/lib/boutique/fromages-a-revoir'
 import { dlcDepassee, etatChoisiLotFromage, resumerLaitEcarte, stockDuLotFromage } from '@/lib/elevage/stock-fromage'
@@ -16,6 +17,7 @@ import { formatLaitEcarte } from '@/lib/commercial/refus-fromage'
 import { joursAvantEcheanceCave, valoriserStockFromage } from '@/lib/elevage/cave-fromage'
 import { refusDateLimiteFromage } from '@/lib/elevage/date-limite-fromage'
 import { sortiesDesLotsFromage } from '@/lib/elevage/fromages-lait-ecarte'
+import { refusExerciceClos } from '@/lib/comptabilite/exercice-clos'
 
 export async function GET(request: NextRequest) {
   const { session, error } = await requireAuthApi()
@@ -35,6 +37,7 @@ export async function GET(request: NextRequest) {
   })
 
   const sortiesLaitEcarte = await sortiesDesLotsFromage(prisma, userId, lots.filter((l) => l.collectes.length).map((l) => l.id))
+  const blocages = await messagesBlocages(prisma, userId, 'fromage', lots.map((l) => l.id))
   const maintenant = new Date()
   const data = lots.map((l) => {
     // Stock et valorisation : règle unique de `cave-fromage.ts`. Une vente à la
@@ -67,6 +70,7 @@ export async function GET(request: NextRequest) {
       stockKg: stock.restantKg,
       // Lot sorti en partie au poids : pièces encore entières, estimées d'après le poids.
       piecesEntieres: stock.entame ? stock.piecesEntieres : null,
+      blocage: stock.restantPieces > 0 ? blocages.get(l.id) ?? null : null,
       // Traite écartée après la fabrication (soin saisi ensuite, écartement à la
       // main) : dit dans la cave, pas seulement au moment de vendre.
       avertissementLait: laitEcarte ? `Fabriqué avec ${formatLaitEcarte(laitEcarte)}${stock.restantPieces > 0 ? ' : vérifiez ce lot avant de le vendre' : ''}.` : null,
@@ -132,6 +136,8 @@ export async function PATCH(request: NextRequest) {
       : []
     return NextResponse.json({ data: lot, commandesARevoir })
   } catch (err) {
+    const clos = refusExerciceClos(err)
+    if (clos) return clos
     console.error('PATCH /api/elevage/affinage error:', err)
     return NextResponse.json({ error: 'Erreur interne du serveur' }, { status: 500 })
   }

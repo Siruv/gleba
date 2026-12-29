@@ -4,6 +4,7 @@
  * Onglet Productions - Récoltes fruits + Production bois
  */
 
+import { LienSuiviLot } from "@/components/blocage/LienSuiviLot"
 import { saisieInvalide } from "@/lib/saisie/saisies-invalides"
 import { arrondiEuros } from "@/lib/comptabilite/arrondi"
 import * as React from "react"
@@ -68,6 +69,7 @@ import { refusProductionBoisFuture, refusRecolteArbreFuture, refusRecolteAvantPl
 import { estTypeArbreFruitier } from '@/lib/verger/types-arbre'
 import { apresChangementDeChoix } from '@/lib/saisie/changement-de-choix'
 import { jourAffiche, jourCivilStocke } from '@/lib/jour-civil'
+import { refusVenteBloquee, repereBlocage, type BlocageActif } from '@/lib/blocage/blocage'
 import { avecEtatVu, vueLot } from '@/lib/api/etat-vu'
 import { cibleDe, lireValeurCible, motifRefusEffectifSaisi, nombreArbres, valeurCible, type LigneCiblee } from '@/lib/verger/cible'
 import { lireNoterOuverture } from '@/lib/verger/noter-sur-lot'
@@ -131,8 +133,8 @@ function useCleDeSortie() {
   }
 }
 
-function NumeroLot({ lot }: { lot?: string | null }) {
-  return lot ? <span className="block text-xs font-normal text-muted-foreground">Lot {lot}</span> : null
+function NumeroLot({ lot, id, type = "fruit" }: { lot?: string | null; id: number; type?: "fruit" | "bois" }) {
+  return <span className="block text-xs font-normal text-muted-foreground">{lot && `Lot ${lot} `}<LienSuiviLot type={type} id={id} nom={lot ?? `n° ${id}`} /></span>
 }
 
 /** Sortie notée à la clôture d'un marché : définitive, elle se consulte dans le bilan de ce marché. */
@@ -180,11 +182,20 @@ interface RecolteArbre extends LigneCiblee {
   conditionnement?: string | null
   /** Un arbre, ou un lot d'arbres (`lotArbres`) : l'un des deux. */
   arbre: Arbre | null
+  /** Lot bloqué à la main : seule une vente faite avant peut se noter. */
+  blocage?: BlocageActif | null
   /** Lot en stock : ce qui en limite la vente (`stock-vendable.ts`). */
   groupeVente?: string | null
   promisBoutique?: number | null
   affecteMarche?: number | null
   delaiAvantRecolte?: boolean
+}
+
+/** Sous la date de vente d'un lot bloqué : ce qui peut encore se noter, puis le refus du jour choisi. */
+function AvisBlocage({ blocage, jour }: { blocage: BlocageActif | null | undefined; jour: string }) {
+  if (!blocage) return null
+  const refus = jour ? refusVenteBloquee(blocage, jour) : null
+  return <p role="status" className="mt-1 text-sm text-amber-800">{refus ?? `${repereBlocage(blocage)}. Seule une vente faite avant ce jour peut être notée.`}</p>
 }
 
 /** Dernier jour où ce lot pouvait se vendre : aujourd'hui, ou celui de sa péremption. */
@@ -246,6 +257,8 @@ interface ProductionBois extends LigneCiblee {
   factureCouverte?: boolean
   notes: string | null
   arbre: Arbre | null
+  /** Lot bloqué à la main : seule une vente faite avant peut se noter. */
+  blocage?: BlocageActif | null
 }
 
 const DESTINATIONS_UTILISATION = [
@@ -253,6 +266,8 @@ const DESTINATIONS_UTILISATION = [
   { value: "BRF", label: "BRF / Paillage" },
   { value: "construction", label: "Construction" },
 ]
+/** Choix à part dans la même liste : une perte n'est pas un usage. */
+const PERTE_BOIS = "perte"
 
 function labelDestinationBois(destination: string | null): string {
   if (!destination) return "-"
@@ -720,8 +735,8 @@ function RecoltesFruitsSubTab() {
     setVenteData({
       client: "",
       prixKg: recolte.prixKg?.toString() || "",
-      // Lot périmé : la vente d'hier peut encore se noter, celle d'aujourd'hui non.
-      dateVente: dernierJourDeVente(recolte) < todayLocalISO() ? "" : todayLocalISO(),
+      // Lot périmé ou bloqué : la vente d'hier peut encore se noter, celle d'aujourd'hui non.
+      dateVente: recolte.blocage || dernierJourDeVente(recolte) < todayLocalISO() ? "" : todayLocalISO(),
       creerFacture: false, ...paiementVenteInitial(),
     })
     setShowVenteDialog(true)
@@ -843,6 +858,7 @@ function RecoltesFruitsSubTab() {
             <p className="text-2xl font-bold">{formatNombre(stock.present, 2)} kg</p>
             {stock.perime > 0 && <p className="text-xs text-red-700">dont {formatNombre(stock.perime, 2)} kg périmés</p>}
             {stock.sousDelai > 0 && <p className="text-xs text-red-700">dont {formatNombre(stock.sousDelai, 2)} kg récoltés avant la fin d’un délai</p>}
+            {stock.bloque > 0 && <p className="text-xs text-red-700">dont {formatNombre(stock.bloque, 2)} kg de lots bloqués</p>}
             {stock.marche > 0 && <p className="text-xs text-muted-foreground">dont {formatNombre(stock.marche, 2)} kg emportés au marché</p>}
             {stock.reserve > 0 && <p className="text-xs text-muted-foreground">dont {formatNombre(stock.reserve, 2)} kg promis à la boutique</p>}
           </CardContent>
@@ -975,7 +991,7 @@ function RecoltesFruitsSubTab() {
                   {stockRecoltes.map((r) => (
                     <TableRow key={r.id} className={r.datePeremption && joursAvantPeremptionLot(r.datePeremption, now) < 0 ? "bg-red-50" : ""}>
                       <TableCell>{celluleDate(r)}{recolteArbreAVenir(r) && <Badge variant="outline" className="ml-1 border-amber-300 bg-amber-50 text-xs text-amber-800">Date à venir</Badge>}</TableCell>
-                      <TableCell className="font-medium"><NomCible ligne={r} /><NumeroLot lot={r.numLot} />{r.warnings?.map(message => <p key={message} className="mt-1 max-w-sm text-xs text-amber-800">{message}</p>)}</TableCell>
+                      <TableCell className="font-medium"><NomCible ligne={r} /><NumeroLot lot={r.numLot} id={r.id} />{r.warnings?.map(message => <p key={message} className="mt-1 max-w-sm text-xs text-amber-800">{message}</p>)}</TableCell>
                       <TableCell className="text-right">
                         {formatNombre(r.quantite, 3)} kg
                         {dispo(r) && dispo(r)!.vendable < dispo(r)!.present && (
@@ -996,7 +1012,7 @@ function RecoltesFruitsSubTab() {
                       </TableCell>
                       <TableCell className="text-right">
                         {dispo(r) && (dispo(r)!.motif
-                          ? <span className="block text-xs text-muted-foreground">{dispo(r)!.motif === "perime" ? "Périmé : plus de livraison" : "Vente bloquée par un délai"}</span>
+                          ? <span className="block text-xs text-muted-foreground">{dispo(r)!.motif === "perime" ? "Périmé : plus de livraison" : dispo(r)!.motif === "bloque" ? (r.blocage ? repereBlocage(r.blocage) : "Lot bloqué") : "Vente bloquée par un délai"}</span>
                           : <Link className="block text-sm text-primary underline" href={`/comptabilite/factures?tab=livraisons&stock=fruit:${r.id}`}>Préparer un BL</Link>)}
                         {!recolteArbreAVenir(r) && (
                           <EtiquettesCaisses
@@ -1007,7 +1023,7 @@ function RecoltesFruitsSubTab() {
                           />
                         )}
                         <div className="flex items-center gap-1 justify-end">
-                          <Button disabled={r.stockDisponibleCommercial != null || recolteArbreAVenir(r) || dispo(r)?.motif === "delai"} variant="ghost" size="sm" onClick={() => openVenteDialog(r)} title={dispo(r)?.motif === "perime" ? "Noter une vente faite avant la péremption" : "Vendre"}>
+                          <Button disabled={r.stockDisponibleCommercial != null || recolteArbreAVenir(r) || dispo(r)?.motif === "delai"} variant="ghost" size="sm" onClick={() => openVenteDialog(r)} title={dispo(r)?.motif === "perime" ? "Noter une vente faite avant la péremption" : r.blocage ? "Noter une vente faite avant le blocage" : "Vendre"}>
                             <Euro className="h-4 w-4 text-green-600" />
                           </Button>
                           <Button disabled={!peutEcrire || sortieEnCours || recolteArbreAVenir(r)} variant="ghost" size="sm" onClick={() => handleSortie(r.id, "consomme")} title="Usage interne (auto-consommation)">
@@ -1061,7 +1077,7 @@ function RecoltesFruitsSubTab() {
                   {venduRecoltes.map((r) => (
                     <TableRow key={r.id}>
                       <TableCell>{jourAffiche(r.date)}</TableCell>
-                      <TableCell className="font-medium"><NomCible ligne={r} /><NumeroLot lot={r.numLot} />{r.warnings?.map(message => <p key={message} className="mt-1 max-w-sm text-xs text-amber-800">{message}</p>)}</TableCell>
+                      <TableCell className="font-medium"><NomCible ligne={r} /><NumeroLot lot={r.numLot} id={r.id} />{r.warnings?.map(message => <p key={message} className="mt-1 max-w-sm text-xs text-amber-800">{message}</p>)}</TableCell>
                       <TableCell className="text-right">{formatNombre(r.quantite, 3)} kg</TableCell>
                       <TableCell className="text-right">{r.prixKg ? `${formatNombre(r.prixKg, 2)} ${symbole}` : "-"}</TableCell>
                       <TableCell className="text-right font-bold">{r.prixTotal ? `${formatNombre(r.prixTotal, 2)} ${symbole}` : "-"}</TableCell>
@@ -1076,7 +1092,7 @@ function RecoltesFruitsSubTab() {
                   {livraisonsFruits.map(({ lot, vente }) => (
                     <TableRow key={`commercial:${vente.cle}`}>
                       <TableCell>{jourAffiche(lot.date)}</TableCell>
-                      <TableCell className="font-medium"><NomCible ligne={lot} /><NumeroLot lot={lot.numLot} /><PiecesCommerciales vente={vente} /></TableCell>
+                      <TableCell className="font-medium"><NomCible ligne={lot} /><NumeroLot lot={lot.numLot} id={lot.id} /><PiecesCommerciales vente={vente} /></TableCell>
                       <TableCell className="text-right"><QuantiteCommerciale vente={vente} /></TableCell>
                       <TableCell className="text-right">-</TableCell>
                       <TableCell className="text-right font-bold"><MontantCommercial vente={vente} /></TableCell>
@@ -1115,7 +1131,7 @@ function RecoltesFruitsSubTab() {
                   {perteRecoltes.map((r) => (
                     <TableRow key={r.cleHistorique}>
                       <TableCell>{celluleDate(r)}</TableCell>
-                      <TableCell className="font-medium"><NomCible ligne={r} /><NumeroLot lot={r.numLot} />{r.warnings?.map(message => <p key={message} className="mt-1 max-w-sm text-xs text-amber-800">{message}</p>)}</TableCell>
+                      <TableCell className="font-medium"><NomCible ligne={r} /><NumeroLot lot={r.numLot} id={r.id} />{r.warnings?.map(message => <p key={message} className="mt-1 max-w-sm text-xs text-amber-800">{message}</p>)}</TableCell>
                       <TableCell className="text-right">{formatNombre(r.quantite, 3)} kg</TableCell>
                       <TableCell className="capitalize">{r.qualite || "-"}</TableCell>
                       <TableCell>
@@ -1430,7 +1446,7 @@ function RecoltesFruitsSubTab() {
               <div className="text-sm text-muted-foreground">
                 <NomCible ligne={selectedRecolte} />
                 {cibleDe(selectedRecolte).genre === "arbre" && " - "}{formatNombre(selectedRecolte.quantite, 3)} kg, récolte du {jourAffiche(selectedRecolte.date)}
-                <NumeroLot lot={selectedRecolte.numLot} />
+                <NumeroLot lot={selectedRecolte.numLot} id={selectedRecolte.id} />
               </div>
               <div>
                 <Label htmlFor="production-client">Client</Label>
@@ -1451,6 +1467,7 @@ function RecoltesFruitsSubTab() {
                 {dernierJourDeVente(selectedRecolte) < todayLocalISO() && (
                   <p className="mt-1 text-sm text-amber-800">Lot périmé depuis le {jourAffiche(selectedRecolte.datePeremption)} : seule une vente faite avant peut encore être notée.</p>
                 )}
+                <AvisBlocage blocage={selectedRecolte.blocage} jour={venteData.dateVente} />
               </div>
               <div>
                 <Label htmlFor="production-prix-kg-2">Prix/kg</Label>
@@ -1770,7 +1787,7 @@ function ProductionBoisSubTab() {
     if (isSubmitting) return
     setIsSubmitting(true)
     try {
-      if (!(await confirmDialog(`Annuler cet usage interne de ${sortie.quantite.toLocaleString("fr-FR")} ${sortie.unite} ? La quantité revient en stock.`))) return
+      if (!(await confirmDialog(`Annuler cette sortie de ${sortie.quantite.toLocaleString("fr-FR")} ${sortie.unite} ? La quantité revient en stock.`))) return
       const res = await fetch(`/api/arbres/bois/${lotId}/sorties/${encodeURIComponent(sortie.id)}`, { method: "DELETE" })
       if (!res.ok) { const data = await res.json().catch(() => ({})); throw new Error(data.error || `Erreur ${res.status}`) }
       toast({ title: "Usage annulé", description: "La quantité est revenue en stock." })
@@ -1803,15 +1820,16 @@ function ProductionBoisSubTab() {
     setIsSubmitting(true)
     // Le reste affiché, dans l'unité du lot : pas celui d'une correction arrivée depuis.
     const quantite = selectedProduction.stockDisponibleCommercial ?? quantiteBois(selectedProduction).quantite
+    const perte = utiliseData.destination === PERTE_BOIS, statut = perte ? "perte" : "utilise"
     try {
       const res = await fetch(`/api/arbres/bois/${selectedProduction.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          statut: "utilise",
+          statut,
           quantite,
-          cleIdempotence: cleDeSortie.lire(selectedProduction.id, "utilise", quantite, utiliseData.destination),
-          destination: utiliseData.destination,
+          cleIdempotence: cleDeSortie.lire(selectedProduction.id, statut, quantite, utiliseData.destination),
+          destination: perte ? undefined : utiliseData.destination,
         }),
       })
       if (res.ok) {
@@ -1819,7 +1837,7 @@ function ProductionBoisSubTab() {
         setSelectedProduction(null)
         setUtiliseData({ destination: "chauffage" })
         cleDeSortie.oublier()
-        toast({ title: "Marqué comme utilisé" })
+        toast({ title: perte ? "Perte enregistrée" : "Marqué comme utilisé" })
         fetchData()
       } else {
         const data = await res.json().catch(() => ({}))
@@ -1855,7 +1873,7 @@ function ProductionBoisSubTab() {
 
   const openVenteDialog = (p: ProductionBois) => {
     setSelectedProduction(p)
-    setVenteData({ clientId: "", clientNom: "", prixVente: "", dateVente: todayLocalISO(), creerFacture: false, ...paiementVenteInitial() })
+    setVenteData({ clientId: "", clientNom: "", prixVente: "", dateVente: p.blocage ? "" : todayLocalISO(), creerFacture: false, ...paiementVenteInitial() })
     setShowVenteDialog(true)
   }
 
@@ -1920,7 +1938,7 @@ function ProductionBoisSubTab() {
             </TabsTrigger>
             <TabsTrigger value="utilise" className="flex items-center gap-2">
               <Axe className="h-4 w-4" />
-              Utilisé ({utiliseProductions.length})
+              Utilisé ou perdu ({utiliseProductions.length})
             </TabsTrigger>
           </TabsList>
         </Tabs>
@@ -1955,11 +1973,13 @@ function ProductionBoisSubTab() {
                     <TableRow key={p.id}>
                       <TableCell>{jourAffiche(p.date)}</TableCell>
                       <TableCell>{libelleTypeBois(p.type)}</TableCell>
-                      <TableCell>{p.arbre || p.lotArbres ? <NomCible ligne={p} /> : "-"}</TableCell>
+                      <TableCell>{p.arbre || p.lotArbres ? <NomCible ligne={p} /> : "-"}<NumeroLot id={p.id} type="bois" /></TableCell>
                       <TableCell className="text-right">{p.volumeM3 ? libelleVolumeBois(p.volumeM3) : "-"}</TableCell>
                       <TableCell className="text-right">{p.poidsKg ? libellePoidsBois(p.poidsKg) : "-"}</TableCell>
                       <TableCell className="text-right">
-                        <Link className="block text-sm text-primary underline" href={`/comptabilite/factures?tab=livraisons&stock=bois:${p.id}`}>Préparer un BL</Link>
+                        {p.blocage
+                          ? <span className="block text-xs text-red-700">{repereBlocage(p.blocage)}</span>
+                          : <Link className="block text-sm text-primary underline" href={`/comptabilite/factures?tab=livraisons&stock=bois:${p.id}`}>Préparer un BL</Link>}
                         <div className="flex justify-end gap-1">
                           {p.type === "abattage" && (
                             <Button
@@ -2061,13 +2081,13 @@ function ProductionBoisSubTab() {
         <Card>
           <CardContent className="p-0">
             {utiliseProductions.length === 0 ? (
-              <p className="p-8 text-muted-foreground text-center">Aucune utilisation enregistrée</p>
+              <p className="p-8 text-muted-foreground text-center">Aucune sortie enregistrée</p>
             ) : (
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>Date prod.</TableHead>
-                    <TableHead>Date d’usage</TableHead>
+                    <TableHead>Date de sortie</TableHead>
                     <TableHead>Type</TableHead>
                     <TableHead className="text-right">Volume</TableHead>
                     <TableHead>Destination</TableHead>
@@ -2081,10 +2101,10 @@ function ProductionBoisSubTab() {
                       <TableCell>{p.dateUsage ? jourAffiche(p.dateUsage) : "—"}</TableCell>
                       <TableCell>{libelleTypeBois(p.type)}</TableCell>
                       <TableCell className="text-right">{p.quantiteUtilisee.quantite.toLocaleString("fr-FR")} {p.quantiteUtilisee.unite}</TableCell>
-                      <TableCell>{estSortieDeCloture(p.nature) ? labelStatutRecolteArbre(p.nature) : labelDestinationBois(p.destination)}</TableCell>
+                      <TableCell>{estSortieDeCloture(p.nature) || p.nature === "perte" ? labelStatutRecolteArbre(p.nature) : labelDestinationBois(p.destination)}</TableCell>
                       <TableCell className="text-right">
                         {estSortieDeCloture(p.nature) ? <SortieDeCloture marche={p.marche} /> : p.sortieId && (
-                          <Button disabled={!peutEcrire || isSubmitting} variant="ghost" size="sm" onClick={() => handleAnnulerUsage(p.id, { id: p.sortieId!, ...p.quantiteUtilisee })} title="Annuler cet usage : la quantité revient en stock">
+                          <Button disabled={!peutEcrire || isSubmitting} variant="ghost" size="sm" onClick={() => handleAnnulerUsage(p.id, { id: p.sortieId!, ...p.quantiteUtilisee })} title="Annuler cette sortie : la quantité revient en stock">
                             <RotateCcw className="h-4 w-4 mr-1" />
                             Annuler
                           </Button>
@@ -2266,6 +2286,7 @@ function ProductionBoisSubTab() {
                 <Label htmlFor="production-bois-date-vente">Date de vente</Label>
                 <Input id="production-bois-date-vente" type="date" required max={todayLocalISO()} value={venteData.dateVente}
                   onChange={(e) => setVenteData({ ...venteData, dateVente: e.target.value })} />
+                <AvisBlocage blocage={selectedProduction.blocage} jour={venteData.dateVente} />
               </div>
               <div>
                 <Label htmlFor="production-prix-de-vente">Prix de vente ({symbole}) *</Label>
@@ -2302,7 +2323,7 @@ function ProductionBoisSubTab() {
       <Dialog open={showUtiliseDialog} onOpenChange={setShowUtiliseDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Marquer comme utilisé</DialogTitle>
+            <DialogTitle>Sortir ce bois du stock</DialogTitle>
           </DialogHeader>
           {selectedProduction && (
             <div className="space-y-4">
@@ -2321,7 +2342,7 @@ function ProductionBoisSubTab() {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {DESTINATIONS_UTILISATION.map((d) => (
+                    {[...DESTINATIONS_UTILISATION, { value: PERTE_BOIS, label: "Perte ou destruction" }].map((d) => (
                       <SelectItem key={d.value} value={d.value}>
                         {d.label}
                       </SelectItem>

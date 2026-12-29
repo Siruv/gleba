@@ -16,6 +16,7 @@ import { compterLotsDuJournal } from '@/lib/stocks/sortie-lots'
 import { UNITES_QUANTITE, type UniteQuantite } from '@/lib/recolte/projection'
 import { messageConflitStockCaisse } from '@/lib/caisse/conflit-stock'
 import { periodeConsommations } from '@/lib/stocks/periode-consommations'
+import { refusExerciceClos } from '@/lib/comptabilite/exercice-clos'
 
 const JOUR_ISO = /^\d{4}-\d{2}-\d{2}$/
 
@@ -29,6 +30,8 @@ const consommationSchema = z.object({
   prix: z.number().min(0).optional(),
   destinationId: z.string().optional(),
   notes: z.string().max(1000).optional(),
+  // Perte d'un lot désigné : ce qu'il reste d'un lot déjà livré en partie.
+  recolteId: z.number().int().positive().optional(),
 })
 
 // GET /api/consommations
@@ -133,6 +136,8 @@ async function creer(request: NextRequest) {
       { status: 201 },
     )
   } catch (error) {
+    const clos = refusExerciceClos(error)
+    if (clos) return clos
     console.error('POST /api/consommations error:', error)
     const conflit = messageConflitStockCaisse(error)
     if (conflit) return NextResponse.json({ error: conflit }, { status: 409 })

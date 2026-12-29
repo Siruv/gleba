@@ -329,6 +329,9 @@ export const PERIMETRE_EFFACEMENT = {
   ObservationCampagne: effacer('verger', 'Observations de campagne.'),
   SequenceLotVerger: effacer('verger', 'Compteur de numéros de lots du verger.', { condition: 'Garder le compteur tant qu’un lot numéroté est conservé (numéro non réutilisable).' }),
 
+  // Lots suspects, tous ateliers
+  BlocageLot: effacer('stocks', 'Blocages de lots suspects : date, motif et levée.', { condition: 'Le lot effacé, le journal garde son nom.', aValider: QUESTION_TRACABILITE }),
+
   // Registre phytopharmaceutique
   Intervention: { ...PHYTO, motif: 'Traitements phytopharmaceutiques réalisés (registre).', condition: 'Seuls les traitements réalisés relèvent du registre ; les autres interventions (travaux, prévisions) sont effacées.' },
   OperationArbre: { ...PHYTO, motif: 'Traitements réalisés sur les arbres (registre).', condition: 'Seuls les traitements réalisés ; les autres opérations sont effacées. CASCADE depuis `Arbre`.' },
@@ -339,6 +342,8 @@ export const PERIMETRE_EFFACEMENT = {
   Animal: { ...REGISTRE_ELEVAGE, motif: 'Identification, entrées et sorties des animaux (art. 6).', fichiers: 'Photos éventuelles sous `public/uploads/<userId>/`.' },
   LotAnimaux: { ...REGISTRE_ELEVAGE, motif: 'Groupes d’animaux auxquels se rattachent mouvements et soins (art. 6 et 7).' },
   HistoriqueLotAnimal: { ...MEDICAMENTS_ELEVAGE, motif: 'Composition d’un lot à la date d’un soin ou d’un mouvement : identifie les animaux traités.', condition: SANS_CLE },
+  MouvementEffectifLot: { ...REGISTRE_ELEVAGE, motif: 'Entrées, sorties et comptages datés d’un lot suivi en nombre (art. 6).', condition: SANS_CLE },
+  InventaireCheptel: { ...REGISTRE_ELEVAGE, motif: 'Inventaires du cheptel figés à une date, avec leurs écarts (art. 6).', condition: SANS_CLE },
   NaissanceAnimale: { ...REGISTRE_ELEVAGE, motif: 'Naissances (art. 6).' },
   PetitNaissance: { ...REGISTRE_ELEVAGE, motif: 'Détail des petits d’une naissance (art. 6).' },
   Abattage: { ...REGISTRE_ELEVAGE, motif: 'Sorties par abattage, dont abattage à la ferme (art. 6).', condition: 'Son miroir comptable (`VenteManuelle`, `sourceType = abattage`) est conservé à part : l’effacement d’une source ne doit pas supprimer le miroir.' },
@@ -384,6 +389,7 @@ export const PERIMETRE_EFFACEMENT = {
   PaieLait: effacer('elevage', 'Relevés de paie du lait.', { aValider: 'Le relevé de paie du collecteur est une pièce justificative de recette : la conserver dix ans comme pièce comptable ?' }),
   ContratElevage: effacer('elevage', 'Contrats commerciaux des productions animales.', { aValider: 'Conserver les contrats commerciaux (prescription, intégration) ? Sans obligation citée, effacer.' }),
   EcheanceAdministrativeElevage: effacer('elevage', 'Échéances déclaratives et aides.'),
+  EvenementEcheanceElevage: effacer('elevage', 'Suivi des échéances : faites, reportées, annulées, avec leurs pièces.', { fichiers: '`storage/justificatifs/<userId>/`' }),
 
   // Stocks
   UserStockVariete: effacer('stocks', 'Stock de semences et plants.'),
@@ -399,6 +405,7 @@ export const PERIMETRE_EFFACEMENT = {
   // Commerce et comptabilité
   CommandeClient: effacer('commerce', 'Commandes de clients à livrer : une promesse, pas une pièce comptable.'),
   LigneCommandeClient: effacer('commerce', 'Produits d’une commande.', { rattachement: 'parent', parent: 'CommandeClient' }),
+  AffectationCommande: effacer('commerce', 'Lots mis de côté pour une commande.', { rattachement: 'parent', parent: 'CommandeClient' }),
   Client: { ...COMPTA, domaine: 'commerce', motif: 'Acheteurs mentionnés sur les pièces.', condition: 'Seules les fiches liées à une pièce conservée ; les autres sont effacées. Clé SET NULL depuis les pièces, mais ville, pays et courriel de l’acheteur sont encore relus sur la fiche.', aValider: 'Quand l’instantané acheteur sera complet sur la pièce, effacer toutes les fiches clients ?' },
   Facture: { ...COMPTA, domaine: 'comptabilite', motif: 'Factures, avoirs et acomptes émis.' },
   LigneFacture: { ...COMPTA, domaine: 'comptabilite', rattachement: 'parent', parent: 'Facture', motif: 'Lignes de facture.' },
@@ -411,6 +418,17 @@ export const PERIMETRE_EFFACEMENT = {
   VenteManuelle: { ...COMPTA, domaine: 'comptabilite', motif: 'Recettes et miroirs de vente (source du FEC).', fichiers: 'Pièce jointe `pjUrl` sous `storage/justificatifs/<userId>/`.' },
   LigneVenteManuelle: { ...COMPTA, domaine: 'comptabilite', rattachement: 'parent', parent: 'VenteManuelle', motif: 'Produits d’une vente en ligne ou au marché (comptes de vente au FEC).' },
   DepenseManuelle: { ...COMPTA, domaine: 'comptabilite', motif: 'Dépenses et miroirs de dépense (source du FEC).', fichiers: 'Pièce jointe `pjUrl` sous `storage/justificatifs/<userId>/`.' },
+  AffectationElevage: { ...COMPTA, domaine: 'comptabilite', motif: 'Espèce ou lot d’où vient une recette ou une charge de l’élevage.' },
+  RepartitionCharge: { ...COMPTA, domaine: 'comptabilite', motif: 'Partage d’une dépense entre ateliers, avec ses clés remplacées.' },
+  Immobilisation: { ...COMPTA, domaine: 'comptabilite', motif: 'Biens durables, leur amortissement et leur sortie.' },
+  Emprunt: { ...COMPTA, domaine: 'comptabilite', motif: 'Prêts de l’exploitation.' },
+  EcheanceEmprunt: { ...COMPTA, domaine: 'comptabilite', motif: 'Capital, intérêts et assurance de chaque échéance.' },
+  InventaireStock: { ...COMPTA, domaine: 'comptabilite', motif: 'Inventaires des stocks et leur coût, retenus au bilan.' },
+  ClotureExercice: { ...COMPTA, domaine: 'comptabilite', motif: 'Exercices clos : états et fichier des écritures figés, avec leurs réouvertures.' },
+  SoldeTresorerie: { ...COMPTA, domaine: 'comptabilite', motif: 'Soldes de départ des comptes et de la caisse.' },
+  PrevisionTresorerie: effacer('comptabilite', 'Entrées et sorties d’argent prévues : une intention, pas une pièce comptable.'),
+  OccurrencePrevision: effacer('comptabilite', 'Suivi de chaque échéance prévue.'),
+  DateAttendue: effacer('comptabilite', 'Jour où l’argent d’une pièce est attendu.'),
   DossierReglement: { ...COMPTA, domaine: 'comptabilite', motif: 'Journal des règlements (justification des encaissements).' },
   CibleReglement: { ...COMPTA, domaine: 'comptabilite', motif: 'Pièces visées par un règlement.' },
   Reglement: { ...COMPTA, domaine: 'comptabilite', motif: 'Règlements reçus ou versés.' },

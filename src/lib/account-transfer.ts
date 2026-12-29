@@ -40,6 +40,9 @@ import {
 } from "@/lib/portabilite/referentiels-personnels"
 import { avertissementConservees, avertissementLiensPerdus, LignesRestantes, reecrireLigne, resteTelleQuelle, vientDuCompte } from "@/lib/portabilite/lignes-restantes"
 import { ordreDeCreation } from "@/lib/portabilite/ordre-creation"
+import { EcritureParLots, SEUIL_LOTS } from "@/lib/portabilite/ecriture-par-lots"
+import { identifiantsAEcrire } from "@/lib/portabilite/identifiants-pris"
+import { rattacherCatalogueCommun } from "@/lib/portabilite/catalogue-commun"
 import { sansCoordonneesBancaires } from "@/lib/comptabilite/fournisseur-public"
 import { FUSEAU_PAR_DEFAUT, FUSEAUX_PROPOSES, RETENTION_MESURES_JOURS, SEUIL_MESURES_BRUTES_EXPORT } from "@/lib/capteurs/connecteurs"
 import { marquerAgregatsSansBrut } from "@/lib/capteurs/agregats"
@@ -168,6 +171,7 @@ interface DelegueDynamique {
   createMany: (args: { data: Row[]; skipDuplicates?: boolean }) => Promise<{ count: number }>
   upsert: (args: { where: Row; create: Row; update: Row }) => Promise<Row>
   update: (args: { where: Row; data: Row }) => Promise<Row>
+  delete: (args: { where: Row }) => Promise<Row>
 }
 
 /**
@@ -663,6 +667,7 @@ export class ErreurCompteDejaRempli extends Error {
 export const MODELES_FERME_SAISIE = [
   "planche", "culture", "recolte", "arbre", "lotArbres", "animal", "lotAnimaux",
   "facture", "venteManuelle", "depenseManuelle", "client",
+  "immobilisation", "emprunt", "inventaireStock", "clotureExercice",
 ] as const
 // Pas de fournisseur ici : c'est un référentiel partagé, sans `userId`. Le
 // compter par `userId` faisait échouer tout import (champ inconnu de Prisma).
@@ -721,6 +726,9 @@ export async function importAccount(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'gleba:restauration:' + userId}))`
     const existants = await compterFermeSaisie(tx, userId)
     if (Object.keys(existants).length > 0) throw new ErreurCompteDejaRempli(existants)
+    // Les écritures d'un exercice clos reviennent avec leur clôture : le compte n'en avait aucune,
+    // la base n'a rien à défendre pendant la reprise. Les empreintes se reprennent à la fin.
+    await tx.$executeRaw`SELECT set_config('gleba.reprise_de_compte', 'oui', true)`
 
     const pending: PendingPatch[] = []
     /** Lignes que le compte portait encore, par modèle. */
@@ -982,6 +990,7 @@ export async function importAccount(
       const rows = [...(data[meta.name] ?? [])]
       if (meta.name === 'MouvementStockCommercial') rows.sort((a, b) => Number(!!a.origineRetourId) - Number(!!b.origineRetourId))
       const map = ensureMap(meta.name)
+      await rattacherCatalogueCommun(meta, (args) => delegue(tx, meta.delegate).findMany(args), map)
       const horsRelation = [...(LIENS_HORS_RELATION[meta.name] ?? []), ...(REFERENTIELS_HORS_RELATION[meta.name] ?? [])]
       const restantes = await LignesRestantes.lire({
         modele: meta,
@@ -1018,7 +1027,43 @@ export async function importAccount(
         }
       }
 
+      interface Suite { row: Row; oldPk: unknown; differes: { fkField: string; targetModel: string; oldValue: unknown }[] }
+      const pkField = meta.pkField
+      const noter = (newPk: unknown, { row, oldPk, differes }: Suite) => {
+        if (oldPk !== null && oldPk !== undefined) map.set(oldPk, newPk)
+        count++
+        if (['LigneFacture', 'LigneDocumentCommercial', 'MouvementStockCommercial'].includes(meta.name) && typeof row.articleStockType === 'string' && typeof row.articleStockId === 'string' && MODELES_STOCK_COMMERCIAL[row.articleStockType]) {
+          referencesStock.push({ delegate: meta.delegate, pkField, newPk, type: row.articleStockType, oldId: row.articleStockId })
+        }
+        for (const d of differes) pending.push({ delegate: meta.delegate, pkField, newPk, ...d })
+      }
+      // Savepoint par ligne : sinon la 1re erreur avorte toute la
+      // transaction et les créations suivantes échouent en silence tandis
+      // que la fonction renvoyait quand même « N importés » (audit #50).
+      const isoler = async (ecriture: () => Promise<void>) => {
+        try {
+          await tx.$executeRawUnsafe("SAVEPOINT sp_row")
+          await ecriture()
+          await tx.$executeRawUnsafe("RELEASE SAVEPOINT sp_row")
+        } catch (e) {
+          await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT sp_row").catch(() => {})
+          skip++
+          warnings.push(`${meta.name} : une ligne ignorée (${(e as Error).message.split("\n")[0]})`)
+        }
+      }
+      const parLots = new EcritureParLots<Suite>({
+        tx,
+        delegue: delegue(tx, meta.delegate),
+        modele: { name: meta.name, pkField, pkType: meta.pkType },
+        versSoi: [...meta.rels, ...horsRelation].filter((r) => r.targetModel === meta.name).map((r) => r.fkField),
+        actif: rows.length >= SEUIL_LOTS && restantes.vide,
+        uneSeule: (donnees, suite) => isoler(async () => noter((await delegue(tx, meta.delegate).create({ data: donnees }))[pkField], suite)),
+        ecrite: noter,
+      })
+
+      const identifiant = meta.pkType === "String" ? await identifiantsAEcrire(delegue(tx, meta.delegate), pkField, rows) : (ancien: unknown) => ancien
       for (const row of rows) {
+        await parLots.avant(row)
         // Une ligne sans propriétaire doit citer au moins une donnée du compte.
         if (meta.klass === "child" && !liensProprietaires.some((r) => row[r.fkField] !== null && row[r.fkField] !== undefined)) {
           skip++
@@ -1035,7 +1080,7 @@ export async function importAccount(
           Object.assign(createData, { jetonChiffre: '', actif: false, verrouSynchroJusqua: null })
           delete createData[meta.pkField]
         }
-        if (meta.name === 'CibleReglement') createData.cle = 'transfert:' + String(row.id)
+        if (['CibleReglement', 'AffectationElevage', 'DateAttendue'].includes(meta.name) || (meta.name === 'OccurrencePrevision' && row.cle)) createData.cle = 'transfert:' + String(row.id)
         // Fuseau recopié dans `AT TIME ZONE` par l'agrégation nocturne : seule
         // la liste fermée de l'écran est acceptée, comme par la route du connecteur.
         if (meta.name === 'ConnecteurCapteurs' && !FUSEAUX_PROPOSES.includes(String(createData.fuseau))) {
@@ -1044,9 +1089,11 @@ export async function importAccount(
           }
           createData.fuseau = FUSEAU_PAR_DEFAUT
         }
-        // PK : on retire l'entière (autoincrement) ; on garde la string (cuid).
+        // PK : on retire l'entière (autoincrement) ; on garde la string (cuid), sauf prise.
         if (meta.pkIsInteger) {
           delete createData[meta.pkField]
+        } else if (createData[meta.pkField] !== undefined) {
+          createData[meta.pkField] = identifiant(createData[meta.pkField])
         }
 
         // userId → utilisateur cible
@@ -1151,58 +1198,32 @@ export async function importAccount(
           continue
         }
 
-        try {
-          // Savepoint par ligne : sinon la 1re erreur avorte toute la
-          // transaction et les créations suivantes échouent en silence tandis
-          // que la fonction renvoyait quand même « N importés » (audit #50).
-          await tx.$executeRawUnsafe("SAVEPOINT sp_row")
-          const existante = restantes.prendre(oldPk, createData)
-          let newPk = existante?.[meta.pkField]
-          if (existante) {
-            // Ligne que le compte porte encore : elle garde son identifiant.
-            const { aEcrire, gardee } = restantes.ecarts(existante, createData)
-            for (const champ of liensNonResolus) delete aEcrire[champ]
-            if (gardee) conservees.set(meta.name, (conservees.get(meta.name) ?? 0) + 1)
-            if (resteTelleQuelle(meta.name)) {
-              await tx.$executeRawUnsafe("RELEASE SAVEPOINT sp_row")
-              if (oldPk !== null && oldPk !== undefined) map.set(oldPk, newPk)
-              skip++
-              continue
-            }
-            if (Object.keys(aEcrire).length > 0) {
-              const version = MODELES_A_VERSION_DE_FICHE.has(meta.name) ? { version: { increment: 1 } } : {}
-              await reecrireLigne(delegue(tx, meta.delegate), meta, existante, { ...aEcrire, ...version })
-            }
-          } else {
-            newPk = (await delegue(tx, meta.delegate).create({ data: createData }))[meta.pkField]
-          }
-          await tx.$executeRawUnsafe("RELEASE SAVEPOINT sp_row")
-          if (oldPk !== null && oldPk !== undefined) map.set(oldPk, newPk)
-          count++
-
-          if (['LigneFacture', 'LigneDocumentCommercial', 'MouvementStockCommercial'].includes(meta.name) && typeof row.articleStockType === 'string' && typeof row.articleStockId === 'string' && MODELES_STOCK_COMMERCIAL[row.articleStockType]) {
-            referencesStock.push({ delegate: meta.delegate, pkField: meta.pkField, newPk, type: row.articleStockType, oldId: row.articleStockId })
-          }
-
-          for (const d of deferredForRow) {
-            pending.push({
-              delegate: meta.delegate,
-              pkField: meta.pkField,
-              newPk,
-              fkField: d.fkField,
-              targetModel: d.targetModel,
-              oldValue: d.oldValue,
-            })
-          }
-        } catch (e) {
-          await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT sp_row").catch(() => {})
-          skip++
-          warnings.push(
-            `${meta.name} : une ligne ignorée (${(e as Error).message.split("\n")[0]})`,
-          )
+        const suite = { row, oldPk, differes: deferredForRow }
+        const existante = restantes.prendre(oldPk, createData)
+        if (!existante) {
+          await parLots.ajouter(createData, suite)
+          continue
         }
+        // Ligne que le compte porte encore : elle garde son identifiant.
+        const newPk = existante[pkField]
+        const { aEcrire, gardee } = restantes.ecarts(existante, createData)
+        for (const champ of liensNonResolus) delete aEcrire[champ]
+        if (gardee) conservees.set(meta.name, (conservees.get(meta.name) ?? 0) + 1)
+        if (resteTelleQuelle(meta.name)) {
+          if (oldPk !== null && oldPk !== undefined) map.set(oldPk, newPk)
+          skip++
+          continue
+        }
+        await isoler(async () => {
+          if (Object.keys(aEcrire).length > 0) {
+            const version = MODELES_A_VERSION_DE_FICHE.has(meta.name) ? { version: { increment: 1 } } : {}
+            await reecrireLigne(delegue(tx, meta.delegate), meta, existante, { ...aEcrire, ...version })
+          }
+          noter(newPk, suite)
+        })
       }
 
+      await parLots.vider()
       await viderLot()
 
       imported[meta.name] = count
@@ -1243,6 +1264,7 @@ export async function importAccount(
       soin_animal: 'SoinAnimal', fertilisation: 'Fertilisation', intervention: 'Intervention',
       intervention_travail: 'Intervention',
       campagne_plantation: 'CampagnePlantation', operation_arbre: 'OperationArbre',
+      emprunt_interets: 'EcheanceEmprunt', emprunt_assurance: 'EcheanceEmprunt',
     }
     const miroirsRemappes: { delegate: string; pk: unknown; sourceId: unknown }[] = []
     for (const nom of ['VenteManuelle', 'DepenseManuelle']) {
@@ -1256,12 +1278,22 @@ export async function importAccount(
     // Libérer les anciennes clés avant d'appliquer une permutation d'IDs.
     for (const m of miroirsRemappes) await delegue(tx, m.delegate).update({ where: { id: m.pk }, data: { sourceId: null } })
     for (const m of miroirsRemappes) await delegue(tx, m.delegate).update({ where: { id: m.pk }, data: { sourceId: m.sourceId } })
-    const piecesDossiers = new Map((data.DossierReglement ?? []).map((d) => [d.id, String(d.referencePiece)]))
-    for (const row of data.CibleReglement ?? []) {
-      const pk = idMap.get('CibleReglement')?.get(row.id)
+    // Une décision de l'Économie de l'élevage suit sa vente ou sa dépense ; sans elle, elle
+    // tomberait sur la pièce qui prend l'ancien numéro. Les autres clés gardent leur repère.
+    const piecesAffectees: Record<string, string> = { vente_produit: 'VenteProduit', abattage: 'Abattage', vente: 'VenteManuelle', ligne_facture: 'LigneFacture', facture: 'Facture', depense: 'DepenseManuelle', bien: 'Immobilisation', 'bien-sorti': 'Immobilisation' }
+    for (const row of data.AffectationElevage ?? []) {
+      const pk = idMap.get('AffectationElevage')?.get(row.id), [type, ancien, ...suite] = String(row.cle).split(':')
       if (pk === undefined) continue
+      const nouveau = Object.hasOwn(piecesAffectees, type) ? idMap.get(piecesAffectees[type])?.get(Number(ancien)) : ancien
+      if (nouveau === undefined) await tx.affectationElevage.deleteMany({ where: { id: String(pk), userId } })
+      else await delegue(tx, 'affectationElevage').update({ where: { id: pk }, data: { cle: [type, nouveau, ...suite].join(':') } })
+    }
+    const piecesDossiers = new Map((data.DossierReglement ?? []).map((d) => [d.id, String(d.referencePiece)]))
+    const PREFIXES_CLES: Record<string, string> = { Facture: 'facture:', VenteManuelle: 'vente:manuel:', DepenseManuelle: 'depense:manuel:', Emprunt: 'emprunt:', EcheanceEmprunt: 'echeance-emprunt:', OperationBancaire: 'operation:' }
+    /** Clé et référence d'une pièce réglée ou attendue, sous ses nouveaux numéros. */
+    const suivrePiece = (row: Record<string, unknown>) => {
       const type = String(row.type), ancienneCle = String(row.cle)
-      let reference = idMap.get(type)?.get(Number(row.reference))
+      let reference = idMap.get(type)?.get(type === 'OperationBancaire' ? String(row.reference) : Number(row.reference))
       let cle = ancienneCle
       if (ancienneCle.startsWith('[')) {
         const [nature, source, mode, ancienId] = JSON.parse(ancienneCle) as string[]
@@ -1271,14 +1303,42 @@ export async function importAccount(
           const miroir = (data[type] ?? []).find((m) => m.auto && m.sourceType === source && String(mode === 'ref' ? m.sourceRef : m.sourceId) === ancienId)
           if (miroir) reference = idMap.get(type)?.get(miroir.id)
         }
-      } else if (reference !== undefined) {
-        cle = type === 'Facture' ? 'facture:' + reference : (type === 'VenteManuelle' ? 'vente' : 'depense') + ':manuel:' + reference
+      } else if (reference !== undefined && PREFIXES_CLES[type]) {
+        cle = PREFIXES_CLES[type] + reference
       }
+      return { type, ancienneCle, cle, reference }
+    }
+    // Une prévision et une date attendue suivent leur pièce ; sans elle, elles tomberaient sur celle qui prend l'ancien numéro.
+    for (const modele of ['OccurrencePrevision', 'DateAttendue']) for (const row of data[modele] ?? []) {
+      const pk = idMap.get(modele)?.get(row.id)
+      if (pk === undefined || !row.cle) continue
+      const { cle, reference } = suivrePiece(row)
+      if (reference === undefined) await delegue(tx, delegateName(modele)).delete({ where: { id: pk } })
+      else await delegue(tx, delegateName(modele)).update({ where: { id: pk }, data: { cle, reference: String(reference) } })
+    }
+    for (const row of data.CibleReglement ?? []) {
+      const pk = idMap.get('CibleReglement')?.get(row.id)
+      if (pk === undefined) continue
+      const { type, ancienneCle, cle, reference } = suivrePiece(row)
       await delegue(tx, 'cibleReglement').update({ where: { id: pk }, data: { cle, ...(reference !== undefined ? { reference: String(reference) } : {}) } })
       // Sans pièce saisie, le dossier porte le numéro de sa vente ou de sa dépense : il suit le nouveau.
       const ancienne = { cle: ancienneCle, type, reference: String(row.reference) }
       if (reference !== undefined && pieceDuDossier({ referencePiece: piecesDossiers.get(row.dossierId) ?? "", cibles: [ancienne] }) === numeroSansPiece(ancienneCle, ancienne.reference))
         await tx.dossierReglement.updateMany({ where: { userId, cibles: { some: { id: String(pk) } } }, data: { referencePiece: numeroSansPiece(cle, String(reference)) } })
+    }
+    // Les pièces d'un prêt portent son numéro : charges d'intérêts et d'assurance, règlements de ses échéances.
+    const pieceDuPret = (ancienne: unknown) => {
+      const lu = typeof ancienne === 'string' ? /^EMP-(\d+)$/.exec(ancienne) : null, pk = lu ? idMap.get('Emprunt')?.get(Number(lu[1])) : undefined
+      return pk === undefined ? null : `EMP-${pk}`
+    }
+    for (const row of data.DepenseManuelle ?? []) {
+      const pk = idMap.get('DepenseManuelle')?.get(row.id), piece = String(row.sourceType ?? '').startsWith('emprunt_') ? pieceDuPret(row.numeroPiece) : null
+      if (pk !== undefined && piece) await delegue(tx, 'depenseManuelle').update({ where: { id: pk }, data: { numeroPiece: piece } })
+    }
+    const dossiersDePret = new Set((data.CibleReglement ?? []).filter((c) => c.type === 'Emprunt' || c.type === 'EcheanceEmprunt' || String(c.cle).includes('"emprunt_')).map((c) => c.dossierId))
+    for (const row of data.DossierReglement ?? []) {
+      const pk = idMap.get('DossierReglement')?.get(row.id), piece = dossiersDePret.has(row.id) ? pieceDuPret(row.referencePiece) : null
+      if (pk !== undefined && piece) await delegue(tx, 'dossierReglement').update({ where: { id: pk }, data: { referencePiece: piece } })
     }
     // Lignes gardées avec leurs propres valeurs : la culture ou la planche qu'elles
     // citent est revenue sous un nouveau numéro.
@@ -1327,6 +1387,15 @@ export async function importAccount(
       return typeof id === 'number' ? [id] : []
     })
     if (facturesDeVente.length) await tx.facture.updateMany({ where: { userId, id: { in: facturesDeVente } }, data: { neeDUneVente: true } })
+
+    // Sauvegarde d'avant les livraisons partielles : la commande y désigne son bon,
+    // le bon ignore sa commande. Détaché, il laissait tout à livrer une seconde fois.
+    await tx.$executeRaw`UPDATE documents_commerciaux d SET commande_id = c.id FROM commandes_clients c
+      WHERE c.bon_id = d.id AND d.commande_id IS NULL AND c.user_id = ${userId} AND d.user_id = ${userId}`
+
+    // Les exercices clos se verrouillent sur les écritures reprises ; une clôture prise en route ne se reprend pas.
+    await tx.$executeRaw`DELETE FROM clotures_exercices WHERE user_id = ${userId} AND statut = 'en_cours'`
+    await tx.$executeRaw`UPDATE clotures_exercices SET empreinte = gleba_empreinte_exercice(user_id, debut, fin) WHERE user_id = ${userId}`
 
     if (opts.dryRun) {
       throw new RollbackSignal("dry-run")

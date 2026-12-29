@@ -20,6 +20,7 @@ import {
 } from "@/lib/elevage/produits-ruche"
 import { sortieStockRucheSchema } from "@/lib/validations/elevage-stock-ruche"
 import { apresDemain, MESSAGE_SORTIE_STOCK_FUTURE } from "@/lib/interventions/date-realisee"
+import { refusExerciceClos } from "@/lib/comptabilite/exercice-clos"
 
 export const POST = creationRejouable(creer)
 
@@ -49,11 +50,14 @@ async function creer(request: NextRequest) {
         quantite: parsed.data.quantite,
         type: parsed.data.type,
         notes: parsed.data.notes ?? null,
+        productionId: parsed.data.productionId ?? null,
       })
     })
 
     return NextResponse.json({ success: true, operationId }, { status: 201 })
   } catch (cause) {
+    const clos = refusExerciceClos(cause)
+    if (clos) return clos
     const conflitCaisse = messageConflitStockCaisse(cause)
     if (conflitCaisse) return NextResponse.json({ error: conflitCaisse, code: 'CONFLIT_STOCK_CAISSE' }, { status: 409 })
     if (cause instanceof StockRucheError) {
@@ -108,6 +112,8 @@ export async function DELETE(request: NextRequest) {
     })
     return NextResponse.json({ success: true })
   } catch (cause) {
+    const clos = refusExerciceClos(cause)
+    if (clos) return clos
     const conflitCaisse = messageConflitStockCaisse(cause)
     if (conflitCaisse) return NextResponse.json({ error: conflitCaisse, code: 'CONFLIT_STOCK_CAISSE' }, { status: 409 })
     console.error("DELETE /api/elevage/stock-ruche error:", cause)
