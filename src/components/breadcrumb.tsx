@@ -132,6 +132,13 @@ function labelFor(segment: string): string {
   return decoded[0].toUpperCase() + decoded.slice(1)
 }
 
+// Segments d'URL sans page propre : la liste correspondante est une vue d'une
+// autre page, et un lien vers le segment tombe en 404 (préchargement compris).
+const VUES_SANS_PAGE: Record<string, string> = {
+  "/elevage/lots": "/elevage?tab=animaux&sub=lots",
+  "/maraichage/stocks/lots": "/maraichage/stocks?vue=lots",
+}
+
 export function Breadcrumb({ trailingLabel }: { trailingLabel?: string }) {
   const pathname = usePathname()
   if (!pathname || pathname === "/") return null
@@ -155,12 +162,7 @@ export function Breadcrumb({ trailingLabel }: { trailingLabel?: string }) {
         {segments.map((seg, i) => {
           const isLast = i === segments.length - 1
           const defaultHref = "/" + segments.slice(0, i + 1).join("/")
-          // La liste des lots vit dans un sous-onglet de la page Élevage,
-          // pas sur une page /elevage/lots autonome.
-          const href =
-            defaultHref === "/elevage/lots"
-              ? "/elevage?tab=animaux&sub=lots"
-              : defaultHref
+          const href = VUES_SANS_PAGE[defaultHref] ?? defaultHref
           return (
             <React.Fragment key={i}>
               <li className="text-slate-300" aria-hidden>
